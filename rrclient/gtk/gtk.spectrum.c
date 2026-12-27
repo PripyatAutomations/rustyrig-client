@@ -1016,6 +1016,11 @@ static void af_zoom_activate(GtkCheckMenuItem *item, gpointer data) {
    af_view_set_span(p, GPOINTER_TO_UINT(data));
 }
 
+static void af_fullscreen_menu_activate(GtkMenuItem *item, gpointer data) {
+   (void)item;
+   af_fullscreen_toggle((spectrum_panel_t *)data);
+}
+
 static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer data) {
    (void)widget;
 
@@ -1074,6 +1079,12 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
 
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(zoom_item), zoom_menu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), zoom_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   GtkWidget *full=gtk_menu_item_new_with_label(
+      p->fullscreen?"Exit Full Screen":"Full Screen");
+   gtk_widget_set_tooltip_text(full,"Toggle full-screen AF waterfall (Escape to exit).");
+   g_signal_connect(full,"activate",G_CALLBACK(af_fullscreen_menu_activate),p);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),full);
    gtk_widget_show_all(menu);
    g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
@@ -2445,6 +2456,35 @@ static void rf_zoom_activate(GtkCheckMenuItem *item, gpointer data) {
    }
 }
 
+static void rf_fullscreen_toggle(rf_strip_t *p) {
+   if (p->fullscreen) {
+      gtk_widget_destroy(p->fullscreen);
+      return;
+   }
+   GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   p->fullscreen = window;
+   gtk_window_set_title(GTK_WINDOW(window), "RustyRig RF Waterfall");
+   GtkWidget *drawing = waterfall_drawing_new();
+   p->fullscreen_drawing = drawing;
+   gtk_widget_add_events(drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_POINTER_MOTION_MASK |
+                                     GDK_LEAVE_NOTIFY_MASK);
+   gtk_container_add(GTK_CONTAINER(window), drawing);
+   g_signal_connect(window, "destroy", G_CALLBACK(rf_fullscreen_closed), p);
+   g_signal_connect(window, "key-press-event", G_CALLBACK(spectrum_fullscreen_key), NULL);
+   g_signal_connect(drawing, "draw", G_CALLBACK(rf_draw), p);
+   g_signal_connect(drawing, "button-press-event", G_CALLBACK(rf_click), p);
+   g_signal_connect(drawing, "button-release-event", G_CALLBACK(rf_release), p);
+   g_signal_connect(drawing, "motion-notify-event", G_CALLBACK(rf_hover), p);
+   g_signal_connect(drawing, "leave-notify-event", G_CALLBACK(rf_leave), p);
+   g_signal_connect(drawing, "scroll-event", G_CALLBACK(rf_scroll), p);
+   gtk_widget_show_all(window);
+   gtk_window_fullscreen(GTK_WINDOW(window));
+}
+static void rf_fullscreen_menu_activate(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   rf_fullscreen_toggle((rf_strip_t *)user);
+}
+
 static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
    if (event->type != GDK_BUTTON_PRESS || event->button != 3) {
       return FALSE;
@@ -2477,6 +2517,12 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
    }
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(zoom_item), zoom_menu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), zoom_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   GtkWidget *full=gtk_menu_item_new_with_label(
+      p->fullscreen?"Exit Full Screen":"Full Screen");
+   gtk_widget_set_tooltip_text(full,"Toggle full-screen RF waterfall (Escape to exit).");
+   g_signal_connect(full,"activate",G_CALLBACK(rf_fullscreen_menu_activate),p);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),full);
    gtk_widget_show_all(menu);
    g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
@@ -2568,30 +2614,7 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
       }
       return TRUE;
    }
-   if (p->fullscreen) {
-      gtk_widget_destroy(p->fullscreen);
-
-      return TRUE;
-   }
-   GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-   p->fullscreen = window;
-   gtk_window_set_title(GTK_WINDOW(window), "RustyRig RF Waterfall");
-   GtkWidget *drawing = waterfall_drawing_new();
-   p->fullscreen_drawing = drawing;
-   gtk_widget_add_events(drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_POINTER_MOTION_MASK |
-                                     GDK_LEAVE_NOTIFY_MASK);
-   gtk_container_add(GTK_CONTAINER(window), drawing);
-   g_signal_connect(window, "destroy", G_CALLBACK(rf_fullscreen_closed), p);
-   g_signal_connect(window, "key-press-event", G_CALLBACK(spectrum_fullscreen_key), NULL);
-   g_signal_connect(drawing, "draw", G_CALLBACK(rf_draw), p);
-   g_signal_connect(drawing, "button-press-event", G_CALLBACK(rf_click), p);
-   g_signal_connect(drawing, "button-release-event", G_CALLBACK(rf_release), p);
-   g_signal_connect(drawing, "motion-notify-event", G_CALLBACK(rf_hover), p);
-   g_signal_connect(drawing, "leave-notify-event", G_CALLBACK(rf_leave), p);
-   g_signal_connect(drawing, "scroll-event", G_CALLBACK(rf_scroll), p);
-   gtk_widget_show_all(window);
-   gtk_window_fullscreen(GTK_WINDOW(window));
-
+   rf_fullscreen_toggle(p);
    return TRUE;
 }
 
