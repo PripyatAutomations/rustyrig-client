@@ -621,6 +621,7 @@ static void util_id(unsigned slot, char *id, size_t size) {
  * its persisted wires remain untouched.
  */
 static rrpb_registry *pb_registry;
+static rrpb_lease *pb_meter_lease;
 static rrpb_watch *pb_watcher;
 static rrpb_live_block pb_slots[RR_AUDIO_UTILITY_MAX];
 static rrpb_lease *pb_switch_lease[RR_AUDIO_UTILITY_MAX];
@@ -722,6 +723,15 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    /* The same installed-directory watch covers logic module generations.
     * Each family has its own registry and independent graph barrier. */
    if(added) rr_logic_module_reload_request();
+   if(!pb_meter_lease) {
+      g_mutex_lock(&pb_mutex);
+      pb_meter_lease=rrpb_registry_acquire(pb_registry,"meter:voltage");
+      if(pb_meter_lease && !rrpb_lease_meter(pb_meter_lease)) {
+         rrpb_lease_release(pb_meter_lease);
+         pb_meter_lease=NULL;
+      }
+      g_mutex_unlock(&pb_mutex);
+   }
    if(pb_tx_ongoing()) {
       pb_busy_retries = 0; /* PTT has no artificial retry limit. */
       pb_schedule_deferred();
@@ -814,6 +824,11 @@ static void pb_start(void) {
    if(!pb_registry)return;
    unsigned rejected=0;
    rrpb_registry_scan(pb_registry,RRPB_MODULE_DIR,&rejected);
+   pb_meter_lease=rrpb_registry_acquire(pb_registry,"meter:voltage");
+   if(pb_meter_lease && !rrpb_lease_meter(pb_meter_lease)) {
+      rrpb_lease_release(pb_meter_lease);
+      pb_meter_lease=NULL;
+   }
    GError *error=NULL;
    pb_watcher=rrpb_watch_new(pb_registry,RRPB_MODULE_DIR,pb_on_modules,NULL,&error);
    if(error) { Log(LOG_INFO,"audio.plugins","Patchbay watch: %s",error->message);
@@ -1178,12 +1193,38 @@ static void pb_stop(void) {
    }
    if(pb_watcher){rrpb_watch_free(pb_watcher);pb_watcher=NULL;}
    for(unsigned i=1;i<=RR_AUDIO_UTILITY_MAX;i++)pb_clear_slot(i);
+   g_mutex_lock(&pb_mutex);
+   rrpb_lease_release(pb_meter_lease);
+   pb_meter_lease=NULL;
+   g_mutex_unlock(&pb_mutex);
    if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
 }
 #endif
 #ifndef RR_HAVE_RRPB
 bool rr_audio_utility_reload_tx_busy(void) { return false; }
 #endif
+/* Meter callbacks run on the PCM capture thread. Never block that thread
+ * behind a module upgrade; a generation lease pins executable code until the
+ * graph shuts down. The legacy measurement remains for SDK-less builds. */
+bool rr_audio_utility_meter_pcm_peak(const int16_t *samples, size_t frames,
+                                      unsigned channels, unsigned channel,
+                                      double *volts) {
+#ifdef RR_HAVE_RRPB
+   if(!volts || !samples || !frames || !channels || channel>=channels ||
+      !g_mutex_trylock(&pb_mutex))return false;
+   const rrpb_meter_api_v1 *api=rrpb_lease_meter(pb_meter_lease);
+   rrpb_meter_sample_v1 result={.size=sizeof(result)};
+   const bool ok=api && api->pcm_s16 &&
+      api->pcm_s16(samples,frames,channels,channel,true,&result) &&
+      result.valid;
+   if(ok)*volts=result.volts;
+   g_mutex_unlock(&pb_mutex);
+   return ok;
+#else
+   (void)samples;(void)frames;(void)channels;(void)channel;(void)volts;
+   return false;
+#endif
+}
 bool rr_audio_utility_plugins_reload(void) {
 #ifdef RR_HAVE_RRPB
    /* Even a GTK caller must let the graph-owner context perform the swap. */
