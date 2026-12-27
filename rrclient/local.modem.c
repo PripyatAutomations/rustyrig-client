@@ -2427,14 +2427,21 @@ static void request_received(const rr_event_message_t *message, void *unused) {
             }
          } else {
             g_mutex_lock(&decoder_lock);
-            if (d->active) {
-               if (strcmp(d->source, req->source)) {
+            /* A configured modem is a graph sink even when its worker has
+             * stopped or failed to start. Preserve the selected PCM route
+             * so restarting the worker restores the cable without requiring
+             * the user to wire it again. Only runtime buffers require an
+             * active worker. */
+            if (d->engine[0]) {
+               if (d->active && strcmp(d->source, req->source)) {
                   rr_pcm_resampler_free(d->rx_resampler);
                   d->rx_resampler = NULL;
                   d->rx_resampler_source_rate = 0;
                }
                g_strlcpy(d->source, req->source, sizeof(d->source));
-               g_snprintf(last_status, sizeof(last_status), "Decoder %u RX routed to %s", req->slot, req->source);
+               g_snprintf(last_status, sizeof(last_status),
+                          "Decoder %u RX routed to %s%s", req->slot,
+                          req->source, d->active ? "" : " (worker stopped)");
             }
             g_mutex_unlock(&decoder_lock);
          }
