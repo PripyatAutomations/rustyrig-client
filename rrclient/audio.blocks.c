@@ -1,5 +1,6 @@
 #include <librustyrig/audio.graph.h>
 #include <librustyrig/block.registry.h>
+#include <rrpb/instance.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /* Persistent utility DSP blocks, single core-thread owner. No GTK or TX.
  * Each block has an independently routable, initially muted PCM output. */
@@ -22,6 +23,12 @@
 
 typedef struct {
    rr_audio_utility_info_t info;
+   /* A module-backed processor holds its own generation lease. The host
+    * callback gate must drain before the owner destroys the processor. */
+   rrpb_instance *external;
+   bool external_only;
+   volatile gint external_stopping;
+   volatile gint external_readers;
    rr_audio_inline_gate_t gate;
    rr_audio_limiter_t limiter;
    rr_audio_autonotch_t notch;
@@ -74,6 +81,53 @@ static GSource *noise_timer;
  * globally across independent SDR, audio and DSP ingress threads. */
 static GPrivate utility_recursion_depth = G_PRIVATE_INIT(NULL);
 static bool utility_restoring;
+static rrpb_registry *utility_module_registry;
+static rrpb_watch *utility_module_watch;
+static const char *utility_module_type(char kind) {
+   switch (kind) {
+   case 'S': return "rr-core:audio/squelch";
+   case 'C': return "rr-core:audio/cng";
+   case 'V': return "rr-core:dsp/speech-detector";
+   /* Beep Buster needs its complete notch telemetry/control migration
+    * before enabling this provider. Keep it visibly missing for now. */
+   default: return NULL;
+   }
+}
+static const char *utility_module_directory(void) {
+   const char *override = g_getenv("RR_PATCHBAY_MODULE_DIR");
+   return override && *override ? override : RR_PATCHBAY_MODULE_DIR;
+}
+static void utility_module_changed(unsigned added, unsigned rejected,
+                                   void *unused) {
+   (void)unused;
+   Log(rejected ? LOG_WARN : LOG_INFO, "audio.patchbay",
+       "External patchbay catalog: %u new generations, %u rejected",
+       added, rejected);
+}
+static rrpb_registry *utility_modules(void) {
+   if (!utility_module_registry)
+      utility_module_registry = rrpb_registry_new(NULL);
+   if (!utility_module_registry) return NULL;
+   const char *directory = utility_module_directory();
+   if (!directory || !*directory) return utility_module_registry;
+   if (!utility_module_watch) {
+      char *error = NULL;
+      utility_module_watch = rrpb_registry_watch(utility_module_registry,
+         directory, utility_module_changed, NULL, &error);
+      if (error) {
+         Log(LOG_WARN, "audio.patchbay", "Cannot watch module directory %s: %s",
+             directory, error);
+         g_free(error);
+      }
+   }
+   if (!utility_module_watch) {
+      unsigned rejected = 0;
+      unsigned added = rrpb_registry_scan(utility_module_registry,
+                                          directory, &rejected);
+      if (added || rejected) utility_module_changed(added, rejected, NULL);
+   }
+   return utility_module_registry;
+}
 static bool util_bypass(const utility_t *u) {
    double value = 0.;
    if (!u->info.bypass_source[0]) {
