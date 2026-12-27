@@ -2591,6 +2591,39 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
          samples[i] = (float)in[offset + i] / 32768.f;
       }
       float control = util_control(u);
+      if (u->external_only) {
+         /* PCM callbacks cannot block waiting for module upgrades.
+          * The host's retirement gate prevents access after unload. */
+         memset(out, 0, n * sizeof(*out));
+         g_atomic_int_inc(&u->external_readers);
+         if (!g_atomic_int_get(&u->external_stopping)) {
+            rrpb_instance *external = g_atomic_pointer_get((gpointer *)&u->external);
+            if (external) {
+               if (u->info.kind == 'C') {
+                  float level = u->info.value;
+                  if (u->info.control[0]) level = -100.f + 82.f * control;
+                  control = constrain(level, -100.f, -18.f);
+               }
+               bool ok = rrpb_instance_process(external, samples, out, n, control);
+               if (ok && u->info.kind == 'V') {
+                  double score = 0., cos = 0.;
+                  if (rrpb_instance_get_number(external, "score", &score) &&
+                      rrpb_instance_get_number(external, "cos", &cos)) {
+                     u->info.score = (float)score;
+                     u->info.speech_detected = cos >= .5;
+                     u->speech_updated_us = g_get_monotonic_time();
+                     rr_logic_signal(id, true, u->info.speech_detected);
+                  } else {
+                     rr_logic_signal(id, false, false);
+                  }
+               } else if (!ok) {
+                  memset(out, 0, n * sizeof(*out));
+                  if (u->info.kind == 'V') rr_logic_signal(id, false, false);
+               }
+            }
+         }
+         g_atomic_int_add(&u->external_readers, -1);
+      } else {
       switch (u->info.kind) {
          case 'Z': {
             /* Only the active outlet receives frames; inactive branches
@@ -2734,6 +2767,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             break;
          default:
             return;
+      }
       }
       int16_t pcm[320];
       for (size_t i = 0; i < n; i++) {
