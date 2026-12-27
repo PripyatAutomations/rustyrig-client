@@ -124,7 +124,8 @@ bool rrclient_ptt_allowed(void) {
 
 void rrclient_send_ptt_command(rrconn_t *connection, const char *vfo, bool on, const char *room) {
    if (on && !rrclient_ptt_allowed()) {
-      Log(LOG_WARN, "ptt", "PTT ON inhibited locally: TX power is 0%%");
+      Log(LOG_WARN, "ptt", "PTT ON inhibited locally: %s",
+          rrclient_ptt_reload_inhibited() ? "patchbay graph reload in progress" : "TX power is 0%");
 
       return;
    }
