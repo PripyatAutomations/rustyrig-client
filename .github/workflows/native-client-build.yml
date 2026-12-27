@@ -7,6 +7,8 @@ on:
     paths:
       - 'rrclient/audio.blocks.c'
       - 'rrclient/main.c'
+      - 'rrclient/roomvoice.c'
+      - 'rrclient/main.c'
       - 'rrclient/roomtx.c'
       - 'rrclient/gtk/gtk.audio-routing.c'
       - 'rrclient/gtk/gtk.server-routing.c'
