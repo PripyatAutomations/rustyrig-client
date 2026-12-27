@@ -9118,6 +9118,34 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             ny = routing_node_y(n) + p[2 + source_channel].y;
          }
       }
+      if (modem_connection) {
+         /* The modem L IN and the Output Switch's virtual SPARE/OUTn
+          * sockets are typed ports.  A legacy generic mono-pin Y offset
+          * does not match their painted/hit-tested positions, so a cable
+          * could be drawn toward a visible ring and never snap or connect.
+          * Resolve the actual opposing port in either drag direction. */
+         guint port_count = 0;
+         const rr_gtk_graph_port_t *ports = routing_face_ports(n, &port_count);
+         double nearest_port = G_MAXDOUBLE;
+         gboolean has_pcm_port = FALSE;
+         for (guint p = 0; ports && p < port_count; p++) {
+            if (ports[p].output != graph_drag_mixer ||
+                ports[p].signal != RR_GTK_GRAPH_SIGNAL_AUDIO ||
+                ports[p].disabled)
+               continue;
+            const double px = routing_node_x(n) + ports[p].x;
+            const double py = routing_node_y(n) + ports[p].y;
+            const double distance = hypot(x - px, y - py);
+            if (distance >= nearest_port)
+               continue;
+            nearest_port = distance;
+            nx = px;
+            ny = py;
+            has_pcm_port = TRUE;
+         }
+         if (!has_pcm_port)
+            continue;
+      }
       double dist = hypot(x - nx, y - ny);
 
       if (dist >= best) {
