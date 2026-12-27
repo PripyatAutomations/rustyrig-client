@@ -7,6 +7,15 @@
 static void rr_audio_routes_test_sink(const void *pcm, size_t bytes);
 #define RR_AUDIO_ROUTES_TEST 1
 #include <rrclient/audio.c>
+/* The standalone audio route harness intentionally does not link the
+ * native utility/module owner. Exercise the existing compatibility path. */
+bool rr_audio_utility_meter_pcm_peak(const int16_t *samples,size_t frames,
+                                      unsigned channels,unsigned channel,
+                                      double *volts) {
+   (void)samples;(void)frames;(void)channels;(void)channel;(void)volts;
+   return false;
+}
+
 /* This unit test includes audio.c without media.c. Simulate two independently subscribed radios and exercise the stable selected-radio alias. */
 /* Only client audio routing is under test; external features are inactive. */
 /* No room transport or graph control publisher is running in this fixture. */
