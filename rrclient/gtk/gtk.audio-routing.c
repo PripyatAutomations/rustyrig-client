@@ -8023,6 +8023,31 @@ static gboolean routing_pcm_clock_supported(unsigned rate) {
 /* Common mono PCM connection planner. Sink adapters identify how an
  * actual input is bound, not which block families may produce samples.
  * Keep stereo and non-PCM routing in their channel-aware handlers. */
+/* Native Beep Buster PCM has no implicit rate conversion. Keep saved
+ * incompatible cables visible but pending (dashed red), not live. */
+static gboolean routing_beep_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
+                                                 guint src, guint dst,
+                                                 gint dst_pin) {
+   if(!g || src>=g->node_count || dst>=g->node_count)return FALSE;
+   const rr_ag_view_node_t *a=&g->nodes[src],*b=&g->nodes[dst];
+   unsigned slot_a=0,slot_b=0;
+   char extra=0;
+   rr_audio_utility_info_t info_a={0},info_b={0};
+   const gboolean beep_source=
+      sscanf(a->id,"proc.utility.%u%c",&slot_a,&extra)==1 &&
+      rr_audio_utility_get(slot_a,&info_a) && info_a.kind=='F';
+   extra=0;
+   const gboolean beep_sink=
+      sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
+      rr_audio_utility_get(slot_b,&info_b) && info_b.kind=='F';
+   if(!beep_source && !beep_sink)return FALSE;
+   const unsigned from=beep_source ? info_a.rate_hz :
+      (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
+   const unsigned to=beep_sink ? info_b.rate_hz :
+      routing_pcm_input_clock((gint)dst,dst_pin);
+   return !routing_pcm_clock_supported(from) ||
+          !routing_pcm_clock_supported(to) || from!=to;
+}
 static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
                                         gint dst_index, gint dst_pin) {
    if (!graph_snapshot || src_index < 0 || dst_index < 0 ||
@@ -10326,13 +10351,17 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       if (kind == RR_GTK_GRAPH_NUMBER) {
          edge_indices[edge_count] = i;
          edge_owners[edge_count] = ROUTING_WIRE_LINK;
-         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link), .control_pin = link->control_pin};
+         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link) ||
+                                      routing_beep_wire_rate_invalid(g,link->src,link->dst,
+                                         link->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0), .control_pin = link->control_pin};
          continue;
       }
       if (kind == RR_GTK_GRAPH_BYPASS || kind == RR_GTK_GRAPH_CONTROL) {
          edge_indices[edge_count] = i;
          edge_owners[edge_count] = ROUTING_WIRE_LINK;
-         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link)};
+         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link) ||
+                                      routing_beep_wire_rate_invalid(g,link->src,link->dst,
+                                         link->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0)};
          continue;
       }
 
@@ -10345,7 +10374,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             edge_owners[edge_count] = ROUTING_WIRE_LINK;
             edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src,
                                                         .to = link->dst,
-                                                        .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link),
+                                                        .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link) ||
+                                      routing_beep_wire_rate_invalid(g,link->src,link->dst,
+                                         link->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0),
                                                         .src_pin = link->src_channels == RR_AG_CHANNEL_RIGHT ? RR_GTK_GRAPH_PIN_RIGHT : RR_GTK_GRAPH_PIN_LEFT,
                                                         .dst_pin = channel ? RR_GTK_GRAPH_PIN_RIGHT : RR_GTK_GRAPH_PIN_LEFT};
          }
@@ -10357,7 +10388,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          edges[edge_count++] =
             (rr_gtk_graph_edge_t){.from = link->src,
                                   .to = link->dst,
-                                  .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link),
+                                  .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link) ||
+                                      routing_beep_wire_rate_invalid(g,link->src,link->dst,
+                                         link->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0),
                                   .src_pin = RR_GTK_GRAPH_PIN_LEFT,
                                   .dst_pin = link->dst_channels == RR_AG_CHANNEL_STEREO
                                                 ? RR_GTK_GRAPH_PIN_LEFT
@@ -10370,7 +10403,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          edges[edge_count++] =
             (rr_gtk_graph_edge_t){.from = link->src,
                                   .to = link->dst,
-                                  .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link),
+                                  .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link) ||
+                                      routing_beep_wire_rate_invalid(g,link->src,link->dst,
+                                         link->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0),
                                   .src_pin = RR_GTK_GRAPH_PIN_RIGHT,
                                   .dst_pin = link->dst_channels == RR_AG_CHANNEL_STEREO
                                                 ? RR_GTK_GRAPH_PIN_RIGHT
@@ -10399,7 +10434,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          .kind = RR_GTK_GRAPH_NORMAL, .exact_ports = TRUE,
          .pending = nodes[wire->src].ports[source_pos].disabled ||
                     nodes[wire->dst].ports[dest_pos].disabled ||
-                    nodes[wire->src].stale || nodes[wire->dst].stale,
+                    nodes[wire->src].stale || nodes[wire->dst].stale ||
+                    routing_beep_wire_rate_invalid(g,wire->src,wire->dst,dest_pos),
          .from_port = (guint16)source_pos, .to_port = (guint16)dest_pos
       };
    }
