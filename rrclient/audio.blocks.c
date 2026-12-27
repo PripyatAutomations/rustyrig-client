@@ -707,8 +707,10 @@ static int pb_switch_handoff(void) {
       rrpb_lease *old=pb_switch_lease[i];
       if(!old || !pb_switch_instance[i])continue;
       const rrpb_module_descriptor *current=rrpb_lease_module(old);
-      rrpb_lease *next=rrpb_registry_acquire(pb_registry,
-                                              "rr-core:audio/output-switch-1x8");
+      const char *type=utilities[i].info.kind=='J' ?
+         "rr-core:audio/input-switch-8x1" :
+         "rr-core:audio/output-switch-1x8";
+      rrpb_lease *next=rrpb_registry_acquire(pb_registry,type);
       if(!next)continue;
       const rrpb_module_descriptor *candidate=rrpb_lease_module(next);
       if(!current || !candidate ||
@@ -760,7 +762,7 @@ static int pb_switch_handoff(void) {
       rr_block_plugin_instance_v1_t cfg={
          id,utilities[i].info.rate_hz,1
       };
-      void *instance=new_api->create("rr-core:audio/output-switch-1x8",&cfg);
+      void *instance=new_api->create(type,&cfg);
       if(!instance || !new_api->load_state(instance,&state)) {
          if(instance)new_api->destroy(instance);
          rrpb_lease_release(next);
@@ -848,7 +850,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
             const rr_audio_utility_info_t *info=&utilities[i].info;
             if(!info->active || pb_slots[i].lease || pb_switch_lease[i])continue;
             const char kind=info->kind;
-            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='Y'||kind=='Z'||
+            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='Y'||kind=='Z'||kind=='J'||
                kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
                pb_init_slot(i+1,kind,info->rate_hz);
                if(pb_slots[i].lease || pb_switch_lease[i])++activated;
@@ -919,8 +921,9 @@ static void pb_clear_slot(unsigned slot) {
 }
 static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
-   if(kind=='Z') {
-      const char *type="rr-core:audio/output-switch-1x8";
+   if(kind=='Z' || kind=='J') {
+      const char *type=kind=='Z' ? "rr-core:audio/output-switch-1x8" :
+                                    "rr-core:audio/input-switch-8x1";
       if(!pb_registry)return;
       g_mutex_lock(&pb_mutex);
       rrpb_lease *lease=rrpb_registry_acquire(pb_registry,type);
@@ -985,6 +988,42 @@ static bool pb_process_output_switch(unsigned slot,const float *in,float *out,
       ok=multi->process(pb_switch_instance[slot-1],inputs,1,
                         outputs,RR_AUDIO_SWITCH_OUTPUT_MAX,
                         frames,selected,active);
+   }
+   g_mutex_unlock(&pb_mutex);
+   return ok;
+}
+/* The Input Switch's mixer is a per-source clock/SRC boundary. Feed
+ * its already-selected mono PCM into the module's matching numbered input,
+ * and publish the module's output only when its live bit is asserted. */
+static bool pb_process_input_switch(unsigned slot,const int16_t *in,
+                                     int16_t *out,size_t frames,
+                                     unsigned selected) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || !selected || selected>RR_AUDIO_SWITCH_INPUT_MAX)
+      return false;
+   bool ok=true;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_pcm_multiport_api_v1_t *multi=
+      rrpb_lease_multiport(pb_switch_lease[slot-1]);
+   if(!multi || !pb_switch_instance[slot-1])ok=false;
+   for(size_t offset=0;ok && offset<frames;offset+=320) {
+      const size_t n=MIN((size_t)320,frames-offset);
+      float samples[320],processed[320];
+      for(size_t i=0;i<n;i++)
+         samples[i]=(float)in[offset+i]/32768.f;
+      const float *inputs[RR_AUDIO_SWITCH_INPUT_MAX]={0};
+      float *outputs[1]={processed};
+      inputs[selected-1]=samples;
+      uint32_t active=0;
+      if(!multi->process(pb_switch_instance[slot-1],inputs,
+                         RR_AUDIO_SWITCH_INPUT_MAX,outputs,1,n,selected,
+                         &active) || !(active&1u)) {
+         ok=false;
+         break;
+      }
+      for(size_t i=0;i<n;i++)
+         out[offset+i]=(int16_t)lrintf(constrain(processed[i],-1.f,
+                                    32767.f/32768.f)*32768.f);
    }
    g_mutex_unlock(&pb_mutex);
    return ok;
@@ -3838,6 +3877,16 @@ static gboolean noise_tick(gpointer unused) {
          if (ready && !u->info.muted_pcm) {
             char id[64];
             util_id(s, id, sizeof(id));
+#ifdef RR_HAVE_RRPB
+            if(u->info.kind=='J') {
+               const unsigned selected=(unsigned)constrain(
+                  roundf(util_control(u)),0.f,RR_AUDIO_SWITCH_INPUT_MAX);
+               int16_t processed[960];
+               if(!pb_process_input_switch(s,pcm[0],processed,frames,selected))
+                  continue; /* Missing/Off/invalid multiport provider. */
+               audio_local_rx_push_pcm(id,processed,frames);
+            } else
+#endif
             audio_local_rx_push_pcm(id, pcm[0], frames);
             if (u->info.kind == 'T' || u->info.kind == 'E') {
                char second[64];
