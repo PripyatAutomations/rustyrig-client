@@ -257,6 +257,8 @@ bool rr_audio_utility_wants(const char *source);
 /* Request an in-process native module rescan and quiescent handoff on the
  * owning core context. Never closes the editor or restarts the client. */
 bool rr_audio_utility_plugins_reload(void);
+/* Same core-context active-TX guard used by native DSP hot replacement. */
+bool rr_audio_utility_reload_tx_busy(void);
 /* Stable graph source for a multiway switch output (1..8). */
 bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
                                        char *buffer, size_t capacity);
