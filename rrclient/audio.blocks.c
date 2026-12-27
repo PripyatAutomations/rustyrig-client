@@ -625,6 +625,8 @@ static rrpb_lease *pb_meter_lease;
 static rrpb_watch *pb_watcher;
 static rrpb_live_block pb_slots[RR_AUDIO_UTILITY_MAX];
 static rrpb_lease *pb_switch_lease[RR_AUDIO_UTILITY_MAX];
+static rrpb_lease *pb_gen_lease[RR_AUDIO_UTILITY_MAX];
+static void *pb_gen_instance[RR_AUDIO_UTILITY_MAX];
 static void *pb_switch_instance[RR_AUDIO_UTILITY_MAX];
 static char pb_ids[RR_AUDIO_UTILITY_MAX][64];
 static GMutex pb_mutex;
@@ -640,6 +642,7 @@ static bool pb_tx_ongoing(void) {
 }
 bool rr_audio_utility_reload_tx_busy(void) { return pb_tx_ongoing(); }
 static void pb_init_slot(unsigned slot,char kind,unsigned rate);
+static void pb_gen_attach(unsigned slot);
 static gboolean pb_deferred_tick(gpointer unused);
 static void pb_schedule_deferred(void) {
    pb_deferred_reload=true;
@@ -745,6 +748,73 @@ static bool pb_refresh_meter(void) {
    g_free(error);
    return swapped>0;
 }
+/* Shared native generator leases: core/TUI/server own clocks and routes.
+ * All runtime calls hold pb_mutex; no reload can retire a live callback. */
+static const char *pb_gen_type(char kind) {
+   static const char *const types[]={
+      "rr-core:generator/sine","rr-core:generator/two-tone",
+      "rr-core:generator/sweep","rr-core:generator/white",
+      "rr-core:generator/pink","rr-core:generator/silence"
+   };
+   return rr_audio_utility_testgen(kind) ? types[(unsigned)(kind-'1')] : NULL;
+}
+static void pb_gen_attach(unsigned slot) {
+   if(!pb_registry || !slot || slot>RR_AUDIO_UTILITY_MAX)return;
+   utility_t *u=&utilities[slot-1];
+   const char *type=pb_gen_type(u->info.kind);
+   if(!type || !u->info.active || pb_gen_lease[slot-1])return;
+   g_mutex_lock(&pb_mutex);
+   rrpb_lease *lease=rrpb_registry_acquire(pb_registry,type);
+   const rrpb_generator_api_v1 *api=rrpb_lease_generator(lease);
+   void *instance=api && api->supports(type) ?
+       api->create(type,u->info.rate_hz,1,slot*UINT32_C(2654435761)) : NULL;
+   if(instance) {
+      pb_gen_lease[slot-1]=lease;
+      pb_gen_instance[slot-1]=instance;
+   } else rrpb_lease_release(lease);
+   g_mutex_unlock(&pb_mutex);
+}
+static int pb_gen_handoff(void) {
+   if(!pb_registry)return 0;
+   rrpb_live_generator nodes[RR_AUDIO_UTILITY_MAX]={0};
+   for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
+      if(!pb_gen_lease[i] || !pb_gen_instance[i])continue;
+      nodes[i]=(rrpb_live_generator){
+         .type_id=pb_gen_type(utilities[i].info.kind),
+         .rate=utilities[i].info.rate_hz,.channels=1,
+         .seed=(i+1)*UINT32_C(2654435761),
+         .lease=pb_gen_lease[i],.instance=pb_gen_instance[i]
+      };
+   }
+   const rrpb_graph_barrier barrier={pb_suspend,pb_resume,NULL};
+   char *error=NULL;
+   const int swaps=rrpb_generator_handoff(pb_registry,nodes,
+                              RR_AUDIO_UTILITY_MAX,&barrier,&error);
+   if(swaps>=0) {
+      for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
+         if(!nodes[i].type_id)continue;
+         pb_gen_lease[i]=nodes[i].lease;
+         pb_gen_instance[i]=nodes[i].instance;
+      }
+   } else if(pb_tx_ongoing() || pb_busy_on_suspend)pb_schedule_deferred();
+   else Log(LOG_WARN,"audio.plugins","Generator handoff declined: %s",
+            error?error:"incompatible state");
+   g_free(error);
+   return swaps;
+}
+static bool pb_gen_render(unsigned slot,const double p[5],
+                          int16_t *out,unsigned frames) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !out || !p ||
+      !g_mutex_trylock(&pb_mutex))return false;
+   const rrpb_generator_api_v1 *api=rrpb_lease_generator(pb_gen_lease[slot-1]);
+   void *instance=pb_gen_instance[slot-1];
+   const bool ok=api && instance &&
+      api->configure(instance,p[0],p[1],p[2],p[3],p[4]) &&
+      api->render(instance,out,frames);
+   g_mutex_unlock(&pb_mutex);
+   return ok;
+}
+
 static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
    if (!pb_registry) return;
@@ -787,6 +857,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    }
    g_free(error);
    const int switch_swaps=n>=0 ? pb_switch_handoff() : 0;
+   const int gen_swaps=n>=0 ? pb_gen_handoff() : 0;
    const bool meter_swapped=n>=0 && !pb_tx_ongoing() && pb_refresh_meter();
    /* Installing a previously missing package must wake existing
     * fail-closed graph nodes, without asking the operator to recreate
@@ -805,6 +876,12 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
                if(pb_slots[i].lease || pb_switch_lease[i])++activated;
             }
          }
+         for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++)
+            if(utilities[i].info.active && rr_audio_utility_testgen(utilities[i].info.kind) &&
+               !pb_gen_lease[i]) {
+               pb_gen_attach(i+1);
+               if(pb_gen_lease[i])activated++;
+            }
          if(activated)
             Log(LOG_INFO,"audio.plugins",
                 "Activated %u previously unavailable graph module instances",
@@ -816,7 +893,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    }
    /* Old code is retired only after its callbacks are drained and no
     * graph-owned lease remains. */
-   if(n > 0 || switch_swaps > 0 || meter_swapped) rrpb_registry_collect(pb_registry);
+   if(n > 0 || switch_swaps > 0 || gen_swaps > 0 || meter_swapped) rrpb_registry_collect(pb_registry);
 }
 static gboolean pb_deferred_tick(gpointer unused) {
    (void)unused;
@@ -862,6 +939,13 @@ static void pb_clear_slot(unsigned slot) {
       rrpb_lease_runtime(p->lease)->destroy(p->instance);
    rrpb_lease_release(p->lease);
    memset(p,0,sizeof(*p));
+   if(pb_gen_lease[slot-1]) {
+      const rrpb_generator_api_v1 *api=rrpb_lease_generator(pb_gen_lease[slot-1]);
+      if(api && pb_gen_instance[slot-1])api->destroy(pb_gen_instance[slot-1]);
+      rrpb_lease_release(pb_gen_lease[slot-1]);
+      pb_gen_lease[slot-1]=NULL;
+      pb_gen_instance[slot-1]=NULL;
+   }
    if(pb_switch_lease[slot-1]) {
       const rrpb_pcm_multiport_api_v1_t *multi=
           rrpb_lease_multiport(pb_switch_lease[slot-1]);
@@ -1576,6 +1660,9 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       const double p[] = {g->level, g->frequency, g->secondary_frequency, g->sweep_end, g->sweep_seconds};
       memcpy(u->info.generator_params, p, sizeof(p));
       u->generator.random_state ^= slot * UINT32_C(2654435761);
+#ifdef RR_HAVE_RRPB
+      pb_gen_attach(slot);
+#endif
    }
    u->info.route = 'M';
    u->info.route_b = 'M';
@@ -4017,20 +4104,27 @@ static gboolean noise_tick(gpointer unused) {
                params[k] = k == 0 ? value / 100. : value;
             }
             /* Invalid wired controls fail silent, not to a saved tone. */
+#ifndef RR_HAVE_RRPB
             valid = valid && rr_testgen_configure(&u->generator, params[0], params[1], params[2], params[3], params[4]);
             if (valid && u->generator.sweep_position >= u->generator.sweep_seconds * u->generator.rate) {
                u->generator.sweep_position = 0.;
             }
+#endif
             char id[64];
             int16_t pcm[960];
             const unsigned frames = u->info.rate_hz / 50u;
             util_id(s, id, sizeof(id));
             if (frames && frames <= G_N_ELEMENTS(pcm)) {
+#ifdef RR_HAVE_RRPB
+               if (!valid || !pb_gen_render(s,params,pcm,frames))
+                  memset(pcm,0,frames*sizeof(*pcm));
+#else
                if (!valid) {
                   memset(pcm, 0, frames * sizeof(*pcm));
                } else if (!rr_testgen_render(&u->generator, pcm, frames)) {
                   continue;
                }
+#endif
                audio_local_rx_push_pcm(id, pcm, frames);
                if (u->info.generator_mic_src) {
                   audio_utility_mic_src_feed(id, pcm, frames, u->info.rate_hz);
