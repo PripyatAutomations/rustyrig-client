@@ -692,12 +692,28 @@ static bool pb_process_speech(unsigned slot,const float *in,float *out,
    g_mutex_unlock(&pb_mutex);
    return processed;
 }
+static gboolean pb_manual_reload_on_core(gpointer unused) {
+   (void)unused;
+   if(pb_registry) {
+      unsigned rejected=0;
+      unsigned loaded=rrpb_registry_scan(pb_registry,RRPB_MODULE_DIR,&rejected);
+      pb_on_modules(loaded,rejected,NULL);
+   }
+   return G_SOURCE_REMOVE;
+}
 static void pb_stop(void) {
    if(pb_watcher){rrpb_watch_free(pb_watcher);pb_watcher=NULL;}
    for(unsigned i=1;i<=RR_AUDIO_UTILITY_MAX;i++)pb_clear_slot(i);
    if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
 }
 #endif
+void rr_audio_utility_plugins_reload(void) {
+#ifdef RR_HAVE_RRPB
+   /* Even a GTK caller must let the graph-owner context perform the swap. */
+   GMainContext *context=rrclient_core_context();
+   if(context) g_main_context_invoke(context,pb_manual_reload_on_core,NULL);
+#endif
+}
 /* One registered PCM producer per outlet. Selection affects delivery, never
  * persisted graph wiring or the identity of downstream modem inputs. */
 bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
