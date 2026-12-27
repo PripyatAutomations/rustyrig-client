@@ -21759,7 +21759,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P' || kind == 'J';
    /* All clocked inline DSP, including the module-owned HQ Beep Buster,
     * use the actual 16/44.1/48 kHz processor rate at creation. */
-   gboolean clocked = mixer || strchr("FGSLVCWDRYlbhZJ", kind) != NULL;
+   gboolean clocked = mixer || strchr("FGSLVCWDRYlbhZJN", kind) != NULL;
    char *title = g_strdup_printf("%s %s", existing ? "Configure" : "Add", name);
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons(title, parent && GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -21925,7 +21925,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "source");
          }
       }
-      gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'R' ? "Output sample rate:" : mixer ? "Mixer sample rate:" : "Processor PCM rate:"), 0, row, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'R' ? "Output sample rate:" : kind == 'N' ? "CNG output sample rate:" : mixer ? "Mixer sample rate:" : "Processor PCM rate:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), rate, 1, row++, 1, 1);
       /* Beep Buster can stage a new native-rate module and migrate its
        * output stream without deleting the node or its saved wires. */
@@ -21935,6 +21935,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          : kind == 'F' ? "Auto follows the incoming PCM clock (16/44.1/48 kHz). "
                           "Changing an existing block preserves its pins and wires; "
                           "the new DSP and stream clock are staged before publication."
+         : kind == 'N' ? "16 kHz LQ or 44.1/48 kHz HQ. The generated PCM follows this clock without implicit resampling."
          : mixer ? "Connect and remove individual inputs on the canvas."
                  : "Native FX use their selected clock; incompatible inputs receive a prepared automatic SRC.");
       gtk_label_set_line_wrap(GTK_LABEL(rate_note), TRUE);
