@@ -9535,6 +9535,8 @@ static void audio_add_canvas_menu(GdkEventButton *event) {
    gtk_widget_set_sensitive(add, audio_loaded && audio_document && (audio_editable || (audio_lock_writable && !audio_lock_held)));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), add);
    audio_canvas_view_menu(menu);
+   rr_gtk_graph_canvas_settings_append(menu,
+      audio_canvas ? g_object_get_data(G_OBJECT(audio_canvas),"rr-graph-settings-gear") : NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    audio_arrange_menu(menu);
    g_signal_connect(menu, "selection-done", G_CALLBACK(audio_add_menu_done), NULL);
@@ -16746,6 +16748,8 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *settings = gtk_menu_button_new();
    gtk_button_set_image(GTK_BUTTON(settings), gtk_image_new_from_icon_name("preferences-system-symbolic", GTK_ICON_SIZE_BUTTON));
    gtk_widget_set_tooltip_text(settings, "Patchbay movement and appearance settings");
+   if(GTK_IS_WIDGET(audio_canvas))
+      g_object_set_data(G_OBJECT(audio_canvas),"rr-graph-settings-gear",settings);
    GtkWidget *settings_popover = gtk_popover_new(settings);
    GtkWidget *settings_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
    gtk_container_set_border_width(GTK_CONTAINER(settings_body), 8);
