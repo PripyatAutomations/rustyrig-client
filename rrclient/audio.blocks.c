@@ -28,7 +28,6 @@ typedef struct {
    rr_audio_utility_info_t info;
    /* Inline gate/limiter/VAD state exists only in SDK-less builds. */
    /* Native builds keep no second Beep Buster DSP history. */
-   rr_audio_switch_t sw;
    /* Resolved CV values; tone spectrum and detection history live in DSO. */
    float tone_effective_hz, tone_effective_tolerance;
    float tone_effective_minimum_dbfs, tone_effective_purity;
@@ -683,6 +682,8 @@ static int pb_switch_handoff(void) {
       if(!pb_switch_lease[i] || !pb_switch_instance[i])continue;
       live[i].type_id=utilities[i].info.kind=='J' ?
          "rr-core:audio/input-switch-8x1" :
+         utilities[i].info.kind=='W' ? "rr-core:audio/a-b-in" :
+         utilities[i].info.kind=='D' ? "rr-core:audio/a-b-out" :
          "rr-core:audio/output-switch-1x8";
       live[i].config=(rr_block_plugin_instance_v1_t){
          pb_ids[i],utilities[i].info.rate_hz,1
@@ -866,7 +867,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
             const rr_audio_utility_info_t *info=&utilities[i].info;
             if(!info->active || pb_slots[i].lease || pb_switch_lease[i])continue;
             const char kind=info->kind;
-            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='N'||kind=='Y'||kind=='Z'||kind=='J'||
+            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='N'||kind=='Y'||kind=='Z'||kind=='J'||kind=='W'||kind=='D'||
                kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
                pb_init_slot(i+1,kind,info->rate_hz);
                if(pb_slots[i].lease || pb_switch_lease[i])++activated;
@@ -955,9 +956,11 @@ static void pb_clear_slot(unsigned slot) {
 }
 static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
-   if(kind=='Z' || kind=='J') {
+   if(kind=='Z' || kind=='J' || kind=='W' || kind=='D') {
       const char *type=kind=='Z' ? "rr-core:audio/output-switch-1x8" :
-                                    "rr-core:audio/input-switch-8x1";
+                       kind=='J' ? "rr-core:audio/input-switch-8x1" :
+                       kind=='W' ? "rr-core:audio/a-b-in" :
+                                   "rr-core:audio/a-b-out";
       if(!pb_registry)return;
       g_mutex_lock(&pb_mutex);
       rrpb_lease *lease=rrpb_registry_acquire(pb_registry,type);
@@ -1005,6 +1008,31 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
           type,rate,pb_ids[slot-1]);
    }
    g_mutex_unlock(&pb_mutex);
+}
+/* A/B routing remains graph-owned. Module owns hysteresis, crossfade,
+ * and its saved generation state. Normalized CV uses 0..1000 encoding. */
+static bool pb_process_ab_switch(unsigned slot,bool splitter,
+                                 const float *a,const float *b,
+                                 float *out_a,float *out_b,
+                                 size_t frames,float select) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !a || !out_a ||
+      !frames || !isfinite(select) || (splitter && !out_b))return false;
+   const unsigned selected=(unsigned)lrintf(CLAMP(select,0.f,1.f)*1000.f);
+   bool ok=false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_pcm_multiport_api_v1_t *api=
+      rrpb_lease_multiport(pb_switch_lease[slot-1]);
+   if(api && pb_switch_instance[slot-1]) {
+      const float *inputs[2]={a,b};
+      float *outputs[2]={out_a,out_b};
+      uint32_t active=0;
+      ok=api->process(pb_switch_instance[slot-1],inputs,
+                      splitter?1u:2u,outputs,splitter?2u:1u,
+                      frames,selected,&active) &&
+         active==(splitter?3u:1u);
+   }
+   g_mutex_unlock(&pb_mutex);
+   return ok;
 }
 static bool pb_process_output_switch(unsigned slot,const float *in,float *out,
                                       size_t frames,unsigned selected,
@@ -1714,8 +1742,6 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       u->info.comfort = true;
       u->info.adaptive = false;
    }
-   /* The A/B W/D switch is still a distinct host-owned family. */
-   rr_audio_switch_init(&u->sw, rate, 1);
    if (rr_audio_utility_filter(kind)) {
       u->info.filter_hz = 1000.f;
       u->info.filter_q = .70710678f;
@@ -3584,25 +3610,32 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
          }
          case 'D': {
             int16_t a[320], b[320];
-            memset(other, 0, n * sizeof(float));
-            rr_audio_switch_process(&u->sw, samples, other, out, n, control);
-            for (size_t i = 0; i < n; i++) {
-               a[i] = (int16_t)lrintf(constrain(out[i], -1.f, 32767.f / 32768.f) * 32768.f);
-               b[i] = (int16_t)((int32_t)in[offset + i] - a[i]);
+            float branch_b[320];
+            if(!pb_process_ab_switch((unsigned)(u-utilities)+1u,true,
+                    samples,NULL,out,branch_b,n,control)) {
+               memset(out,0,n*sizeof(float));
+               memset(branch_b,0,n*sizeof(float));
+            }
+            for(size_t i=0;i<n;i++) {
+               a[i]=(int16_t)lrintf(constrain(out[i],-1.f,
+                                  32767.f/32768.f)*32768.f);
+               b[i]=(int16_t)lrintf(constrain(branch_b[i],-1.f,
+                                  32767.f/32768.f)*32768.f);
             }
             char second[64];
-            g_snprintf(second, sizeof(second), "%s.B", id);
-            if (!u->info.muted_pcm) {
-               audio_local_rx_push_pcm(id, a, n);
-               audio_local_rx_push_pcm(second, b, n);
+            g_snprintf(second,sizeof(second),"%s.B",id);
+            if(!u->info.muted_pcm) {
+               audio_local_rx_push_pcm(id,a,n);
+               audio_local_rx_push_pcm(second,b,n);
             }
             continue;
          }
          case 'W':
-            for (size_t i = 0; i < n; i++) {
-               other[i] = u->other_valid ? u->other[i] : 0.f;
-            }
-            rr_audio_switch_process(&u->sw, samples, other, out, n, control);
+            for(size_t i=0;i<n;i++)
+               other[i]=u->other_valid?u->other[i]:0.f;
+            if(!pb_process_ab_switch((unsigned)(u-utilities)+1u,false,
+                  samples,other,out,NULL,n,control))
+               memset(out,0,n*sizeof(float));
             break;
          default:
             return;
