@@ -14722,6 +14722,14 @@ static void routing_compact_sync(void) {
       return;
    }
 
+   for(unsigned slot=1;slot<=RR_AUDIO_UTILITY_MAX;slot++) {
+      if(routing_notch_panel_enabled(slot)) {
+         if(!routing_notch_panels[slot-1])
+            routing_notch_panel_set(slot,TRUE);
+      } else if(routing_notch_panels[slot-1]) {
+         routing_notch_panel_set(slot,FALSE);
+      }
+   }
    for (guint i = 0; i < routing_compact_controls->len; i++) {
       routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
       double pin_x = 0., pin_y = 0.;
@@ -15948,6 +15956,7 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
 }
 /* Independent graph-associated panels use shared chrome navigation. */
 static gboolean routing_find_focus(const char *id,guint page);
+static void routing_widget_properties(GtkWidget *anchor,gpointer data);
 static gboolean routing_panel_focus_idle(gpointer data) {
    char *id=data;
    gtk_audio_graph_present();
@@ -15966,6 +15975,7 @@ typedef struct {
    RRFloatPanel *panel;
    GtkWidget *canvas;
    unsigned slot;
+   char graph_id[64];
 } routing_notch_panel_t;
 static routing_notch_panel_t *routing_notch_panels[RR_AUDIO_UTILITY_MAX];
 static gboolean routing_notch_panel_draw(GtkWidget *widget,cairo_t *cr,
@@ -16025,6 +16035,7 @@ static void routing_notch_panel_set(unsigned slot,gboolean enabled) {
       char panel_id[64],node_id[64],title[64];
       g_snprintf(panel_id,sizeof(panel_id),"beep-notches-%u",slot);
       g_snprintf(node_id,sizeof(node_id),"proc.utility.%u",slot);
+      g_strlcpy(p->graph_id,node_id,sizeof(p->graph_id));
       g_snprintf(title,sizeof(title),"Beep Buster %u — Notches",slot);
       p->panel=rr_floating_panel_new(GTK_OVERLAY(routing_overlay),
                     GTK_NOTEBOOK(main_notebook),panel_id,title);
@@ -16033,7 +16044,7 @@ static void routing_notch_panel_set(unsigned slot,gboolean enabled) {
       rr_floating_panel_set_never_scroll(p->panel);
       rr_floating_panel_set_initial_position(p->panel,360,160);
       rr_floating_panel_set_properties_callback(p->panel,
-                    routing_widget_properties,g_strdup(node_id));
+                    routing_widget_properties,p->graph_id);
       rr_floating_panel_set_graph_callback(p->panel,
                     routing_panel_show_graph,node_id,NULL);
       p->canvas=gtk_drawing_area_new();
@@ -16071,8 +16082,9 @@ static void routing_open_block_properties(const char *id) {
    char trailing = 0;
    rr_audio_utility_info_t info = {0};
    if (sscanf(id, "proc.utility.%u%c", &slot, &trailing) == 1 &&
-       slot && rr_audio_utility_get(slot, &info) && info.kind == 'Y') {
-      routing_utility_dialog('Y', slot);
+       slot && rr_audio_utility_get(slot, &info) &&
+       (info.kind=='Y' || info.kind=='F')) {
+      routing_utility_dialog(info.kind, slot);
       return;
    }
    gtk_block_properties_dialog(id, graph_canvas);
@@ -22043,6 +22055,11 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(speech_choice), speech_options[i].id, speech_options[i].label);
    }
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(speech_choice), "0.5");
+   GtkWidget *notch_panel_check=kind=='F' ?
+      gtk_check_button_new_with_label("Show floating notch-only panel") : NULL;
+   if(notch_panel_check && existing)
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(notch_panel_check),
+                                   routing_notch_panel_enabled(existing));
    GtkWidget *comfort = gtk_check_button_new_with_label("Generate comfort noise when closed");
    GtkWidget *adaptive = gtk_check_button_new_with_label("Track previous audio level");
    GtkWidget *offset = gtk_spin_button_new_with_range(3., 36., 1.);
@@ -22245,6 +22262,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Noise below audio (dB):"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), offset, 1, row++, 1, 1);
    }
+   if(notch_panel_check)
+      gtk_grid_attach(GTK_GRID(grid),notch_panel_check,0,row++,2,1);
    if (kind == 'L') {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Limiter mode:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), limiter_mode, 1, row++, 1, 1);
@@ -22288,6 +22307,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          }
       }
       if (slot) {
+         if(notch_panel_check)
+            routing_notch_panel_preference(slot,
+               gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(notch_panel_check)));
          if (!existing) {
             const char *rate_choice = clocked ?
                gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate)) : NULL;
