@@ -163,7 +163,7 @@ static bool modem_tx_can_request_ptt(const decoder_t *d) {
 }
 
 static GMutex decoder_lock;
-static guint poll_id;
+static guint poll_id, restore_id;
 static bool initialized;
 static rr_event_token_t request_token, serial_input_token, rehash_token;
 static char last_status[192];
@@ -2109,6 +2109,81 @@ static void publish_snapshot(void) {
    g_free(snapshot);
 }
 
+/* RX modem instances are user configuration, not ephemeral UI
+ * blueprints. Persist one stable slot per worker; never persist an armed
+ * transmitter. Restoring a session only starts receive-only instances,
+ * preserving all graph IDs and saved cables across client restarts. */
+static void modem_saved_key(char *dst, size_t len, unsigned slot,
+                            const char *field) {
+   g_snprintf(dst, len, "audio.modem.%u.%s", slot, field);
+}
+static void modem_save_slot(unsigned slot) {
+   if (!slot || slot > RR_LOCAL_MODEM_MAX) return;
+   const decoder_t *d = &decoders[slot - 1];
+   char key[96], numeric[32];
+   if (!d->active) return;
+   modem_saved_key(key, sizeof(key), slot, "engine");
+   rrclient_database_setting_set(key, d->engine);
+   modem_saved_key(key, sizeof(key), slot, "mode");
+   rrclient_database_setting_set(key, d->option);
+   modem_saved_key(key, sizeof(key), slot, "source");
+   rrclient_database_setting_set(key, d->source);
+   modem_saved_key(key, sizeof(key), slot, "value");
+   g_snprintf(numeric, sizeof(numeric), "%u", d->value);
+   rrclient_database_setting_set(key, numeric);
+}
+static void modem_forget_slot(unsigned slot) {
+   const char *fields[] = {"engine", "mode", "source", "value"};
+   for (unsigned i = 0; i < G_N_ELEMENTS(fields); ++i) {
+      char key[96];
+      modem_saved_key(key, sizeof(key), slot, fields[i]);
+      rrclient_database_setting_delete(key);
+   }
+}
+static gboolean modem_restore_saved(gpointer unused) {
+   (void)unused;
+   if (!initialized) return G_SOURCE_REMOVE;
+   for (unsigned slot = 1; slot <= RR_LOCAL_MODEM_MAX; ++slot) {
+      if (decoders[slot - 1].active) continue;
+      char key[96];
+      modem_saved_key(key, sizeof(key), slot, "engine");
+      char *engine = rrclient_database_setting_get(key);
+      if (!engine || !*engine) { g_free(engine); continue; }
+      modem_saved_key(key, sizeof(key), slot, "mode");
+      char *mode = rrclient_database_setting_get(key);
+      modem_saved_key(key, sizeof(key), slot, "source");
+      char *source = rrclient_database_setting_get(key);
+      modem_saved_key(key, sizeof(key), slot, "value");
+      char *value = rrclient_database_setting_get(key);
+      /* The core can come up before playback, SDR aliases or worker
+       * discovery. Leave the saved slot untouched until it can run. */
+      if (strlen(engine) < sizeof(((rr_local_modem_request_t *)0)->engine) &&
+          (!mode || strlen(mode) < sizeof(((rr_local_modem_request_t *)0)->option)) &&
+          (!source || strlen(source) < sizeof(((rr_local_modem_request_t *)0)->source)) &&
+          worker_path(engine) && (!source || !*source || source_present(source))) {
+         rr_local_modem_request_t request = {
+            .action = RR_LOCAL_MODEM_START, .slot = slot, .tx_enabled = false
+         };
+         g_strlcpy(request.engine, engine, sizeof(request.engine));
+         g_strlcpy(request.option, mode ? mode : "", sizeof(request.option));
+         g_strlcpy(request.source, source ? source : "", sizeof(request.source));
+         if (value && *value) {
+            char *end = NULL;
+            guint64 parsed = g_ascii_strtoull(value, &end, 10);
+            if (end && !*end && parsed <= G_MAXUINT)
+               request.value = (unsigned)parsed;
+         }
+         if (start_one(&request)) {
+            Log(LOG_INFO, "modem", "Restored receive-only modem slot %u (%s)",
+                slot, request.engine);
+            publish_snapshot();
+            event_emit("client.audio.route.changed", NULL, NULL);
+         }
+      }
+      g_free(engine); g_free(mode); g_free(source); g_free(value);
+   }
+   return G_SOURCE_CONTINUE;
+}
 static void request_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -2368,6 +2443,17 @@ static void request_received(const rr_event_message_t *message, void *unused) {
       g_snprintf(last_status, sizeof(last_status), "Decoder %u stopped", req->slot);
    }
 
+   /* Save only successfully active configurations. An explicit Stop forgets
+    * its slot; shutdown calls stop_one directly and preserves all slots. */
+   if (req->action == RR_LOCAL_MODEM_STOP)
+      modem_forget_slot(req->slot);
+   else if (req->slot >= 1 && req->slot <= RR_LOCAL_MODEM_MAX &&
+            (req->action == RR_LOCAL_MODEM_START ||
+             req->action == RR_LOCAL_MODEM_RECONFIGURE ||
+             req->action == RR_LOCAL_MODEM_ROUTE ||
+             req->action == RR_LOCAL_MODEM_SET_TX_ENABLED))
+      modem_save_slot(req->slot);
+
    /* The graph patch is executable state: an absent TX wire mutes the source in the actual TX mixer, even if a worker emits samples. */
    for (unsigned k = 0; k < RR_LOCAL_MODEM_MAX; k++) {
       decoder_t *d = &decoders[k];
@@ -2442,6 +2528,12 @@ void rr_local_modem_init(void) {
    g_source_set_callback(timer, poll_decoders, NULL, NULL);
    poll_id = g_source_attach(timer, rrclient_core_context());
    g_source_unref(timer);
+   /* Restoration belongs to the core loop after database and PCM sources
+    * have had a chance to initialize. Missing workers stay saved. */
+   GSource *restore = g_timeout_source_new_seconds(5);
+   g_source_set_callback(restore, modem_restore_saved, NULL, NULL);
+   restore_id = g_source_attach(restore, rrclient_core_context());
+   g_source_unref(restore);
 }
 
 void rr_local_modem_request(const rr_local_modem_request_t *req) {
@@ -2467,6 +2559,11 @@ void rr_local_modem_shutdown(void) {
       }
    }
    poll_id = 0;
+   if (restore_id) {
+      GSource *source = g_main_context_find_source_by_id(rrclient_core_context(), restore_id);
+      if (source) g_source_destroy(source);
+      restore_id = 0;
+   }
 
    if (rehash_token) {
       event_off_token(rehash_token);
