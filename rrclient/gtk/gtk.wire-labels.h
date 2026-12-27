@@ -91,6 +91,27 @@ static inline double rr_wire_label_sample(const cairo_path_t *path,rr_wire_label
    }
    return length;
 }
+/* Placement anchors are measured against the COMPLETE cable, never the
+ * viewport-clipped portion. A pan changes visibility, not wire identity or
+ * the position of a label along that wire. */
+static inline rr_wire_label_rect_t rr_wire_label_path_bounds(const cairo_path_t *path) {
+   rr_wire_label_rect_t bounds={G_MAXDOUBLE,G_MAXDOUBLE,-G_MAXDOUBLE,-G_MAXDOUBLE};
+   for(int i=0;path && i<path->num_data;i+=path->data[i].header.length) {
+      const cairo_path_data_t *d=&path->data[i];
+      if(d->header.type!=CAIRO_PATH_MOVE_TO &&
+         d->header.type!=CAIRO_PATH_LINE_TO)continue;
+      const double x=d[1].point.x,y=d[1].point.y;
+      bounds.x0=MIN(bounds.x0,x);
+      bounds.y0=MIN(bounds.y0,y);
+      bounds.x1=MAX(bounds.x1,x);
+      bounds.y1=MAX(bounds.y1,y);
+   }
+   if(bounds.x0>bounds.x1)return (rr_wire_label_rect_t){0.,0.,0.,0.};
+   /* The clipper accepts a zero-width or zero-height rectangle, but the
+    * margin avoids edge-rounding changes on horizontal/vertical paths. */
+   return (rr_wire_label_rect_t){bounds.x0-1.,bounds.y0-1.,
+                                 bounds.x1+1.,bounds.y1+1.};
+}
 static inline gboolean rr_wire_label_endpoints(const cairo_path_t *p,double *ax,double *ay,double *zx,double *zy) {
    gboolean have=FALSE;
    for (int i=0;p && i<p->num_data;i+=p->data[i].header.length) {
@@ -145,15 +166,18 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
    const double height=count*line_height+2.*pad;
    const double width=widest+2.*pad;
    if (width*f->scale>640. || length*f->scale<28.) return FALSE;
-   const double middle[]={.50,.38,.62,.25,.75,.15,.85};
-   const double end[]={.88,.75,.62,.50,.38,.25,.12};
-   const double *fractions=near_end?end:middle;
-   for (guint i=0;i<G_N_ELEMENTS(middle);i++) {
+   /* One deterministic attachment point per wire. Trying new fractions
+    * of the currently visible segment caused the labels to slide and jump
+    * as the operator panned. Hide a crowded label rather than teleport it. */
+   const rr_wire_label_rect_t full=rr_wire_label_path_bounds(path);
+   {
       double x=0.,y=0.,nx=0.,ny=0.;
-      rr_wire_label_sample(path,f->viewport,length*fractions[i],&x,&y,&nx,&ny);
+      rr_wire_label_sample(path,full,length*(near_end?.72:.50),&x,&y,&nx,&ny);
       /* Offset perpendicular to the actual centerline, never over the wire. */
       const double gap=9./f->scale+fabs(nx)*width*.5+fabs(ny)*height*.5;
-      for (int side=1;side>=-1;side-=2) {
+      /* Keep the side stable too; changing from right to left as the
+       * viewport moves is nearly as distracting as moving the anchor. */
+      for (int side=1;side>=1;side-=2) {
          double cx=x+side*gap*nx,cy=y+side*gap*ny;
          rr_wire_label_rect_t box={cx-width*.5,cy-height*.5,cx+width*.5,cy+height*.5};
          if (!rr_wire_label_clear(f,box)) continue;
@@ -239,7 +263,8 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
             g_strlcpy(alternate,stack?inline_label:stacked_label,sizeof(alternate));
             has_alternate=TRUE;
          }
-         double len=rr_wire_label_sample(e.path,f->viewport,-1.,NULL,NULL,NULL,NULL);
+         double len=rr_wire_label_sample(e.path,rr_wire_label_path_bounds(e.path),
+                                          -1.,NULL,NULL,NULL,NULL);
          if (len*f->scale<28.) continue;
          attempted++;
          if (rr_wire_label_place(cr,f,e.path,label,len,!pass,!pass) ||
