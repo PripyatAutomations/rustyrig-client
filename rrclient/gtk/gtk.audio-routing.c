@@ -15645,6 +15645,8 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
     * every individual block. Keep the block menu focused on its target. */
    if (!target || !*target) {
       routing_context_add_view_actions(menu);
+      rr_gtk_graph_canvas_settings_append(menu,
+         graph_canvas ? g_object_get_data(G_OBJECT(graph_canvas),"rr-graph-settings-gear") : NULL);
       routing_show_menu(menu,NULL);
       rr_gtk_routing_focus_append_menu(menu,routing_focus_page);
       GtkWidget *refresh = gtk_menu_item_new_with_label("Refresh Graph");
@@ -27671,6 +27673,8 @@ void gtk_audio_graph_present(void) {
       GtkWidget *gear_icon = gtk_image_new_from_icon_name("preferences-system-symbolic", GTK_ICON_SIZE_BUTTON);
       gtk_button_set_image(GTK_BUTTON(gear), gear_icon);
       gtk_widget_set_tooltip_text(gear, "Patchbay settings, snapping and block visibility");
+      if (GTK_IS_WIDGET(graph_canvas))
+         g_object_set_data(G_OBJECT(graph_canvas),"rr-graph-settings-gear",gear);
       GtkWidget *settings = gtk_popover_new(gear);
       GtkWidget *settings_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
       gtk_container_set_border_width(GTK_CONTAINER(settings_box), 6);
