@@ -122,6 +122,109 @@ rr_control_graph_t *rr_logic_model;
  * live source changes and readers use only this protected runtime copy. */
 G_LOCK_DEFINE_STATIC(logic_runtime);
 static rr_control_graph_t *logic_runtime_graph;
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+/* Headless timer module instances: graph IDs, scheduler sources, solar
+ * calculations and displayed state remain host-owned. No GTK dependency. */
+static bool logic_reload_suspend(void *opaque);
+static GHashTable *timer_native;
+static void timer_native_release(gpointer data) {
+   rrpb_live_timer *node=data;
+   if(node) {
+      rrpb_lease_release(node->lease);
+      g_free(node);
+   }
+}
+static const char *timer_native_type(unsigned mode) {
+   static const char *const types[]={
+      "timer:duration","timer:delay","timer:repeat","timer:daily",
+      "timer:solar","timer:solar","timer:solar"
+   };
+   return mode<G_N_ELEMENTS(types) ? types[mode] : NULL;
+}
+static rrpb_live_timer *timer_native_get(const char *id,unsigned mode) {
+   const char *type=timer_native_type(mode);
+   if(!id || !type || !logic_module_registry)return NULL;
+   if(!timer_native)
+      timer_native=g_hash_table_new_full(g_str_hash,g_str_equal,
+                                         g_free,timer_native_release);
+   rrpb_live_timer *node=g_hash_table_lookup(timer_native,id);
+   if(node && strcmp(node->type_id,type)) {
+      g_hash_table_remove(timer_native,id);
+      node=NULL;
+   }
+   if(node)return node;
+   rrpb_lease *lease=rrpb_registry_acquire(logic_module_registry,type);
+   const rrpb_timer_api_v1 *api=rrpb_lease_timer(lease);
+   if(!api || !api->reset) {
+      rrpb_lease_release(lease);
+      return NULL;
+   }
+   node=g_new0(rrpb_live_timer,1);
+   node->type_id=type;
+   node->lease=lease;
+   if(!api->reset(type,&node->state)) {
+      timer_native_release(node);
+      return NULL;
+   }
+   g_hash_table_insert(timer_native,g_strdup(id),node);
+   return node;
+}
+static bool timer_native_arm(const char *id,unsigned mode,guint delay_ms) {
+   rrpb_live_timer *node=timer_native_get(id,mode);
+   const rrpb_timer_api_v1 *api=node ? rrpb_lease_timer(node->lease) : NULL;
+   if(!api || !api->reset || !api->arm)return false;
+   const gint64 now=g_get_monotonic_time()/1000;
+   if((gint64)delay_ms>G_MAXINT64-now)return false;
+   return api->reset(node->type_id,&node->state) &&
+      api->arm(node->type_id,&node->state,
+               now+(gint64)delay_ms,mode==2 ? delay_ms : 0);
+}
+static bool timer_native_tick(const char *id,unsigned mode,bool *fire) {
+   rrpb_live_timer *node=timer_native_get(id,mode);
+   const rrpb_timer_api_v1 *api=node ? rrpb_lease_timer(node->lease) : NULL;
+   return api && api->tick && api->tick(node->type_id,&node->state,
+                                        g_get_monotonic_time()/1000,fire);
+}
+static bool timer_reload_suspend(void *unused) {
+   (void)unused;
+   return logic_reload_suspend(NULL);
+}
+static void timer_reload_resume(void *unused) {
+   (void)unused;
+   G_UNLOCK(logic_runtime);
+}
+static int timer_native_handoff(char **error) {
+   if(error)*error=NULL;
+   if(!timer_native || !g_hash_table_size(timer_native))return 0;
+   const guint count=g_hash_table_size(timer_native);
+   rrpb_live_timer *nodes=g_new0(rrpb_live_timer,count);
+   rrpb_live_timer **targets=g_new0(rrpb_live_timer *,count);
+   GHashTableIter iter;
+   gpointer key,value;
+   guint n=0;
+   g_hash_table_iter_init(&iter,timer_native);
+   while(g_hash_table_iter_next(&iter,&key,&value)) {
+      rrpb_live_timer *src=value;
+      nodes[n]=*src;
+      targets[n]=src;
+      n++;
+   }
+   const rrpb_graph_barrier barrier={
+      .suspend=timer_reload_suspend,.resume=timer_reload_resume
+   };
+   rrclient_ptt_reload_inhibit(true);
+   const int swapped=rrpb_timer_handoff(logic_module_registry,nodes,count,
+                                        &barrier,error);
+   rrclient_ptt_reload_inhibit(false);
+   if(swapped>=0) {
+      for(guint i=0;i<count;i++)targets[i]->lease=nodes[i].lease;
+      if(swapped)rrpb_registry_collect(logic_module_registry);
+   }
+   g_free(nodes);
+   g_free(targets);
+   return swapped;
+}
+#endif
 
 /* Called only from the owner/main thread. Published graph readers hold the
  * logic_runtime mutex throughout evaluation; suspending takes that mutex,
