@@ -2642,8 +2642,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          util_save(slot, "comfort", u->info.comfort ? "1" : "0");
       } else if (!strcmp(r->property, "select")) {
          if (u->info.kind == 'Z' || u->info.kind == 'J') {
-            if (r->value < 0.f || r->value > (u->info.kind == 'Z' ?
-                RR_AUDIO_SWITCH_OUTPUT_MAX : RR_AUDIO_SWITCH_INPUT_MAX) ||
+            if (r->value < 0.f || r->value > RR_AUDIO_SWITCH_INPUT_MAX ||
                 floorf(r->value) != r->value) {
                return;
             }
