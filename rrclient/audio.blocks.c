@@ -2508,7 +2508,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                                      offered == 16000 ? RR_AG_RATE_16K : 0;
          if (rr_audio_utility_native_rate_mask(r->kind) & offered_mask)
             rate = offered;
-      } else if (strchr("FGSLVCWDMTREPYlbh123456ZJ", r->kind) &&
+      } else if (strchr("FGSLVCWDMTREPYlbh123456ZJN", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -4326,21 +4326,27 @@ static gboolean noise_tick(gpointer unused) {
       if (u->info.kind != 'N' || u->info.muted_pcm) {
          continue;
       }
-      float out[320];
-      int16_t pcm[320];
+      /* A 20 ms source tick follows its actual LQ/HQ output clock.
+       * 16k=320, 44.1k=882, 48k=960 PCM frames; never publish a
+       * 16k-sized buffer with an HQ format declaration. */
+      const unsigned frames=u->info.rate_hz/50u;
+      if(!frames || frames>960 || frames*50u!=u->info.rate_hz)
+         continue;
+      float out[960];
+      int16_t pcm[960];
       bool enabled = !u->info.control[0] || util_control(u) >= .5f;
 #ifdef RR_HAVE_RRPB
-      if(!pb_render_noise_source(s,out,320,enabled,u->info.value))
-         memset(out,0,sizeof(out)); /* MISSING module, never builtin DSP. */
+      if(!pb_render_noise_source(s,out,frames,enabled,u->info.value))
+         memset(out,0,frames*sizeof(*out)); /* Missing module: silence. */
 #else
-      rr_comfort_noise_process(&u->noise, out, 320, enabled);
+      rr_comfort_noise_process(&u->noise, out, frames, enabled);
 #endif
-      for (unsigned i = 0; i < 320; i++) {
+      for (unsigned i = 0; i < frames; i++) {
          pcm[i] = (int16_t)lrintf(constrain(out[i], -1.f, 32767.f / 32768.f) * 32768.f);
       }
       char id[64];
       util_id(s, id, sizeof(id));
-      audio_local_rx_push_pcm(id, pcm, 320);
+      audio_local_rx_push_pcm(id, pcm, frames);
    }
    return G_SOURCE_CONTINUE;
 }
