@@ -14291,9 +14291,24 @@ static gboolean routing_compact_utility_target(const char *id, unsigned *slot, u
 static gboolean routing_cvselect_target(const routing_compact_control_t *c,
                                         unsigned *slot,char *kind) {
    unsigned candidate=0,port=0;
-   if(!c || strcmp(c->kind,"cvselect") ||
-      !routing_compact_utility_target(c->id,&candidate,&port) ||
-      port!=RR_UTILITY_CONTROL)return FALSE;
+   if(!c || strcmp(c->kind,"cvselect"))return FALSE;
+   /* Accept both choosing a utility in Add Control and drawing a normal
+    * numeric wire from this widget's output to that utility's SELECT. */
+   if(!routing_compact_utility_target(c->id,&candidate,&port) ||
+      port!=RR_UTILITY_CONTROL) {
+      char source[64];
+      g_snprintf(source,sizeof(source),"control.%s",c->uuid);
+      for(unsigned i=1;i<=RR_AUDIO_UTILITY_MAX;i++) {
+         rr_audio_utility_info_t connected={0};
+         if(rr_audio_utility_get(i,&connected) &&
+            (connected.kind=='Z' || connected.kind=='J') &&
+            !strcmp(connected.control,source)) {
+            candidate=i;
+            break;
+         }
+      }
+      if(!candidate)return FALSE;
+   }
    rr_audio_utility_info_t info={0};
    if(!rr_audio_utility_get(candidate,&info) ||
       (info.kind!='Z' && info.kind!='J'))return FALSE;
@@ -14737,6 +14752,11 @@ static void routing_compact_sync(void) {
       }
 
       /* Never overwrite a knob/fader mid-drag. */
+      /* A CV SELECT's labels can change when outputs are rewired even
+       * when the numeric value and its widget remain unchanged. */
+      if(!strcmp(control->kind,"cvselect") && !found &&
+         !gtk_widget_has_focus(control->selector))
+         routing_compact_selector_sync(control);
       if (found && !control->effect_worker[0] && !control->knob_dragging && !gtk_widget_has_focus(control->value)) {
          control->updating = TRUE;
          gtk_range_set_value(GTK_RANGE(control->value), routing_compact_current(control));
