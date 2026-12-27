@@ -16000,11 +16000,22 @@ static gboolean routing_notch_panel_draw(GtkWidget *widget,cairo_t *cr,
                     i+1,hz,info.notch_tracks[i].width_hz);
       else
          g_snprintf(caption,sizeof(caption),"%u   —",i+1);
-      cairo_set_source_rgb(cr,active?.26:.19,active?.65:.23,
-                          active?.88:.28);
-      cairo_rectangle(cr,margin,y+row_h-6.,
-                      MAX(0.,width-2.*margin),2.);
+      /* A narrow frequency ruler lives below each label. The notch
+       * width is shown to scale against this block's true PCM clock. */
+      const double left=margin+114.;
+      const double ruler=MAX(1.,width-left-margin);
+      const double nyquist=MAX(1.,info.rate_hz*.5);
+      cairo_set_source_rgb(cr,.22,.27,.32);
+      cairo_rectangle(cr,left,y+row_h*.55,ruler,3.);
       cairo_fill(cr);
+      if(active && hz>0.) {
+         double pos=CLAMP(hz/nyquist,0.,1.);
+         double span=MAX(2.,info.notch_tracks[i].width_hz/nyquist*ruler);
+         cairo_set_source_rgb(cr,.24,.77,.95);
+         cairo_rectangle(cr,CLAMP(left+pos*ruler-span*.5,left,left+ruler),
+                         y+row_h*.45,MIN(span,ruler),7.);
+         cairo_fill(cr);
+      }
       cairo_set_source_rgb(cr,active?.9:.5,active?.94:.55,active?.97:.6);
       cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,
                              CAIRO_FONT_WEIGHT_NORMAL);
@@ -16013,6 +16024,13 @@ static gboolean routing_notch_panel_draw(GtkWidget *widget,cairo_t *cr,
       cairo_show_text(cr,caption);
    }
    return FALSE;
+}
+static void routing_notch_panel_closed(gpointer data) {
+   routing_notch_panel_t *p=data;
+   char key[64];
+   g_snprintf(key,sizeof(key),"audio.graph.notch-panel.%u",p->slot);
+   rrclient_database_setting_set(key,"0");
+   rr_floating_panel_hide(p->panel);
 }
 static gboolean routing_notch_panel_tick(gpointer data) {
    routing_notch_panel_t *panel=data;
@@ -16045,6 +16063,9 @@ static void routing_notch_panel_set(unsigned slot,gboolean enabled) {
                     GTK_NOTEBOOK(main_notebook),panel_id,title);
       if(!p->panel) {g_free(p);return;}
       rr_floating_panel_set_content_sized(p->panel);
+      rr_floating_panel_set_closable(p->panel,TRUE);
+      rr_floating_panel_set_close_callback(p->panel,
+                                routing_notch_panel_closed,p);
       rr_floating_panel_set_never_scroll(p->panel);
       rr_floating_panel_set_initial_position(p->panel,360,160);
       rr_floating_panel_set_properties_callback(p->panel,
@@ -16052,7 +16073,7 @@ static void routing_notch_panel_set(unsigned slot,gboolean enabled) {
       rr_floating_panel_set_graph_callback(p->panel,
                     routing_panel_show_graph,node_id,NULL);
       p->canvas=gtk_drawing_area_new();
-      gtk_widget_set_size_request(p->canvas,290,194);
+      gtk_widget_set_size_request(p->canvas,340,194);
       gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(p->panel)),
                          p->canvas,FALSE,FALSE,0);
       g_signal_connect(p->canvas,"draw",
