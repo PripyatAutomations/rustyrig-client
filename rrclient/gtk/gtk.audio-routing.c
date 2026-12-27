@@ -3630,6 +3630,7 @@ static void routing_place_complete(gpointer ignored, gboolean cancel) {
    (void)ignored;
    routing_place_finish(cancel);
 }
+static GHashTable *routing_place_existing_ids(void);
 static void routing_place_arm_new_group(GHashTable *prior);
 static void routing_place_arm(const char *id) {
    if (!id || !*id || !GTK_IS_WIDGET(graph_canvas)) return;
@@ -3649,7 +3650,7 @@ static void routing_place_finish(gboolean cancel) {
       for(guint i=0;i<members->len;i++) {
          const routing_placing_member_t *m=g_ptr_array_index(members,i);
          if(cancel) routing_place_group_cancel(m->id);
-         else routing_place_group_move(m->id,m->x,m->y,TRUE);
+         else routing_place_group_move(m->id,NAN,NAN,TRUE);
       }
       g_ptr_array_unref(members);
       graph_canvas_update_size();
@@ -21610,9 +21611,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
 static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *kind = g_object_get_data(G_OBJECT(item), "routing-create");
-   if (!kind) {
-      return;
-   }
+   if (!kind) return;
+   GHashTable *before=routing_place_existing_ids();
    GtkWidget *toplevel = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
    if (g_str_has_prefix(kind, "widget:")) {
       routing_compact_create((GtkButton *)item, (gpointer)(kind + 7));
@@ -21878,6 +21878,8 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
    }
    (void)toplevel;
    routing_create_at_cursor = FALSE;
+   routing_place_arm_new_group(before);
+   g_hash_table_unref(before);
    graph_canvas_update_size();
 }
 static GtkWidget *routing_add_subitem(GtkWidget *menu, const char *label, const char *action) {
@@ -22989,6 +22991,66 @@ static GPtrArray *group_collect(void) {
          group_add(list, n->id, GROUP_TRUNK, shape.x, shape.y, shape.width, shape.height);
    }
    return list;
+}
+static void group_move_block(group_block_t *b,double x,double y,gboolean save);
+/* Every Add action uses the same before/after inventory: synchronous
+ * creators cannot bypass click-to-place merely because they use different
+ * backends (logic, trunks, widgets, serial, PCM, etc.). Asynchronous
+ * creators still call routing_place_arm() when their node materializes. */
+static GHashTable *routing_place_existing_ids(void) {
+   GHashTable *ids=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   GPtrArray *blocks=group_collect();
+   for(guint i=0;i<blocks->len;i++) {
+      const group_block_t *b=g_ptr_array_index(blocks,i);
+      g_hash_table_add(ids,g_strdup(b->id));
+   }
+   g_ptr_array_unref(blocks);
+   return ids;
+}
+static void routing_place_arm_new_group(GHashTable *prior) {
+   if(!prior || rr_gtk_block_placement_active(&routing_place))return;
+   GPtrArray *blocks=group_collect();
+   GPtrArray *members=g_ptr_array_new_with_free_func(routing_placing_member_free);
+   for(guint i=0;i<blocks->len;i++) {
+      const group_block_t *b=g_ptr_array_index(blocks,i);
+      if(g_hash_table_contains(prior,b->id))continue;
+      routing_placing_member_t *m=g_new0(routing_placing_member_t,1);
+      m->id=g_strdup(b->id);m->x=b->x;m->y=b->y;
+      g_ptr_array_add(members,m);
+   }
+   g_ptr_array_unref(blocks);
+   if(!members->len || !GTK_IS_WIDGET(graph_canvas)) {
+      g_ptr_array_unref(members);
+      return;
+   }
+   rr_gtk_block_placement_end(&routing_place,TRUE);
+   g_clear_pointer(&routing_placing_group,g_ptr_array_unref);
+   routing_placing_group=members;
+   routing_graph_clear_selection();
+   for(guint i=0;i<members->len;i++) {
+      const routing_placing_member_t *m=g_ptr_array_index(members,i);
+      routing_graph_select(m->id,TRUE);
+   }
+   rr_gtk_block_placement_begin(&routing_place,graph_canvas,NULL,
+                                 routing_place_preview,routing_place_complete);
+   gtk_widget_queue_draw(graph_canvas);
+}
+static void routing_place_group_move(const char *id,double x,double y,gboolean save) {
+   GPtrArray *blocks=group_collect();
+   for(guint i=0;i<blocks->len;i++) {
+      const group_block_t *b=g_ptr_array_index(blocks,i);
+      if(strcmp(b->id,id))continue;
+      group_block_t moved=*b;
+      group_move_block(&moved,isnan(x)?b->x:x,isnan(y)?b->y:y,save);
+      break;
+   }
+   g_ptr_array_unref(blocks);
+}
+static void routing_place_group_cancel(const char *id) {
+   if(g_str_has_prefix(id,"trunk.") && routing_trunk_graph) {
+      (void)rrs_patch_node_remove(routing_trunk_graph,id);
+      routing_trunks_save();
+   } else routing_delete_id(id);
 }
 /* Includes PCM, serial, LV2, control widgets, logic blocks, notes,
  * PTT and ON AIR in one stable-ID selection. Drag any selected body to
