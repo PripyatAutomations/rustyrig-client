@@ -4626,7 +4626,7 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
          /* A PCM switch is NOT a trunk: trunk_rows paints full-width
           * SPARE bands across ordinary IN and SELECT pins and overlays
           * the switch's clickable face selector. */
-         face.compound_height = MAX(282., 238. + 30. * shown);
+         face.compound_height = MAX(310., 270. + 30. * shown);
       } else if (info.kind == 'J') {
          face.compound_height = MAX(282., 238. + 30. *
                                     MAX(1u, count - 2));
@@ -7555,9 +7555,9 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
        * parent accepts only audio input and an external CV selector. */
       static const rr_gtk_graph_port_t pins[] = {
          {.name = "IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 115.},
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 146.},
          {.name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 153.}
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 190.}
       };
       if (count) {
          *count = G_N_ELEMENTS(pins);
@@ -8713,7 +8713,10 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean af_bus_tap = (af_view || recorder) && (!strcmp(other->id, "local.mix.rx.lq") ||
                                        !strcmp(other->id, "local.mix.rx.hq") ||
                                        !strcmp(other->id, "local.chat.mix"));
-      gboolean flexible = mixer || af_view || recorder;
+      /* A switch can retain a saved cable from a supported but currently
+       * inactive/different-rate producer. The core will only process PCM
+       * when the configured clock is compatible; no implicit SRC is added. */
+      gboolean flexible = mixer || af_view || recorder || info.kind == 'Z';
       gboolean inline_pcm = info.kind != 'N' && info.kind != 'F' &&
                             (info.rate_hz == 16000 || info.rate_hz == 44100 || info.rate_hz == 48000);
       /* An HQ channel feeding mono A/B Out can stage a visible converter
@@ -9154,6 +9157,8 @@ static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
    if (sscanf(n->id,"proc.utility.%u%c",&slot,&tail)==1 &&
        (rr_audio_utility_get(slot,&utility) ||
         (utility.kind=routing_saved_utility_kind(n->id)))) {
+      if (utility.kind == 'Z' || utility.kind == 'J')
+         return FALSE; /* Multiway selectors route PCM; they do not apply gain. */
       if (rr_audio_utility_radio_view(utility.kind)) {
          return FALSE; /* Waterfall display gain belongs to its widget. */
       }
@@ -10092,7 +10097,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                      shown++;
                   }
                }
-               nodes[i].compound_height = MAX(282., 238. + 30. * shown);
+               nodes[i].compound_height = MAX(310., 270. + 30. * shown);
             } else if (info.kind == 'J') {
                nodes[i].compound_height = MAX(282., 238. + 30. *
                                              MAX(1u, nodes[i].port_count - 2));
@@ -12302,7 +12307,7 @@ static void routing_multiway_face_draw(cairo_t *cr) {
       char *shown = g_utf8_strlen(caption, -1) > 22 ?
          g_utf8_substring(caption, 0, 21) : g_strdup(caption);
       const double x = routing_node_x(node) + 23.;
-      const double y = routing_node_y(node) + 52.;
+      const double y = routing_node_y(node) + 88.;
       const double w = RR_GTK_GRAPH_NODE_W - 46.;
       cairo_save(cr);
       cairo_rectangle(cr, x, y, w, 28.);
@@ -12361,7 +12366,7 @@ static gboolean routing_multiway_face_press(GdkEventButton *event,
       }
       const double nx = routing_node_x(node), ny = routing_node_y(node);
       if (x < nx + 23. || x > nx + RR_GTK_GRAPH_NODE_W - 23. ||
-          y < ny + 52. || y > ny + 80.) {
+          y < ny + 88. || y > ny + 116.) {
          continue;
       }
       GtkWidget *menu = gtk_menu_new();
@@ -19402,7 +19407,7 @@ static const rr_gtk_graph_port_t *routing_switch_outlet_port(
       .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
       .unbound = spare, .socket_id = output,
       .x = RR_GTK_GRAPH_NODE_W * .91,
-      .y = 190. + 30. * row
+      .y = 230. + 30. * row
    };
    if (count) {
       *count = 1;
