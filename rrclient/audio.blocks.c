@@ -142,7 +142,7 @@ guint8 rr_audio_utility_native_rate_mask(char kind) {
    /* The module-owned Beep Buster detector and notch coefficients now
     * operate natively at all three supported PCM clock domains. */
    switch (kind) {
-      case 'F': case 'G': case 'S': case 'L': case 'V': case 'C':
+      case 'F': case 'G': case 'S': case 'L': case 'V': case 'C': case 'N':
       case 'W': case 'D': case 'M': case 'T': case 'E': case 'Z': case 'J':
       case 'P': case 'Y': case 'l': case 'b': case 'h':
          return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
@@ -408,7 +408,8 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       PROP("recorder_dropped", "Dropped frames", "", st.dropped, 0, G_MAXDOUBLE, 1, false, false);
       return out ? MIN(count, capacity) : count;
    }
-   PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1, false, false);
+   PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1,
+        info.kind=='N' || info.kind=='F', false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    if (rr_audio_utility_testgen(info.kind)) {
       const rr_testgen_kind_t kind = rr_audio_utility_testgen_kind(info.kind);
