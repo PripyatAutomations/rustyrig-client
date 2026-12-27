@@ -25249,17 +25249,9 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
                char tail = 0;
                rr_audio_utility_info_t info;
                if (sscanf(node->id, "proc.utility.%u%c", &slot, &tail) == 1 && rr_audio_utility_get(slot, &info)) {
-                  if (info.kind == 'E') {
-                     routing_listener_dialog(slot);
-                  } else if (info.kind == 'P') {
-                     routing_selector_dialog(slot);
-                  } else if (info.kind == 'W' || info.kind == 'D') {
-                     routing_ab_switch_dialog(slot);
-                  } else if (info.kind == 'Z' || info.kind == 'J') {
-                     routing_multiway_switch_dialog(slot);
-                  } else {
-                     routing_utility_dialog(info.kind, slot);
-                  }
+                  /* Share the context-menu dispatcher: both gestures must
+                   * always open the same module-specific editor. */
+                  routing_open_block_properties(node->id);
                   return TRUE;
                }
             }
