@@ -2295,7 +2295,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
          g_strlcpy(u->info.filter_sources[k], r->value == 1.f ? r->source : "", 64);
          util_save(slot, filter_binding_keys[k], u->info.filter_sources[k]);
+#ifndef RR_HAVE_RRPB
          rr_audio_filter_reset(&u->filter);
+#endif
          if (!utility_restoring) {
             utility_confirmed_emit(r);
          }
@@ -2778,7 +2780,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       if (rr_audio_utility_filter(u->info.kind) && strcmp(dest, r->source)) {
+#ifndef RR_HAVE_RRPB
          rr_audio_filter_reset(&u->filter);
+#endif
          u->filter_updated_us = 0;
       }
       if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
@@ -3430,20 +3434,21 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                control=-1.f;
             }
 #ifdef RR_HAVE_RRPB
-            if(u->info.kind=='G' || u->info.kind=='S' || u->info.kind=='C') {
-               if(!pb_process_audio_gate((unsigned)(u-utilities)+1u,
-                     samples,out,n,control,u->info.kind=='C',
-                     u->info.kind=='G',level,
-                     u->info.threshold,u->info.adaptive,u->info.offset,
-                     u->info.comfort))
-                  memset(out,0,n*sizeof(float));
-               break;
-            }
-#endif
+            /* All three families are now module-owned. Never execute the
+             * old inline gate on a missing, failed or retired generation. */
+            if(!pb_process_audio_gate((unsigned)(u-utilities)+1u,
+                  samples,out,n,control,u->info.kind=='C',
+                  u->info.kind=='G',level,
+                  u->info.threshold,u->info.adaptive,u->info.offset,
+                  u->info.comfort))
+               memset(out,0,n*sizeof(float));
+#else
+            /* SDK-less Windows/macOS compatibility until their module
+             * installer and loader parity have been validated. */
             if(u->info.kind=='C')
                rr_comfort_noise_set(&u->gate.noise,level,80.f);
-            /* G remains a legacy Noise Gate until its module is migrated. */
             rr_audio_inline_gate_process(&u->gate,samples,out,n,control);
+#endif
             break;
          }
          case 'L':
