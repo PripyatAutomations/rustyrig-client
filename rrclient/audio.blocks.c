@@ -1583,7 +1583,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
        * entire executor once all utility kinds have external providers.
        */
       const char *legacy_override = g_getenv("RR_PATCHBAY_ALLOW_LEGACY_UTILITIES");
-      if (!legacy_override || strcmp(legacy_override, "1")) {
+      const bool allow_legacy = legacy_override && !strcmp(legacy_override, "1");
+      const char *external_type = utility_module_type(r->kind);
+      if (!allow_legacy && !external_type) {
          Log(LOG_WARN, "audio.patchbay",
              "Legacy utility block %s (kind %c) unavailable: external module required; saved configuration retained",
              id, r->kind ? r->kind : '?');
@@ -1680,6 +1682,29 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       util_init_slot(slot, r->kind, rate);
+      if (!allow_legacy) {
+         /* Do not fabricate a legacy processor if the requested module
+          * generation is absent or incompatible. Saved graph blueprints
+          * remain available for an explicit retry after installation. */
+         char *module_error = NULL;
+         rrpb_registry *registry = utility_modules();
+         rrpb_instance *external = registry
+            ? rrpb_instance_create(registry, external_type, id, rate, 1, &module_error)
+            : NULL;
+         if (!external) {
+            Log(LOG_WARN, "audio.patchbay",
+                "Missing external processor for %s (%s): %s",
+                id, external_type,
+                module_error ? module_error : "module registry unavailable");
+            g_free(module_error);
+            audio_local_rx_stop(id);
+            g_mutex_clear(&u->input_src_lock);
+            memset(u, 0, sizeof(*u));
+            return;
+         }
+         u->external = external;
+         u->external_only = true;
+      }
       if (r->kind == RR_UTILITY_RECORDER) {
          u->info.recorder_channel = recorder_channel;
          u->info.recorder_format = RR_RECORD_FLAC;
