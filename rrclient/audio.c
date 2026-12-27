@@ -746,15 +746,18 @@ static void audio_voltage_meter_feed(const char *id, const void *pcm, size_t fra
          continue;
       }
       const int16_t *samples = pcm;
-      unsigned peak = 0;
-      for (size_t n = 0; n < frames; n++) {
-         int sample = samples[n * format->channels + channel];
-         unsigned magnitude = (unsigned)(sample < 0 ? -sample : sample);
-         if (magnitude > peak) {
-            peak = magnitude;
+      double volts=0.;
+      if (!rr_audio_utility_meter_pcm_peak(samples,frames,format->channels,
+                                            channel,&volts)) {
+         /* SDKless and temporarily unavailable module compatibility path. */
+         unsigned peak=0;
+         for(size_t n=0;n<frames;n++) {
+            int sample=samples[n*format->channels+channel];
+            unsigned magnitude=(unsigned)(sample<0 ? -sample : sample);
+            if(magnitude>peak)peak=magnitude;
          }
+         volts=10.*peak/32768.;
       }
-      double volts = 10. * peak / 32768.;
       double decay = m->sampled_at ? exp(-(now - m->sampled_at) / 200000.) : 0.;
       m->peak = MAX(volts, m->peak * decay);
       m->sampled_at = now;
