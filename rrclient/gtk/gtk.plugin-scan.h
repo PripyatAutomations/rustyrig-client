@@ -21,12 +21,13 @@ static void rr_gtk_plugin_scan_clicked(GtkButton *button,gpointer user) {
 }
 static void rr_gtk_plugin_reload_clicked(GtkButton *button, gpointer user) {
    (void)button;
-   rr_audio_utility_plugins_reload();
+   bool queued=rr_audio_utility_plugins_reload();
    GtkWidget *label=GTK_WIDGET(user);
    if(GTK_IS_LABEL(label))
       gtk_label_set_text(GTK_LABEL(label),
-         "Native module reload requested on this client. Running processor "
-         "instances change only after a safe callback drain.");
+         queued ? "Native module reload requested; compatible blocks swap "
+                  "after a safe callback drain."
+                : "Native patchbay reload unavailable on this client build.");
 }
 static GtkWidget *rr_gtk_plugin_scan_controls(gboolean remote_graph) {
    GtkWidget *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
