@@ -15685,22 +15685,21 @@ static void routing_inspect_in_script_console(GtkMenuItem *item,gpointer unused)
 
 static void routing_reload_logic_module_menu(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
-   char *error=NULL;
-   gboolean ok=rr_logic_module_reload(&error);
+   gboolean queued=rr_logic_module_reload_request();
    GtkWidget *top=GTK_IS_WIDGET(graph_canvas) ?
       gtk_widget_get_toplevel(graph_canvas) : NULL;
    GtkWidget *dialog=gtk_message_dialog_new(
       GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      ok?GTK_MESSAGE_INFO:GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,"%s",
-      ok?"Logic module scan and safe handoff completed":
-         "Logic module could not be reloaded");
-   if(error&&*error)
-      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
-                                                 "%s",error);
+      queued?GTK_MESSAGE_INFO:GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,"%s",
+      queued?"Logic module reload queued on the core scheduler":
+             "Logic module reload could not be queued");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),"%s",
+      queued ? "The reload will run when TX/PTT is idle. Check the Log "
+               "for the resulting generation or any validation error." :
+               "The core scheduler is unavailable.");
    rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas);
    gtk_widget_destroy(dialog);
-   g_free(error);
 }
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
    /* Page, view and graph commands belong to the empty canvas, not
