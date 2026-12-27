@@ -12441,8 +12441,10 @@ static gboolean routing_multiway_label_press(GdkEventButton *event,
           y < ny + 58. || y > ny + 81.)
          continue;
       GtkWidget *item = gtk_menu_item_new();
-      g_object_set_data(G_OBJECT(item), "routing-property-id",
-                        (gpointer)node->id);
+      /* A modal GTK dialog pumps events and may replace graph_snapshot:
+       * own the ID for the full duration rather than borrowing a node. */
+      g_object_set_data_full(G_OBJECT(item), "routing-property-id",
+                             g_strdup(node->id), g_free);
       routing_context_block_label(GTK_MENU_ITEM(item), NULL);
       gtk_widget_destroy(item);
       return TRUE;
