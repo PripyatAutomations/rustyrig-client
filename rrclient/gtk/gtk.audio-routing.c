@@ -19002,12 +19002,18 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       if (graph_missing_since[i]) {
          /* Persisted offline block: never confuse an absent implementation
           * with an instruction to delete the graph node or its wires. */
-         /* The PCM snapshot does not yet carry a provider ID; only LV2
-          * nodes publish their native plugin identity in rig. Do not
-          * mislabel the user's station/rig identity as a module. */
-         const char *provider =
-            g_str_has_prefix(n->id,"proc.lv2.") && n->rig[0] ?
-            n->rig : "(not reported by the runtime)";
+         /* rr_ag_view_node_t does not expose plugin_id. The persisted
+          * node identifier is authoritative; rig is NOT a generic module
+          * name and must never be misrepresented as one. */
+         const char *provider = "(not reported by the runtime)";
+         if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0])
+            provider = n->rig;
+         else if (g_str_has_prefix(n->id, "proc.utility."))
+            provider = "RustyRig utility processor";
+         else if (g_str_has_prefix(n->id, "decoder."))
+            provider = "RustyRig decoder";
+         else if (g_str_has_prefix(n->id, "local."))
+            provider = "RustyRig local audio backend";
          gchar *details = g_strdup_printf(
             "MISSING — saved block and wiring retained\n"
             "Block: %s\nRequired provider: %s\n"
