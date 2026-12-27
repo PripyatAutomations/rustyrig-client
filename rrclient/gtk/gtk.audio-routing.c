@@ -3641,6 +3641,34 @@ static void routing_place_arm(const char *id) {
    rr_gtk_block_placement_begin(&routing_place, graph_canvas, NULL,
                                  routing_place_preview, routing_place_complete);
 }
+/* Sources created asynchronously can enter placement before they appear
+ * in a graph snapshot. A related card and rig still travel as one selection,
+ * with positions retained by their stable IDs. */
+static void routing_place_arm_ids(const char *const *ids,guint count) {
+   if(!ids || !count || !GTK_IS_WIDGET(graph_canvas))return;
+   rr_gtk_block_placement_end(&routing_place,TRUE);
+   g_clear_pointer(&routing_placing_group,g_ptr_array_unref);
+   g_clear_pointer(&routing_placing_id,g_free);
+   GPtrArray *items=g_ptr_array_new_with_free_func(routing_placing_member_free);
+   routing_graph_clear_selection();
+   for(guint i=0;i<count;i++) {
+      if(!ids[i] || !*ids[i])continue;
+      routing_placing_member_t *m=g_new0(routing_placing_member_t,1);
+      m->id=g_strdup(ids[i]);
+      routing_position_t *position=routing_position(ids[i]);
+      if(position) {m->x=position->x;m->y=position->y;}
+      if(i && position && !position->pinned) {
+         m->x+=260.*i;
+         position->x=m->x;
+      }
+      g_ptr_array_add(items,m);
+      routing_graph_select(ids[i],TRUE);
+   }
+   if(!items->len) {g_ptr_array_unref(items);return;}
+   routing_placing_group=items;
+   rr_gtk_block_placement_begin(&routing_place,graph_canvas,NULL,
+                                 routing_place_preview,routing_place_complete);
+}
 static gboolean routing_place_finish_pending(void) {
    return rr_gtk_block_placement_active(&routing_place);
 }
@@ -21780,6 +21808,7 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
          rr_vrig_audio_request(&(rr_vrig_audio_request_t){
             .slot = slot, .enabled = TRUE
          });
+         routing_place_arm(id);
          routing_queue();
          break;
       }
@@ -21828,6 +21857,10 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
             rr_vrig_block_request(&(rr_vrig_block_request_t){
                .slot = slot, .create = TRUE, .create_audio = sound
             });
+            if(sound) {
+               const char *items[]={rig_id,audio_id};
+               routing_place_arm_ids(items,G_N_ELEMENTS(items));
+            } else routing_place_arm(rig_id);
             routing_queue();
             break;
          }
@@ -23050,9 +23083,26 @@ static void routing_place_group_move(const char *id,double x,double y,gboolean s
       if(save && b->kind==GROUP_LOGIC)rr_logic_canvas_save_positions();
       break;
    }
+   if(!isnan(x) && !isnan(y)) {
+      /* The graph event may arrive after the user opens Add. Keep the
+       * pending coordinates even if the backend node isn't visible yet. */
+      routing_position_t *pos=routing_position(id);
+      if(pos && !save) {pos->x=x;pos->y=y;pos->pinned=TRUE;}
+      if(pos && save)routing_position_save(id,pos);
+   } else if(save) {
+      routing_position_t *pos=routing_position(id);
+      if(pos)routing_position_save(id,pos);
+   }
    g_ptr_array_unref(blocks);
 }
 static void routing_place_group_cancel(const char *id) {
+   unsigned card=0;char trailing=0;
+   if(sscanf(id,"audio.vcard%u%c",&card,&trailing)==1 &&
+      card<RR_SERCOM_VRIG_MAX) {
+      rr_vrig_audio_request(&(rr_vrig_audio_request_t){
+         .slot=card,.enabled=FALSE});
+      return;
+   }
    if(g_str_has_prefix(id,"trunk.") && routing_trunk_graph) {
       (void)rrs_patch_node_remove(routing_trunk_graph,id);
       routing_trunks_save();
