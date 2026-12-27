@@ -1450,6 +1450,17 @@ static void routing_intents_merge(rr_audio_graph_snapshot_t *g,
 /* Reconcile only routable RX signal paths. Unknown plugin pins remain
  * pending rather than reporting a connection that core did not apply.
  * No PTT/TX edge may be implicitly reactivated. */
+/* Rate-invalid cables remain authored graph intents. Their endpoints
+ * are stable even while the source and sink are running different clocks. */
+static gboolean routing_beep_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
+                                                 guint src,guint dst,gint dst_pin);
+static gboolean routing_is_beep_utility(const char *id) {
+   unsigned slot=0;
+   char extra=0;
+   rr_audio_utility_info_t info={0};
+   return id && sscanf(id,"proc.utility.%u%c",&slot,&extra)==1 &&
+          rr_audio_utility_get(slot,&info) && info.kind=='F';
+}
 static gboolean routing_intent_activate_supported(const routing_wire_intent_t *wire,
                                                    const rr_ag_view_node_t *src,
                                                    const rr_ag_view_node_t *dst) {
@@ -1457,6 +1468,35 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        !wire->dst_channels || !src || !dst)
       return FALSE;
    const char *from = src->id, *to = dst->id;
+   /* Revalidate saved Beep Buster cables whenever the PCM clocks become
+    * compatible. Incompatible ones remain dashed red, not reconnected. */
+   if(routing_is_beep_utility(to) &&
+      wire->src_channels != RR_AG_CHANNEL_STEREO) {
+      unsigned slot=0;
+      char extra=0;
+      if(sscanf(to,"proc.utility.%u%c",&slot,&extra)==1) {
+         rr_audio_utility_request_t req={.action='I',.slot=slot};
+         g_strlcpy(req.source,from,sizeof(req.source));
+         rr_audio_utility_request(&req);
+         return TRUE;
+      }
+   }
+   if(routing_is_beep_utility(from) &&
+      (!strcmp(to,"local.mix.rx.hq") || !strcmp(to,"local.mix.rx.lq")) &&
+      wire->src_channels!=RR_AG_CHANNEL_STEREO) {
+      unsigned slot=0;
+      char extra=0;
+      if(sscanf(from,"proc.utility.%u%c",&slot,&extra)==1) {
+         rr_audio_utility_request_t req={.action='o',.slot=slot,.value=1.f};
+         for(unsigned lane=0;lane<2;lane++) {
+            if(wire->dst_channels & (1u<<lane)) {
+               req.port_id=lane;
+               rr_audio_utility_request(&req);
+            }
+         }
+         return TRUE;
+      }
+   }
    if (g_str_has_prefix(to, "room.audio.") &&
        (g_str_has_suffix(to, ".transport.lq") ||
         g_str_has_suffix(to, ".transport.hq")) &&
@@ -1580,6 +1620,10 @@ static void routing_intents_activate(const rr_audio_graph_snapshot_t *graph) {
       const rr_ag_view_node_t *src = &graph->nodes[a], *dst = &graph->nodes[b];
       if (src->health == RR_AG_FAILED || dst->health == RR_AG_FAILED ||
           src->health == RR_AG_STOPPED || dst->health == RR_AG_STOPPED)
+         continue;
+      if(wire->signal_type==RR_SIGNAL_PCM &&
+         routing_beep_wire_rate_invalid(graph,(guint)a,(guint)b,
+                           wire->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0))
          continue;
       if (routing_intent_activate_supported(wire, src, dst)) {
          wire->last_attempt = now;
@@ -25608,6 +25652,41 @@ static void routing_graph_commit_connected_target(gint source_index) {
       }
       const rr_ag_view_node_t *src = &graph_snapshot->nodes[source_index];
       const rr_ag_view_node_t *dst = &graph_snapshot->nodes[dst_index];
+      if (input_rate != output_rate &&
+          (routing_is_beep_utility(src->id) ||
+           routing_is_beep_utility(dst->id))) {
+         /* Record an inactive typed PCM intention instead of silently
+          * creating a converter. A later compatible clock reactivates it. */
+         if(graph_snapshot->link_count>=RR_AUDIO_GRAPH_MAX_LINKS) {
+            routing_connection_refused(src->id,dst->id,"Saved wire limit reached");
+            return;
+         }
+         rr_ag_view_link_t edge={
+            .src=(guint)source_index,.dst=(guint)dst_index,
+            .kind=RR_AG_NORMAL,
+            .src_channels=RR_AG_CHANNEL_LEFT,
+            .dst_channels=req.port_id==2 ? RR_AG_CHANNEL_STEREO :
+               req.port_id==1 ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT,
+            .channels=RR_AG_CHANNEL_LEFT
+         };
+         gboolean found=FALSE;
+         for(guint i=0;i<graph_snapshot->link_count;i++) {
+            const rr_ag_view_link_t *other=&graph_snapshot->links[i];
+            if(other->src==edge.src && other->dst==edge.dst &&
+               other->kind==edge.kind &&
+               other->src_channels==edge.src_channels &&
+               other->dst_channels==edge.dst_channels) {
+               found=TRUE;break;
+            }
+         }
+         if(!found) {
+            graph_snapshot->links[graph_snapshot->link_count++]=edge;
+            routing_intent_add(graph_snapshot,&edge);
+            routing_blueprint_save(graph_snapshot);
+         }
+         routing_queue();
+         return;
+      }
       if (input_rate != output_rate) {
          /* Insert a real, editable resampler block on this page. Core
           * creates and validates its upstream cable before binding output. */
