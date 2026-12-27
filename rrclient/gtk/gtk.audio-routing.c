@@ -14721,10 +14721,7 @@ static void routing_compact_page_update(void) {
    }
 }
 static void routing_compact_sync(void) {
-   if (!routing_compact_controls) {
-      return;
-   }
-
+   /* Notch telemetry panels are independent of compact CV controls. */
    for(unsigned slot=1;slot<=RR_AUDIO_UTILITY_MAX;slot++) {
       if(routing_notch_panel_enabled(slot)) {
          if(!routing_notch_panels[slot-1])
@@ -14733,6 +14730,7 @@ static void routing_compact_sync(void) {
          routing_notch_panel_set(slot,FALSE);
       }
    }
+   if (!routing_compact_controls) return;
    for (guint i = 0; i < routing_compact_controls->len; i++) {
       routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
       double pin_x = 0., pin_y = 0.;
