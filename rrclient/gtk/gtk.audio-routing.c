@@ -14241,18 +14241,21 @@ static void routing_compact_apply_hints(routing_compact_control_t *control) {
    /* Explicit overrides are retained; absent values use metadata supplied by the active binding. Mixer gain ports currently publish dB/-60/+12/1. Future LV2
     * bindings can replace this hint provider without changing UI. */
    if (!control->has_minimum) {
-      control->minimum = !strcmp(control->kind, "speech") ? 0. : control->effect_worker[0] ? control->hint_min : !control->id[0] ? 0. : GRAPH_GAIN_MIN;
+      control->minimum = !strcmp(control->kind, "cvselect") ? 0. :
+                         !strcmp(control->kind, "speech") ? 0. : control->effect_worker[0] ? control->hint_min : !control->id[0] ? 0. : GRAPH_GAIN_MIN;
    }
 
    if (!control->has_maximum) {
-      control->maximum = !strcmp(control->kind, "speech") ? 1.
+      control->maximum = !strcmp(control->kind, "cvselect") ? 10. :
+                         !strcmp(control->kind, "speech") ? 1.
                          : control->effect_worker[0]      ? control->hint_max
                          : !control->id[0]                ? (!strcmp(control->kind, "selector") ? 7. : 100.)
                                                           : GRAPH_GAIN_MAX;
    }
 
    if (!control->has_step) {
-      control->step = !strcmp(control->kind, "speech") ? .05 : control->effect_worker[0] ? control->hint_step : 1.;
+      control->step = !strcmp(control->kind, "cvselect") ? 1. :
+                      !strcmp(control->kind, "speech") ? .05 : control->effect_worker[0] ? control->hint_step : 1.;
    }
 
    if (!control->has_unit) {
@@ -14282,8 +14285,54 @@ static void routing_compact_apply_hints(routing_compact_control_t *control) {
 /* Keep the selector's textual options independent of the bound numeric
  * parameter. IDs are the actual numeric values; labels are presentation.
  * A blank list generates integer options from minimum to maximum. */
+static gboolean routing_compact_utility_target(const char *id, unsigned *slot, unsigned *port);
+/* CV SELECT stays a numeric source. Switch metadata determines its labels;
+ * no special pin gestures or duplicate wiring implementation are needed. */
+static gboolean routing_cvselect_target(const routing_compact_control_t *c,
+                                        unsigned *slot,char *kind) {
+   unsigned candidate=0,port=0;
+   if(!c || strcmp(c->kind,"cvselect") ||
+      !routing_compact_utility_target(c->id,&candidate,&port) ||
+      port!=RR_UTILITY_CONTROL)return FALSE;
+   rr_audio_utility_info_t info={0};
+   if(!rr_audio_utility_get(candidate,&info) ||
+      (info.kind!='Z' && info.kind!='J'))return FALSE;
+   if(slot)*slot=candidate;
+   if(kind)*kind=info.kind;
+   return TRUE;
+}
 static void routing_compact_selector_sync(routing_compact_control_t *control) {
    if (!control->selector || !control->value) {
+      return;
+   }
+   if (!strcmp(control->kind,"cvselect")) {
+      const gboolean was_updating=control->updating;
+      control->updating=TRUE;
+      GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(control->selector);
+      gtk_combo_box_text_remove_all(combo);
+      unsigned slot=0;
+      char kind=0;
+      const gboolean bound=routing_cvselect_target(control,&slot,&kind);
+      const unsigned choices=bound ?
+         (kind=='Z' ? RR_AUDIO_SWITCH_OUTPUT_MAX : RR_AUDIO_SWITCH_INPUT_MAX) :
+         10u;
+      gtk_combo_box_text_append(combo,"0","Off");
+      for(unsigned i=1;i<=choices;i++) {
+         char id[16];
+         g_snprintf(id,sizeof(id),"%u",i);
+         char *peer=bound ? routing_multiway_peer(slot,kind,i) : NULL;
+         char *label=peer && *peer ?
+            g_strdup_printf("%u — %s",i,peer) :
+            g_strdup_printf("%u%s",i,bound?" — (unconnected)":"");
+         gtk_combo_box_text_append(combo,id,label);
+         g_free(label);
+         g_free(peer);
+      }
+      char selected[16];
+      g_snprintf(selected,sizeof(selected),"%.0f",
+                 CLAMP(round(control->effect_value),0.,(double)choices));
+      (void)gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),selected);
+      control->updating=was_updating;
       return;
    }
    if (!strcmp(control->kind, "enum")) {
@@ -16344,7 +16393,8 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    g_signal_connect(handle, "button-press-event", G_CALLBACK(routing_compact_context), control);
 
    gboolean vertical = !g_strcmp0(kind, "vertical");
-   gboolean selector = !g_strcmp0(kind, "selector") || !g_strcmp0(kind, "enum") || !g_strcmp0(kind, "speech");
+   gboolean selector = !g_strcmp0(kind, "selector") || !g_strcmp0(kind, "enum") ||
+                       !g_strcmp0(kind, "cvselect") || !g_strcmp0(kind, "speech");
    GtkWidget *scale =
       gtk_scale_new_with_range(vertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL, control->minimum, control->maximum, control->step);
    control->value = scale;
@@ -16592,7 +16642,7 @@ static void routing_compact_restore(void) {
       double px = 0., py = 0., mn = 0., mx = 0., st = 0.;
       gboolean valid =
          target && strlen(target) < 64 && kind &&
-         (!strcmp(kind, "horizontal") || !strcmp(kind, "vertical") || !strcmp(kind, "knob") || !strcmp(kind, "selector") || !strcmp(kind, "enum") || !strcmp(kind, "toggle") || !strcmp(kind, "speech")) && port &&
+         (!strcmp(kind, "horizontal") || !strcmp(kind, "vertical") || !strcmp(kind, "knob") || !strcmp(kind, "selector") || !strcmp(kind, "cvselect") || !strcmp(kind, "enum") || !strcmp(kind, "toggle") || !strcmp(kind, "speech")) && port &&
          (!strcmp(port, "0") || !strcmp(port, "1")) && channel && (!strcmp(channel, "0") || !strcmp(channel, "1")) && routing_compact_parse_number(x, &px) &&
          routing_compact_parse_number(y, &py) && px >= 0 && py >= 0 && px <= 100000 && py <= 100000;
 
@@ -18848,7 +18898,8 @@ static void routing_control_utility_kind_changed(GtkComboBox *target, gpointer d
 static const struct {
    const char *id, *label;
 } routing_control_kinds[] = {{"horizontal", "Horizontal slider"}, {"vertical", "Vertical slider"},         {"knob", "Rotary knob"},
-                             {"selector", "Numeric dropdown"},    {"speech", "Speech threshold dropdown"}, {"enum", "Enum string dropdown"},
+                             {"selector", "Numeric dropdown"}, {"cvselect", "CV SELECT (named target choices)"},
+                             {"speech", "Speech threshold dropdown"}, {"enum", "Enum string dropdown"},
                              {"toggle", "Boolean Switch"},
                              {"onair", "ON AIR indicator"},       {"gate", "Boolean logic gate"},          {"true", "Constant TRUE"},
                              {"false", "Constant FALSE"},         {"ptt", "Local PTT boolean output"}};
