@@ -15946,6 +15946,121 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
    }
    g_list_free(children);
 }
+/* Independent graph-associated panels use shared chrome navigation. */
+static gboolean routing_find_focus(const char *id,guint page);
+static gboolean routing_panel_focus_idle(gpointer data) {
+   char *id=data;
+   gtk_audio_graph_present();
+   if(GTK_IS_NOTEBOOK(audio_tabs))
+      gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs),0);
+   routing_find_focus(id,routing_block_page(id));
+   return G_SOURCE_REMOVE;
+}
+static void routing_panel_show_graph(const char *id,gpointer unused) {
+   (void)unused;
+   if(id && *id)
+      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,routing_panel_focus_idle,
+                      g_strdup(id),g_free);
+}
+typedef struct {
+   RRFloatPanel *panel;
+   GtkWidget *canvas;
+   unsigned slot;
+} routing_notch_panel_t;
+static routing_notch_panel_t *routing_notch_panels[RR_AUDIO_UTILITY_MAX];
+static gboolean routing_notch_panel_draw(GtkWidget *widget,cairo_t *cr,
+                                         gpointer user) {
+   routing_notch_panel_t *panel=user;
+   rr_audio_utility_info_t info={0};
+   if(!rr_audio_utility_get(panel->slot,&info) || info.kind!='F')
+      return FALSE;
+   const double width=gtk_widget_get_allocated_width(widget);
+   const double height=gtk_widget_get_allocated_height(widget);
+   const double margin=12., row_h=(height-28.)/RR_AUDIO_AUTONOTCH_TRACKS;
+   cairo_set_source_rgb(cr,.11,.13,.16);
+   cairo_paint(cr);
+   for(unsigned i=0;i<RR_AUDIO_AUTONOTCH_TRACKS;i++) {
+      const double y=10.+i*row_h;
+      const double hz=info.notch_tracks[i].hz;
+      const gboolean active=info.notch_tracks[i].active;
+      char caption[100];
+      if(active)
+         g_snprintf(caption,sizeof(caption),"%u   %.0f Hz   %.0f Hz wide",
+                    i+1,hz,info.notch_tracks[i].width_hz);
+      else
+         g_snprintf(caption,sizeof(caption),"%u   —",i+1);
+      cairo_set_source_rgb(cr,active?.26:.19,active?.65:.23,
+                          active?.88:.28);
+      cairo_rectangle(cr,margin,y+row_h-6.,
+                      MAX(0.,width-2.*margin),2.);
+      cairo_fill(cr);
+      cairo_set_source_rgb(cr,active?.9:.5,active?.94:.55,active?.97:.6);
+      cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,
+                             CAIRO_FONT_WEIGHT_NORMAL);
+      cairo_set_font_size(cr,12.);
+      cairo_move_to(cr,margin,y+row_h*.56);
+      cairo_show_text(cr,caption);
+   }
+   return FALSE;
+}
+static gboolean routing_notch_panel_tick(gpointer data) {
+   routing_notch_panel_t *panel=data;
+   if(panel->canvas && gtk_widget_get_mapped(panel->canvas))
+      gtk_widget_queue_draw(panel->canvas);
+   return G_SOURCE_CONTINUE;
+}
+static void routing_notch_panel_set(unsigned slot,gboolean enabled) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX)return;
+   routing_notch_panel_t *p=routing_notch_panels[slot-1];
+   if(!enabled) {
+      if(p && p->panel)rr_floating_panel_hide(p->panel);
+      return;
+   }
+   rr_audio_utility_info_t info={0};
+   if(!rr_audio_utility_get(slot,&info) || info.kind!='F')return;
+   if(!p) {
+      if(!routing_overlay || !GTK_IS_NOTEBOOK(main_notebook))return;
+      p=g_new0(routing_notch_panel_t,1);
+      p->slot=slot;
+      char panel_id[64],node_id[64],title[64];
+      g_snprintf(panel_id,sizeof(panel_id),"beep-notches-%u",slot);
+      g_snprintf(node_id,sizeof(node_id),"proc.utility.%u",slot);
+      g_snprintf(title,sizeof(title),"Beep Buster %u — Notches",slot);
+      p->panel=rr_floating_panel_new(GTK_OVERLAY(routing_overlay),
+                    GTK_NOTEBOOK(main_notebook),panel_id,title);
+      if(!p->panel) {g_free(p);return;}
+      rr_floating_panel_set_content_sized(p->panel);
+      rr_floating_panel_set_never_scroll(p->panel);
+      rr_floating_panel_set_initial_position(p->panel,360,160);
+      rr_floating_panel_set_properties_callback(p->panel,
+                    routing_widget_properties,g_strdup(node_id));
+      rr_floating_panel_set_graph_callback(p->panel,
+                    routing_panel_show_graph,node_id,NULL);
+      p->canvas=gtk_drawing_area_new();
+      gtk_widget_set_size_request(p->canvas,290,194);
+      gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(p->panel)),
+                         p->canvas,FALSE,FALSE,0);
+      g_signal_connect(p->canvas,"draw",
+                       G_CALLBACK(routing_notch_panel_draw),p);
+      routing_notch_panels[slot-1]=p;
+      g_timeout_add(200,routing_notch_panel_tick,p);
+   }
+   rr_floating_panel_show(p->panel);
+}
+static gboolean routing_notch_panel_enabled(unsigned slot) {
+   char key[64];
+   g_snprintf(key,sizeof(key),"audio.graph.notch-panel.%u",slot);
+   char *saved=rrclient_database_setting_get(key);
+   gboolean enabled=saved && !strcmp(saved,"1");
+   g_free(saved);
+   return enabled;
+}
+static void routing_notch_panel_preference(unsigned slot,gboolean enabled) {
+   char key[64];
+   g_snprintf(key,sizeof(key),"audio.graph.notch-panel.%u",slot);
+   rrclient_database_setting_set(key,enabled?"1":"0");
+   routing_notch_panel_set(slot,enabled);
+}
 /* The Tone Detector has its own extended editor for exposed FREQ/TOL
  * pins. Route every property gesture through the same dispatcher. */
 static void routing_open_block_properties(const char *id) {
