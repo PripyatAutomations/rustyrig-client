@@ -15952,11 +15952,19 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
 static gboolean routing_find_focus(const char *id,guint page);
 static void routing_widget_properties(GtkWidget *anchor,gpointer data);
 static gboolean routing_panel_focus_idle(gpointer data) {
-   char *id=data;
+   const char *id=data;
+   if(g_str_has_prefix(id,"control.")) {
+      if(gtk_audio_graph_focus_compact(id+strlen("control.")))
+         return G_SOURCE_REMOVE;
+   } else if(gtk_audio_graph_focus_block(id)) {
+      return G_SOURCE_REMOVE;
+   }
+   /* An annotation or non-PCM UI face has no audio graph node. */
    gtk_audio_graph_present();
    if(GTK_IS_NOTEBOOK(audio_tabs))
       gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs),0);
-   routing_find_focus(id,routing_block_page(id));
+   (void)routing_find_focus(id,rr_logic_find(id) ?
+                                rr_logic_page_of(id) : routing_block_page(id));
    return G_SOURCE_REMOVE;
 }
 static void routing_panel_show_graph(const char *id,gpointer unused) {
