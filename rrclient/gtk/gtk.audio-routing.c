@@ -16028,7 +16028,10 @@ static void routing_notch_panel_set(unsigned slot,gboolean enabled) {
       return;
    }
    rr_audio_utility_info_t info={0};
-   if(!rr_audio_utility_get(slot,&info) || info.kind!='F')return;
+   if(!rr_audio_utility_get(slot,&info) || info.kind!='F') {
+      if(p && p->panel)rr_floating_panel_hide(p->panel);
+      return;
+   }
    if(!p) {
       if(!routing_overlay || !GTK_IS_NOTEBOOK(main_notebook))return;
       p=g_new0(routing_notch_panel_t,1);
