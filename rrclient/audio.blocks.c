@@ -1772,6 +1772,24 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       util_save(slot, "tx_mask", "");
       util_save(slot, "mic_src", "");
+      if (u->external_only) {
+         /* Close the callback gate and drain before retiring code leases.
+          * Never wait on a mutex from PCM; this runs on the core owner. */
+         g_atomic_int_set(&u->external_stopping, 1);
+         const gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+         while (g_atomic_int_get(&u->external_readers) &&
+                g_get_monotonic_time() < deadline)
+            g_usleep(1000);
+         if (g_atomic_int_get(&u->external_readers)) {
+            Log(LOG_WARN, "audio.patchbay",
+                "Cannot retire %s: module PCM callbacks have not drained", id);
+            g_atomic_int_set(&u->external_stopping, 0);
+            return;
+         }
+         rrpb_instance *external = g_atomic_pointer_get((gpointer *)&u->external);
+         if (external) rrpb_instance_destroy_quiesced(external);
+         g_atomic_pointer_set((gpointer *)&u->external, NULL);
+      }
       util_mix_close(u);
       g_mutex_lock(&u->input_src_lock);
       for (unsigned in = 0; in < 2; in++) {
@@ -2262,6 +2280,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          } else if (u->info.kind == 'S') {
             u->info.threshold = constrain(r->value, .05f, 1.f);
             rr_audio_squelch_set(&u->gate.gate, u->info.threshold, MAX(.00001f, u->info.threshold - .2f));
+            if (u->external_only && u->external)
+               rrpb_instance_set_number(u->external, "threshold", u->info.threshold);
          } else {
             u->info.threshold = constrain(r->value, -80.f, 0.f);
             rr_audio_gate_set(&u->gate.gate, u->info.threshold, u->info.threshold - 6.f, 5.f, 120.f, 150.f);
