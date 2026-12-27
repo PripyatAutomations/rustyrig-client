@@ -4604,16 +4604,14 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
       face.ports=routing_utility_ports(info.kind,slot,&count);
       face.port_count=count;
       if (info.kind == 'Z') {
-         unsigned shown = 0;
-         for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
-            if (routing_switch_outlet_row(slot, output, NULL, NULL)) {
-               shown++;
-            }
+         unsigned last_row = 0;
+         for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; ++output) {
+            unsigned row = 0;
+            if (routing_switch_outlet_row(slot, output, &row, NULL))
+               last_row = MAX(last_row, row);
          }
-         /* A PCM switch is NOT a trunk: trunk_rows paints full-width
-          * SPARE bands across ordinary IN and SELECT pins and overlays
-          * the switch's clickable face selector. */
-         face.compound_height = MAX(310., 270. + 30. * shown);
+         /* Space through the highest visible stable socket, including SPARE. */
+         face.compound_height = MAX(310., 270. + 30. * (last_row + 1));
       } else if (info.kind == 'J') {
          face.compound_height = MAX(282., 238. + 30. *
                                     MAX(1u, count - 2));
@@ -10124,13 +10122,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             if (info.kind == 'Z' || info.kind == 'J')
                nodes[i].label_tape = NULL;
             if (info.kind == 'Z') {
-               unsigned shown = 0;
-               for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
-                  if (routing_switch_outlet_row(slot, output, NULL, NULL)) {
-                     shown++;
-                  }
+               unsigned last_row = 0;
+               for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; ++output) {
+                  unsigned row = 0;
+                  if (routing_switch_outlet_row(slot, output, &row, NULL))
+                     last_row = MAX(last_row, row);
                }
-               nodes[i].compound_height = MAX(310., 270. + 30. * shown);
+               /* Space through the highest visible stable socket, including SPARE. */
+               nodes[i].compound_height = MAX(310., 270. + 30. * (last_row + 1));
             } else if (info.kind == 'J') {
                nodes[i].compound_height = MAX(282., 238. + 30. *
                                              MAX(1u, nodes[i].port_count - 2));
