@@ -425,8 +425,19 @@ static void on_edit_clicked(GtkButton *button, gpointer data) {
 
 /* Render pending attempts distinctly while keeping the checkbox cancellable. */
 static void picker_set_state(GtkTreeStore *store, GtkTreeIter *iter, const char *profile) {
-   int state = rrclient_connection_state(profile);
-   gtk_tree_store_set(store, iter, 4, state == 1, 5, state < 0, 6, state < 0 ? "Connecting / retrying" : state == 1 ? "Connected" : "Offline", -1);
+   const int state = rrclient_connection_state(profile);
+   const gboolean online = state == 1, pending = state < 0;
+   const char *label = pending ? "Connecting / retrying" :
+                       online ? "Connected" : "Offline";
+   gboolean old_online = FALSE, old_pending = FALSE;
+   char *old_label = NULL;
+   gtk_tree_model_get(GTK_TREE_MODEL(store), iter, 4, &old_online,
+                      5, &old_pending, 6, &old_label, -1);
+   if (old_online != online || old_pending != pending ||
+       g_strcmp0(old_label, label))
+      gtk_tree_store_set(store, iter, 4, online, 5, pending,
+                         6, label, -1);
+   g_free(old_label);
 }
 
 static void picker_refresh_rows(GtkTreeModel *model, GtkTreeStore *store, GtkTreeIter *parent) {
@@ -442,7 +453,14 @@ static void picker_refresh_rows(GtkTreeModel *model, GtkTreeStore *store, GtkTre
          picker_group_counts(model, &iter, &online, &total);
          char count[32];
          snprintf(count, sizeof(count), "%d/%d", online, total);
-         gtk_tree_store_set(store, &iter, 4, FALSE, 5, FALSE, 6, count, -1);
+         gboolean old_online = FALSE, old_pending = FALSE;
+         char *old_count = NULL;
+         gtk_tree_model_get(model, &iter, 4, &old_online,
+                            5, &old_pending, 6, &old_count, -1);
+         if (old_online || old_pending || g_strcmp0(old_count, count))
+            gtk_tree_store_set(store, &iter, 4, FALSE, 5, FALSE,
+                               6, count, -1);
+         g_free(old_count);
       } else {
          picker_set_state(store, &iter, name);
       }
@@ -472,9 +490,12 @@ static gboolean picker_refresh(gpointer data) {
       gtk_tree_model_get(model, &iter, 0, &name, -1);
       int state = picker_is_network(model, &iter) ? picker_group_state(model, &iter) : rrclient_connection_state(name);
       GtkWidget *button = g_object_get_data(G_OBJECT(tree), "rr-connect-button");
-      gtk_button_set_label(GTK_BUTTON(button), state < 0    ? (picker_is_network(model, &iter) ? "Disconnect network" : "Cancel connection")
-                                               : state == 1 ? "Disconnect"
-                                                            : "Connect");
+      const char *label = state < 0 ?
+         (picker_is_network(model, &iter) ? "Disconnect network" : "Cancel connection") :
+         state == 1 ? "Disconnect" : "Connect";
+      /* Only repaint on a real transition, not every 500-ms poll. */
+      if (button && g_strcmp0(gtk_button_get_label(GTK_BUTTON(button)), label))
+         gtk_button_set_label(GTK_BUTTON(button), label);
       g_free(name);
    }
 
