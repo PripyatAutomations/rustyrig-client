@@ -17948,6 +17948,46 @@ static double routing_effect_metadata_number(dict *data, const char *prefix,
    return dict_get_double(data, key, NAN);
 }
 
+/* Picker labels are a presentation concern: every action continues to
+ * use the immutable graph ID. Show the operator's label and block type
+ * first, then the unique ID to distinguish same-name instances. */
+static char *routing_control_target_caption(const char *id) {
+   if (!id || !*id) return g_strdup("(unbound)");
+   char *key = g_strdup_printf("audio.graph.block-label.%s", id);
+   char *user = rrclient_database_setting_get(key);
+   g_free(key);
+   const char *kind = NULL;
+   unsigned slot = 0;
+   char tail = 0;
+   rr_audio_utility_info_t info = {0};
+   if (sscanf(id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+       rr_audio_utility_get(slot, &info)) {
+      switch (info.kind) {
+      case 'F': kind = "Beep Buster"; break;
+      case 'S': kind = "Squelch"; break;
+      case 'G': kind = "Noise Gate"; break;
+      case 'L': kind = "Limiter"; break;
+      case 'V': kind = "Speech Detector"; break;
+      case 'C': case 'N': kind = "Comfort Noise"; break;
+      case 'l': kind = "Low-pass Filter"; break;
+      case 'b': kind = "Band-pass Filter"; break;
+      case 'h': kind = "High-pass Filter"; break;
+      case 'Z': kind = "Output Switch"; break;
+      case 'J': kind = "Input Switch"; break;
+      case 'M': kind = "Mono Mixer"; break;
+      case 'T': kind = "Stereo Mixer"; break;
+      case 'R': kind = "Resampler"; break;
+      case 'D': case 'W': kind = "A/B Switch"; break;
+      default: kind = "Audio Block"; break;
+      }
+   }
+   char *caption = user && *user ?
+      g_strdup_printf("%s%s%s  (%s)", user, kind ? " · " : "",
+                      kind ? kind : "", id) :
+      kind ? g_strdup_printf("%s  (%s)", kind, id) : g_strdup(id);
+   g_free(user);
+   return caption;
+}
 static void routing_effect_metadata_ports(GtkComboBoxText *choice, GHashTable *ports,
                                           const char *launch, const char *worker) {
    dict *data = routing_effect_inspect(launch);
@@ -17997,7 +18037,10 @@ static void routing_effect_metadata_ports(GtkComboBoxText *choice, GHashTable *p
             continue;
          }
          gchar *id = g_strdup_printf("E|%s|%s|%s", meta.worker, meta.element, meta.property);
-         gchar *caption = g_strdup_printf("%s / %s / %s", worker, element, *label ? label : name);
+         char *owner = routing_control_target_caption(worker);
+         gchar *caption = g_strdup_printf("%s / %s / %s", owner, element,
+                                          *label ? label : name);
+         g_free(owner);
          routing_effect_port_t *saved = g_new(routing_effect_port_t, 1);
          *saved = meta;
          g_hash_table_replace(ports, g_strdup(id), saved);
@@ -18520,7 +18563,9 @@ static void routing_utility_control_choices(GtkComboBoxText *choice, GHashTable 
          if (meta[i].output ||
              (meta[i].signal != RR_UTILITY_NUMBER && meta[i].signal != RR_UTILITY_BOOLEAN)) continue;
          gchar *id = g_strdup_printf("U|%u|%u", slot, meta[i].port_id);
-         gchar *label = g_strdup_printf("%s / %s", node->id, meta[i].name);
+         char *owner = routing_control_target_caption(node->id);
+         gchar *label = g_strdup_printf("%s / %s", owner, meta[i].name);
+         g_free(owner);
          rr_audio_utility_port_t *saved = g_new(rr_audio_utility_port_t, 1);
          *saved = meta[i];
          g_hash_table_replace(ports, g_strdup(id), saved);
@@ -18647,7 +18692,9 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
             continue;
          }
          char *id = g_strdup_printf("%c%s", routing_gain_input(node) ? 'I' : 'P', node->id);
-         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(target), id, node->id);
+         char *display = routing_control_target_caption(node->id);
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(target), id, display);
+         g_free(display);
 
          if (graph_focus_id && !strcmp(graph_focus_id, node->id)) {
             gtk_combo_box_set_active_id(GTK_COMBO_BOX(target), id);
