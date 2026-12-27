@@ -10,6 +10,14 @@ grep -Fq 'gtk_style_context_get(style, gtk_style_context_get_state(style),' "$sr
 grep -Fq 'routing_page_background_draw(cr);' "$src"
 grep -Fq 'routing_multiway_face_draw(cr);' "$src"
 grep -Fq 'routing_switch_outlet_row(slot, output, NULL, NULL)' "$src"
+# Deleting a downstream cable must not move other outlet pins or
+# let a new cable reuse a different physical row.
+grep -Fq 'if (row) *row = output - 1;' "$src"
+grep -Fq 'const gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1]' "$src" ||
+   grep -Fq 'gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1]' "$src"
+grep -Fq 'last_row = MAX(last_row, row);' "$src"
+grep -Fq '270. + 30. * (last_row + 1)' "$src"
+
 # The PCM switch may save a cable from an inactive SDR at a supported
 # native rate, without inventing an implicit downstream converter.
 grep -Fq 'info.kind == '\''Z'\'' && other->type == RR_AG_SOURCE' "$src"
