@@ -4,6 +4,7 @@
 #include "gtk.soundboard.h"
 #include "gtk.toolbar-icons.h"
 #include "gtk.floating-panel.h"
+#include "gtk.audio-routing.h"
 #include "gtk.core.h"
 #include <rrclient/soundboard.h>
 #include <rrclient/database.h>
@@ -29,6 +30,10 @@ static RRFloatPanel *open_boards[RR_SOUNDBOARD_MAX];
 static gtk_soundboard_t *board_ui[RR_SOUNDBOARD_MAX];
 extern GtkWidget *main_window, *main_notebook;
 
+static void soundboard_show_graph(const char *id,gpointer unused) {
+   (void)unused;
+   (void)gtk_audio_graph_focus_block(id);
+}
 static char *board_setting(unsigned board, const char *field) {
    char key[112];
    g_snprintf(key, sizeof(key), "audio.soundboard.%u.%s", board, field);
@@ -782,6 +787,10 @@ static void gtk_soundboard_open_internal(unsigned slot, gboolean create, gboolea
       return;
    }
    open_boards[slot - 1] = floating;
+   char graph_id[64];
+   g_snprintf(graph_id,sizeof(graph_id),"soundboard.%u",slot);
+   rr_floating_panel_set_graph_callback(floating,soundboard_show_graph,
+                                         graph_id,NULL);
    rr_floating_panel_set_initial_centered(floating, TRUE);
    rr_floating_panel_set_resizable(floating, TRUE);
    rr_floating_panel_set_closable(floating, TRUE);
