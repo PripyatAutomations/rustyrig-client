@@ -127,6 +127,7 @@ static rr_control_graph_t *logic_runtime_graph;
  * calculations and displayed state remain host-owned. No GTK dependency. */
 static bool logic_reload_suspend(void *opaque);
 static GHashTable *timer_native;
+static GHashTable *timer_native_pending;
 static void timer_native_release(gpointer data) {
    rrpb_live_timer *node=data;
    if(node) {
@@ -157,6 +158,9 @@ static rrpb_live_timer *timer_native_get(const char *id,unsigned mode) {
    const rrpb_timer_api_v1 *api=rrpb_lease_timer(lease);
    if(!api || !api->reset) {
       rrpb_lease_release(lease);
+      if(!timer_native_pending)
+         timer_native_pending=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+      g_hash_table_add(timer_native_pending,g_strdup(id));
       return NULL;
    }
    node=g_new0(rrpb_live_timer,1);
@@ -167,6 +171,7 @@ static rrpb_live_timer *timer_native_get(const char *id,unsigned mode) {
       return NULL;
    }
    g_hash_table_insert(timer_native,g_strdup(id),node);
+   if(timer_native_pending)g_hash_table_remove(timer_native_pending,id);
    return node;
 }
 static bool timer_native_arm(const char *id,unsigned mode,guint delay_ms) {
@@ -548,6 +553,17 @@ static gboolean logic_timer_tick(gpointer user) {
    if (!block || !block->timer) {
       return G_SOURCE_REMOVE;
    }
+   #if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+   if (block->timer_mode <= 2) {
+      bool fired=false;
+      if (!timer_native_tick(id,block->timer_mode,&fired)) {
+         block->timer_source=0;
+         logic_timer_source_set(id,false,false);
+         return G_SOURCE_REMOVE;
+      }
+      if (!fired) return G_SOURCE_CONTINUE;
+   }
+   #endif
    if (block->timer_mode == 0) {
       block->timer_source = 0;
       logic_timer_signal(id, false);
@@ -595,6 +611,9 @@ gboolean rr_logic_timer_stop(const char *id) {
       return FALSE;
    }
    logic_timer_cancel_sources(b);
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+   if(timer_native_pending)g_hash_table_remove(timer_native_pending,id);
+#endif
    logic_timer_signal(b->id, false);
    if (b->timer_mode >= 4 && b->timer_mode <= 6) {
       char pin[RR_CONTROL_NAME_LEN];
@@ -611,6 +630,15 @@ gboolean rr_logic_timer_start(const char *id) {
       return FALSE;
    }
    rr_logic_timer_stop(id);
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+   /* No native provider: keep this saved source present but explicitly
+    * invalid. A package rescan will rearm it without recreating the node. */
+   if(!timer_native_get(id,b->timer_mode) ||
+      (b->timer_mode<=2 && !timer_native_arm(id,b->timer_mode,b->timer_ms))) {
+      logic_timer_source_set(id,false,false);
+      return FALSE;
+   }
+#endif
    b->timer_last_observed_unix = g_get_real_time() / G_USEC_PER_SEC;
    if (b->timer_mode >= 4 && b->timer_mode <= 6) {
       logic_solar_pair_publish(b, false);
