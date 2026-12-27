@@ -636,6 +636,7 @@ static bool pb_tx_ongoing(void) {
    return ptt_active || rr_local_modem_tx_in_progress() ||
           rr_roomtx_any_ptt_asserted() || rrclient_roomvoice_ptt_requested();
 }
+bool rr_audio_utility_reload_tx_busy(void) { return pb_tx_ongoing(); }
 static gboolean pb_deferred_tick(gpointer unused);
 static void pb_schedule_deferred(void) {
    pb_deferred_reload=true;
