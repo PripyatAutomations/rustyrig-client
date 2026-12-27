@@ -27887,6 +27887,7 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
       g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
       
+      GtkWidget *photo_button = rr_gtk_graph_photo_button_new();
       GtkWidget *refresh_button = rr_icon_button("rotate-cw");
       gtk_widget_set_tooltip_text(refresh_button, "Reload routing from live core and immediately prune deleted or stale graph blocks");
       g_signal_connect(refresh_button, "clicked", G_CALLBACK(routing_refresh_clicked), NULL);
@@ -27964,7 +27965,7 @@ void gtk_audio_graph_present(void) {
       rr_gtk_graph_toolbar_items_t items={
          .files=profiles_button,.splices=copy_wiring,.auto_layout=auto_layout,
          .settings=gear,.history=history_button,.add=add_button,
-         .find=find_button,.refresh=refresh_button,.view=view_selector,
+         .find=find_button,.photo=photo_button,.refresh=refresh_button,.view=view_selector,
          .pages=routing_logic_pages_combo,.page_menu=pages_button,
          .undo_clicked=G_CALLBACK(routing_history_clicked),
          .redo_clicked=G_CALLBACK(routing_history_clicked)
@@ -27998,6 +27999,7 @@ void gtk_audio_graph_present(void) {
       g_object_set_data(G_OBJECT(scroller), "rr-scale-exempt", GINT_TO_POINTER(1));
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
       graph_canvas = gtk_drawing_area_new();
+      g_object_set_data(G_OBJECT(photo_button), "rr-graph-photo-canvas", graph_canvas);
       g_object_set_data(G_OBJECT(graph_canvas), "rr-find-view-selector", view_selector);
       g_object_add_weak_pointer(G_OBJECT(graph_canvas),(gpointer *)&graph_canvas);
       rr_logic_canvas_init(routing_logic_source_position, routing_logic_attach_onair, graph_canvas);
