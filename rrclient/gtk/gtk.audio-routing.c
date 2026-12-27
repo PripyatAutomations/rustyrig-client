@@ -8742,7 +8742,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * inactive/different-rate producer. The core will only process PCM
        * when the configured clock is compatible; no implicit SRC is added. */
       gboolean flexible = mixer || af_view || recorder || info.kind == 'Z';
-      gboolean inline_pcm = info.kind != 'N' && info.kind != 'F' &&
+      gboolean inline_pcm = info.kind != 'N' &&
                             (info.rate_hz == 16000 || info.rate_hz == 44100 || info.rate_hz == 48000);
       /* An HQ channel feeding mono A/B Out can stage a visible converter
        * when the switch was originally created at 16k. Operators should
