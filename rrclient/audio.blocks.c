@@ -923,7 +923,7 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
             info->notch_tracks[i].reduction_db=(float)reduction;
             info->notch_tracks[i].mode=(unsigned)mode;
             info->notch_tracks[i].hold_ms=(unsigned)
-               (hold*1000. / MAX(1u,u->info.rate_hz));
+               (hold*1000. / MAX(1u,info->rate_hz));
             info->notch_tracks[i].observed=seen!=0.;
             info->notch_tracks[i].active=reduction>0. && hold>0. &&
                blend>.01 && ((mode==1. && info->notch_cw_enabled) ||
