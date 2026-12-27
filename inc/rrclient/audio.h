@@ -247,6 +247,10 @@ void audio_tx_path_diagnostics(void);
 /* Current physical HQ playback clock; 0 if the HQ mixer is unavailable. */
 unsigned audio_hq_rate_hz(void);
 unsigned audio_tx_hq_rate_hz(void); /* actual configured native TX clock: 44100 or 48000 */
+/* Serialize a core-thread patchbay rate replacement against PCM ingress.
+ * Call end exactly once after begin; recursive while changing stream format. */
+void audio_pcm_source_epoch_begin(void);
+void audio_pcm_source_epoch_end(void);
 bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format);
 /* UI notification PCM: mono S16LE at 16 kHz. Sends only to wired graph consumers. */
 bool audio_ui_sounds_push(const int16_t *samples, size_t frames);
