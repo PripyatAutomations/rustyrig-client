@@ -1519,6 +1519,22 @@ static void util_apply(const rr_audio_utility_request_t *r) {
    char id[64];
    util_id(slot, id, sizeof(id));
    if (r->action == 'A') {
+      /* Migration diagnostic: don't instantiate the legacy in-tree utility
+       * executor when the external patchbay runtime owns block creation.
+       * Keep persisted slot/configuration untouched so the editor can show
+       * its retained missing-node blueprint and a later module can claim it.
+       *
+       * RR_PATCHBAY_ALLOW_LEGACY_UTILITIES=1 is a temporary recovery switch,
+       * not a module replacement or an automatic fallback. Remove this
+       * entire executor once all utility kinds have external providers.
+       */
+      const char *legacy_override = g_getenv("RR_PATCHBAY_ALLOW_LEGACY_UTILITIES");
+      if (!legacy_override || strcmp(legacy_override, "1")) {
+         Log(LOG_WARN, "audio.patchbay",
+             "Legacy utility block %s (kind %c) unavailable: external module required; saved configuration retained",
+             id, r->kind ? r->kind : '?');
+         return;
+      }
       if (!valid_kind(r->kind) || u->info.active) {
          return;
       }
