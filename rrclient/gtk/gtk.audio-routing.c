@@ -21929,12 +21929,15 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), rate, 1, row++, 1, 1);
       /* Beep Buster can stage a new native-rate module and migrate its
        * output stream without deleting the node or its saved wires. */
-      gtk_widget_set_sensitive(rate, !existing || kind == 'F');
+      gtk_widget_set_sensitive(rate, !existing || kind == 'F' || kind == 'N');
       GtkWidget *rate_note = gtk_label_new(
          kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
          : kind == 'F' ? "Auto follows the incoming PCM clock (16/44.1/48 kHz). "
                           "Changing an existing block preserves its pins and wires; "
                           "the new DSP and stream clock are staged before publication."
+         : kind == 'N' ? "CNG outputs LQ 16 kHz or HQ 44.1/48 kHz. "
+                          "Live rate changes stage a replacement module and preserve "
+                          "the node and wires; incompatible PCM cables remain inactive."
          : kind == 'N' ? "16 kHz LQ or 44.1/48 kHz HQ. The generated PCM follows this clock without implicit resampling."
          : mixer ? "Connect and remove individual inputs on the canvas."
                  : "Native FX use their selected clock; incompatible inputs receive a prepared automatic SRC.");
@@ -22091,11 +22094,11 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             g_snprintf(node_id, sizeof(node_id), "proc.utility.%u", slot);
             routing_block_assign_page(node_id, rr_logic_canvas_get_page());
          }
-         if(existing && kind=='F') {
+         if(existing && (kind=='F' || kind=='N')) {
             const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
             rr_audio_utility_info_t old={0};
             if(choice && rr_audio_utility_get(existing,&old)) {
-               const gboolean automatic=!strcmp(choice,"auto");
+               const gboolean automatic=kind=='F' && !strcmp(choice,"auto");
                const unsigned selected_rate=automatic ? old.rate_hz :
                   (unsigned)g_ascii_strtoull(choice,NULL,10);
                if((automatic!=old.rate_auto) ||
