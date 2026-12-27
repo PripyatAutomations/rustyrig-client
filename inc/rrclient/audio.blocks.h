@@ -254,6 +254,9 @@ unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_
 unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm, size_t frames,
                                               const rr_pcm_stream_format_t *format, GPtrArray *destinations);
 bool rr_audio_utility_wants(const char *source);
+/* Request an in-process native module rescan and quiescent handoff on the
+ * owning core context. Never closes the editor or restarts the client. */
+void rr_audio_utility_plugins_reload(void);
 /* Stable graph source for a multiway switch output (1..8). */
 bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
                                        char *buffer, size_t capacity);
