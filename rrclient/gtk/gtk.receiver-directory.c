@@ -3012,12 +3012,20 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), hide);
    GtkWidget *mark = gtk_menu_item_new_with_label("Mark");
    GtkWidget *submenu = gtk_menu_new();
-   const char *marks[] = {"Unreachable", "Restricted", "Good", "Clear Mark"};
+   const char *marks[] = {"Unreachable", "Restricted", "Good", "Clear Local Mark"};
    const char *states[] = {"mark:unreachable", "mark:restricted", "mark:good", "mark:unknown"};
 
    for (unsigned i = 0; i < G_N_ELEMENTS(marks); i++) {
       GtkWidget *item = gtk_menu_item_new_with_label(marks[i]);
       g_object_set_data_full(G_OBJECT(item), "mark-url", g_strdup(r->url), g_free);
+      if(i==3) {
+         gtk_widget_set_tooltip_text(item,
+            "Remove your saved mark for this SDR. Provider-supplied offline "
+            "or flagged status will still be shown if reported upstream.");
+         gtk_widget_set_sensitive(item,
+            r->local_state && *r->local_state &&
+            strcmp(r->local_state,"unknown")!=0);
+      }
       g_signal_connect(item, "activate", G_CALLBACK(directory_menu_command), (gpointer)states[i]);
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu), item);
    }
