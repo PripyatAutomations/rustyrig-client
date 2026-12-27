@@ -13374,7 +13374,10 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    }
 
    /* A periodic topology refresh must never steal a node from the pointer while the user is dragging it. Reflow after drag release instead. */
-   if (graph_node_drag < 0 && topology_changed && routing_auto_placement_enabled)
+   /* Auto-layout must not steal a newly created, still-floating block or
+    * multi-block selection from the mouse before the placement click. */
+   if (graph_node_drag < 0 && !rr_gtk_block_placement_active(&routing_place) &&
+       topology_changed && routing_auto_placement_enabled)
       routing_layout_auto(FALSE);
    graph_canvas_update_size();
    routing_schematic_refresh_schedule();
