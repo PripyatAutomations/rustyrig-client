@@ -16118,19 +16118,21 @@ static void routing_notch_panels_sync(void) {
       }
    }
 }
-/* The Tone Detector has its own extended editor for exposed FREQ/TOL
- * pins. Route every property gesture through the same dispatcher. */
+/* All property gestures must resolve to the same block-specific editor.
+ * Keep this dispatcher shared by double-click and context menus so module
+ * utility blocks never fall back to an unrelated generic property sheet. */
 static void routing_open_block_properties(const char *id) {
-   if (!id || !*id) {
-      return;
-   }
+   if (!id || !*id) return;
    unsigned slot = 0;
    char trailing = 0;
    rr_audio_utility_info_t info = {0};
    if (sscanf(id, "proc.utility.%u%c", &slot, &trailing) == 1 &&
-       slot && rr_audio_utility_get(slot, &info) &&
-       (info.kind=='Y' || info.kind=='F')) {
-      routing_utility_dialog(info.kind, slot);
+       slot && rr_audio_utility_get(slot, &info)) {
+      if (info.kind == 'E') routing_listener_dialog(slot);
+      else if (info.kind == 'P') routing_selector_dialog(slot);
+      else if (info.kind == 'W' || info.kind == 'D') routing_ab_switch_dialog(slot);
+      else if (info.kind == 'Z' || info.kind == 'J') routing_multiway_switch_dialog(slot);
+      else routing_utility_dialog(info.kind, slot);
       return;
    }
    gtk_block_properties_dialog(id, graph_canvas);
