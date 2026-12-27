@@ -7376,6 +7376,14 @@ static gboolean routing_modem_slot(const rr_ag_view_node_t *n, unsigned *slot) {
    return TRUE;
 }
 
+static guint routing_switch_outlet_rate(const char *id) {
+   unsigned slot = 0, output = 0;
+   rr_audio_utility_info_t info = {0};
+   if (!routing_switch_outlet(id, &slot, &output) ||
+       !rr_audio_utility_get(slot, &info) || info.kind != 'Z')
+      return 0;
+   return info.rate_hz;
+}
 static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
    /* SOURCE is a display category, not a PCM capability. A generator,
     * filter, converter or other processor can publish the same PCM as
@@ -7383,6 +7391,11 @@ static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
    if (!n || (n->type != RR_AG_SOURCE && !rr_audio_graph_pcm_output(n))) {
       return FALSE;
    }
+   /* Switch lanes are genuine graph sources, even when the selected
+    * outlet has not emitted PCM yet. They have an independently registered
+    * stream identity and the same clock as their parent switch. */
+   if (routing_switch_outlet_rate(n->id))
+      return TRUE;
    /* An SDR's receive stream is read-only to the patchbay and may arrive at
     * its native clock/format. The modem capture path does its own conversion;
     * read_only and the speaker-mixer's 16 kHz constraints do not apply. */
@@ -7509,7 +7522,8 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    /* Independent mixers accept native PCM from any registered output.
     * Utility processors publish the same PCM streams as local receivers. */
    if (rr_client_is_speaker_mixer(mix)) {
-      return rr_audio_graph_pcm_output(source);
+      return rr_audio_graph_pcm_output(source) ||
+             routing_switch_outlet_rate(source->id) != 0;
    }
    const gboolean named_source = !strcmp(source->id, "decoder.rx") ||
        !strcmp(source->id, "local.ui.sounds") ||
@@ -7525,6 +7539,8 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    if (g_str_has_prefix(source->id, "osc.") || g_str_has_prefix(source->id, "soundboard.")) {
       return !strcmp(mix, "local.mix.rx.lq") || !strcmp(mix, "local.mix.rx.hq");
    }
+   if (routing_switch_outlet_rate(source->id))
+      return rr_audio_graph_listen_bus(routing_switch_outlet_rate(source->id), mix) != NULL;
    return rr_audio_graph_listen_bus(source->downstream_rate_hz ? source->downstream_rate_hz : source->rate_hz, mix) != NULL;
 }
 
@@ -8734,6 +8750,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean pcm = !utility_boolean &&
                      (graph_drag_mixer || routing_trunk_port_signal(origin, graph_drag_channel, FALSE, NULL) == RR_SIGNAL_PCM) &&
                      (rr_audio_graph_pcm_output(other) || af_bus_tap ||
+                      routing_switch_outlet_rate(other->id) != 0 ||
                       /* A disconnected SDR still has a stable saved PCM
                        * outlet. Allow pre-wiring the Output Switch without
                        * pretending the capture engine is already running. */
@@ -11189,7 +11206,10 @@ static GdkPixbuf *routing_graph_photo(GtkWidget *canvas) {
 static gboolean routing_modem_source_compatible(const char *engine, const char *id) {
    if (!engine || !id || !*id) return FALSE;
    const char *actual = routing_real_source(id);
-   return actual && rr_modem_pcm_rate_compatible(engine, audio_modem_capture_source_rate(actual));
+   if (!actual) return FALSE;
+   guint rate = audio_modem_capture_source_rate(actual);
+   if (!rate) rate = routing_switch_outlet_rate(actual);
+   return rr_modem_pcm_rate_compatible(engine, rate);
 }
 static void routing_modem_source_changed(GtkComboBox *source, gpointer engine_ptr) {
    GtkComboBox *engine = GTK_COMBO_BOX(engine_ptr);
