@@ -36,7 +36,17 @@ static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
       gtk_widget_get_allocation(canvas,&alloc);
       x=alloc.x; y=alloc.y;
    }
-   GdkPixbuf *pixbuf=gdk_pixbuf_get_from_window(window,x,y,w,h);
+   /* A graph's allocation can be much bigger than its scrolled viewport.
+    * Intersect with the GDK window's actually visible region so the camera
+    * never requests invisible pixels or produces a black/empty capture. */
+   cairo_region_t *visible=gdk_window_get_visible_region(window);
+   cairo_rectangle_int_t bounds={x,y,w,h};
+   cairo_region_intersect_rectangle(visible,&bounds);
+   cairo_region_get_extents(visible,&bounds);
+   cairo_region_destroy(visible);
+   if (bounds.width<=0 || bounds.height<=0) return;
+   GdkPixbuf *pixbuf=gdk_pixbuf_get_from_window(window,bounds.x,bounds.y,
+                                                bounds.width,bounds.height);
    if (!pixbuf) return;
    GtkWidget *top=gtk_widget_get_toplevel(canvas);
    GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
