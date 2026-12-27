@@ -4088,10 +4088,11 @@ static void routing_place_new_block(const char *id, guint page,
    routing_block_assign_page(id, page);
    routing_position_t *pos = routing_position(id);
    if (pos) {
+      /* This is only an initial preview location. Persist it after the
+       * explicit placement click, not while the Add dialog is closing. */
       pos->x = chosen_x;
       pos->y = chosen_y;
       pos->pinned = TRUE;
-      routing_position_save(id, pos);
    }
 }
 static guint routing_pending_device_page;
