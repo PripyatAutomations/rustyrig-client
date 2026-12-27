@@ -10092,10 +10092,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                   }
                }
                nodes[i].trunk_rows = 1;
-               nodes[i].compound_height = MAX(168., 106. + 30. * shown);
+               nodes[i].compound_height = MAX(282., 238. + 30. * shown);
             } else if (info.kind == 'J') {
                nodes[i].trunk_rows = 1;
-               nodes[i].compound_height = MAX(168., 108. + 30. *
+               nodes[i].compound_height = MAX(282., 238. + 30. *
                                              MAX(1u, nodes[i].port_count - 1));
             }
             /* Observe effective runtime values, never rename the actual
@@ -12261,7 +12261,7 @@ static void routing_multiway_face_draw(cairo_t *cr) {
       char *shown = g_utf8_strlen(caption, -1) > 22 ?
          g_utf8_substring(caption, 0, 21) : g_strdup(caption);
       const double x = routing_node_x(node) + 23.;
-      const double y = routing_node_y(node) + 45.;
+      const double y = routing_node_y(node) + 52.;
       const double w = RR_GTK_GRAPH_NODE_W - 46.;
       cairo_save(cr);
       cairo_rectangle(cr, x, y, w, 28.);
@@ -12320,7 +12320,7 @@ static gboolean routing_multiway_face_press(GdkEventButton *event,
       }
       const double nx = routing_node_x(node), ny = routing_node_y(node);
       if (x < nx + 23. || x > nx + RR_GTK_GRAPH_NODE_W - 23. ||
-          y < ny + 45. || y > ny + 73.) {
+          y < ny + 52. || y > ny + 80.) {
          continue;
       }
       GtkWidget *menu = gtk_menu_new();
@@ -19337,7 +19337,7 @@ static const rr_gtk_graph_port_t *routing_switch_outlet_port(
       .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
       .unbound = spare, .socket_id = output,
       .x = RR_GTK_GRAPH_NODE_W * .91,
-      .y = 93. + 30. * row
+      .y = 190. + 30. * row
    };
    if (count) {
       *count = 1;
