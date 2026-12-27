@@ -120,11 +120,10 @@ guint8 rr_audio_utility_native_rate_mask(char kind) {
    if (rr_audio_utility_testgen(kind)) {
       return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
    }
-   /* These effects already execute their DSP in the block's configured
-    * clock domain. Beep Buster is currently constrained to 16 kHz. */
+   /* The module-owned Beep Buster detector and notch coefficients now
+    * operate natively at all three supported PCM clock domains. */
    switch (kind) {
-      case 'F': return RR_AG_RATE_16K;
-      case 'G': case 'S': case 'L': case 'V': case 'C':
+      case 'F': case 'G': case 'S': case 'L': case 'V': case 'C':
       case 'W': case 'D': case 'M': case 'T': case 'E': case 'Z': case 'J':
       case 'P': case 'Y': case 'l': case 'b': case 'h':
          return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
@@ -923,7 +922,8 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
             info->notch_tracks[i].width_hz=hz_track>0.?(float)(hz_track/45.):0.f;
             info->notch_tracks[i].reduction_db=(float)reduction;
             info->notch_tracks[i].mode=(unsigned)mode;
-            info->notch_tracks[i].hold_ms=(unsigned)hold/16;
+            info->notch_tracks[i].hold_ms=(unsigned)
+               (hold*1000. / MAX(1u,u->info.rate_hz));
             info->notch_tracks[i].observed=seen!=0.;
             info->notch_tracks[i].active=reduction>0. && hold>0. &&
                blend>.01 && ((mode==1. && info->notch_cw_enabled) ||
@@ -1325,7 +1325,7 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.adaptive = true;
    u->info.reduction_db = 30.f;
    u->info.sensitivity = 5.f;
-   rr_audio_autonotch_init(&u->notch);
+   (void)rr_audio_autonotch_init_rate(&u->notch,rate);
    u->info.notch_hold_ms = u->notch.cw_tail_ms;
    u->info.notch_cw_enabled = true;
    u->info.notch_carrier_enabled = true;
@@ -3031,7 +3031,8 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                u->info.notch_tracks[i].width_hz = t->hz > 0.f ? t->hz / 45.f : 0.f;
                u->info.notch_tracks[i].reduction_db = db;
                u->info.notch_tracks[i].mode = t->mode;
-               u->info.notch_tracks[i].hold_ms = t->hold_frames / 16;
+               u->info.notch_tracks[i].hold_ms =
+                  (unsigned)((double)t->hold_frames*1000./MAX(1u,u->info.rate_hz));
                u->info.notch_tracks[i].observed = t->observed;
                u->info.notch_tracks[i].active = db > 0.f && t->hold_frames && t->blend > .01f &&
                   ((t->mode == 1 && u->notch.cw_enabled) || (t->mode == 2 && u->notch.carrier_enabled));
