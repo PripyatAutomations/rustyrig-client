@@ -681,6 +681,9 @@ static void pb_resume(void *user) {
 static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
    if (!pb_registry) return;
+   /* The same installed-directory watch covers logic module generations.
+    * Each family has its own registry and independent graph barrier. */
+   if(added) rr_logic_module_reload_request();
    if(pb_tx_ongoing()) {
       pb_busy_retries = 0; /* PTT has no artificial retry limit. */
       pb_schedule_deferred();
@@ -823,6 +826,9 @@ bool rr_audio_utility_plugins_reload(void) {
    GMainContext *context=rrclient_core_context();
    if(context && pb_registry) {
       g_main_context_invoke(context,pb_manual_reload_on_core,NULL);
+      /* Manual Config > Plugins reload covers all currently integrated
+       * executable families, not only Speech Detector DSP. */
+      rr_logic_module_reload_request();
       return true;
    }
 #endif
