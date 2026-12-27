@@ -7460,12 +7460,26 @@ static gboolean routing_same_source(const char *node_id, const char *real_id) {
 
 /* The same rate contract is used by the block creation chooser and by
  * dragging cables: a 16 kHz stream must never masquerade as native 48 kHz. */
+/* The core modem snapshot is authoritative. The GTK mirror can be one
+ * event behind a newly created worker, particularly when dragging from
+ * an already-open Output Switch without waiting for a repaint. */
+static const char *routing_modem_active_engine(unsigned slot) {
+   if (!slot || slot > RR_LOCAL_MODEM_MAX) return NULL;
+   rr_local_modem_entry_t current = {0};
+   if (rr_local_modem_get(slot, &current) && current.running &&
+       current.engine[0]) {
+      static char names[RR_LOCAL_MODEM_MAX + 1][16];
+      g_strlcpy(names[slot], current.engine, sizeof(names[slot]));
+      return names[slot];
+   }
+   return routing_modem_engine[slot][0] ? routing_modem_engine[slot] : NULL;
+}
 static gboolean routing_modem_source_compatible(const char *engine, const char *id);
 static void routing_modem_connect(unsigned slot, const char *source, unsigned pin) {
    const char *actual = routing_real_source(source);
 
    if (!actual || slot < 1 || slot > RR_LOCAL_MODEM_MAX ||
-       !routing_modem_source_compatible(routing_modem_engine[slot], actual)) {
+       !routing_modem_source_compatible(routing_modem_active_engine(slot), actual)) {
       char reason[180];
       g_snprintf(reason, sizeof(reason),
                  "modem %u (%s) cannot accept this PCM clock, width or stream",
@@ -8980,9 +8994,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean is_modem = routing_modem_slot(n, &target_slot);
       gboolean modem_connection =
          from_modem ? (routing_modem_source(n) &&
-                        routing_modem_source_compatible(routing_modem_engine[modem_slot],n->id))
+                        routing_modem_source_compatible(routing_modem_active_engine(modem_slot),n->id))
                     : (!graph_drag_mixer && routing_modem_source(origin_node) && is_modem &&
-                        routing_modem_source_compatible(routing_modem_engine[target_slot],origin_node->id));
+                        routing_modem_source_compatible(routing_modem_active_engine(target_slot),origin_node->id));
       gboolean to_lv2 = !graph_drag_mixer && (routing_lv2_source(origin_node) || from_lv2) && n->type == RR_AG_PROCESSOR &&
                         g_str_has_prefix(n->id, "proc.lv2.") && n != origin_node;
       gboolean lv2_reverse_output = graph_drag_mixer && (!strcmp(origin_node->id, "local.mix.rx.lq") || !strcmp(origin_node->id, "local.mix.tx.lq")) &&
