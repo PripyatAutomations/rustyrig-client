@@ -1877,50 +1877,37 @@ static gboolean routing_switch_outlet(const char *id, unsigned *slot,
 /* Existing output jacks and ONE spare remain visible. Numbered sockets
  * retain their identities if a cable is deleted; an unused jack is offered
  * through the lowest free stable output. No eight-row blank faceplate. */
-static gboolean routing_switch_outlet_row(unsigned slot,unsigned output,
-                                          unsigned *row,gboolean *spare) {
-   if(!graph_snapshot || !slot || slot>RR_AUDIO_UTILITY_MAX ||
-      !output || output>RR_AUDIO_SWITCH_OUTPUT_MAX)return FALSE;
-   char lane[64];
-   if(!rr_audio_utility_switch_output_id(slot,output,lane,sizeof(lane)))
+/* Each outlet owns an immutable socket ID AND a stable physical row.
+ * Do not compact rows when links are deleted: moving socket coordinates
+ * makes existing cables wander and causes a newly re-added outlet to land
+ * on the wrong wire. Only connected outlets plus one spare are visible. */
+static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
+                                          unsigned *row, gboolean *spare) {
+   if (!graph_snapshot || !slot || slot > RR_AUDIO_UTILITY_MAX ||
+       !output || output > RR_AUDIO_SWITCH_OUTPUT_MAX)
       return FALSE;
-   gboolean wired=FALSE;
-   for(guint i=0;i<graph_snapshot->link_count;i++) {
-      const rr_ag_view_link_t *wire=&graph_snapshot->links[i];
-      if(wire->kind!=RR_AG_NORMAL ||
-         wire->src>=graph_snapshot->node_count ||
-         wire->dst>=graph_snapshot->node_count)continue;
-      if(!strcmp(graph_snapshot->nodes[wire->src].id,lane)) {
-         wired=TRUE;
-         break;
-      }
-   }
-   unsigned index=0,first_free=0;
-   for(unsigned candidate=1;candidate<=RR_AUDIO_SWITCH_OUTPUT_MAX;candidate++) {
-      char source[64];
-      if(!rr_audio_utility_switch_output_id(slot,candidate,source,sizeof(source)))
+   gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1] = {FALSE};
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      if (wire->kind != RR_AG_NORMAL ||
+          wire->src >= graph_snapshot->node_count ||
+          wire->dst >= graph_snapshot->node_count)
          continue;
-      gboolean connected=FALSE;
-      for(guint i=0;i<graph_snapshot->link_count;i++) {
-         const rr_ag_view_link_t *wire=&graph_snapshot->links[i];
-         if(wire->kind==RR_AG_NORMAL &&
-            wire->src<graph_snapshot->node_count &&
-            wire->dst<graph_snapshot->node_count &&
-            !strcmp(graph_snapshot->nodes[wire->src].id,source)) {
-            connected=TRUE;
-            break;
-         }
-      }
-      if(!connected && !first_free)first_free=candidate;
-      if(candidate==output) {
-         if(!wired && output!=first_free)return FALSE;
-         if(row)*row=index;
-         if(spare)*spare=!wired;
-         return TRUE;
-      }
-      if(connected)index++;
+      unsigned from_slot = 0, from_output = 0;
+      if (routing_switch_outlet(graph_snapshot->nodes[wire->src].id,
+                                &from_slot, &from_output) &&
+          from_slot == slot && from_output >= 1 &&
+          from_output <= RR_AUDIO_SWITCH_OUTPUT_MAX)
+         used[from_output] = TRUE;
    }
-   return FALSE;
+   unsigned first_free = 0;
+   for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; ++i)
+      if (!used[i]) { first_free = i; break; }
+   if (!used[output] && output != first_free)
+      return FALSE;
+   if (row) *row = output - 1;
+   if (spare) *spare = !used[output];
+   return TRUE;
 }
 static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    if (!node) {
