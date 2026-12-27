@@ -730,7 +730,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
             const rr_audio_utility_info_t *info=&utilities[i].info;
             if(!info->active || pb_slots[i].lease)continue;
             const char kind=info->kind;
-            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||
+            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='Y'||
                kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
                pb_init_slot(i+1,kind,info->rate_hz);
                if(pb_slots[i].lease)++activated;
@@ -794,6 +794,7 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
    const char *type=kind=='F' ? "rr-core:dsp/beep-buster" :
                     kind=='V' ? "rr-core:dsp/speech-detector" :
+                    kind=='Y' ? "rr-core:dsp/tone-detector" :
                     kind=='S' ? "rr-core:audio/squelch" :
                     kind=='G' ? "rr-core:audio/noise-gate" :
                     kind=='L' ? "rr-core:audio/limiter" :
@@ -972,6 +973,61 @@ static bool pb_process_filter(unsigned slot,const float *in,float *out,
    }
    g_mutex_unlock(&pb_mutex);
    return processed;
+}
+/* The owner resolves CV and COS policy. Spectral processing belongs to
+ * the leased, independently replaceable detector generation. */
+static bool pb_process_tone(unsigned slot,const float *in,float *out,
+                            size_t frames,rr_audio_tone_detector_t *observed) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || !observed)return false;
+   bool valid=false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && api->set_number && api->get_number &&
+         api->set_number(p->instance,"frequency_hz",observed->center_hz) &&
+         api->set_number(p->instance,"tolerance_hz",observed->tolerance_hz) &&
+         api->set_number(p->instance,"minimum_dbfs",observed->minimum_dbfs) &&
+         api->set_number(p->instance,"minimum_purity",observed->minimum_purity) &&
+         api->process(p->instance,in,out,frames,0.f)) {
+         double is_valid=0.,detected=0.,hz=0.,level=0.,purity=0.;
+         valid=api->get_number(p->instance,"valid",&is_valid) &&
+               api->get_number(p->instance,"detected",&detected) &&
+               api->get_number(p->instance,"detected_hz",&hz) &&
+               api->get_number(p->instance,"level_dbfs",&level) &&
+               api->get_number(p->instance,"purity",&purity) &&
+               isfinite(hz) && isfinite(level) && isfinite(purity);
+         if(valid) {
+            observed->valid=is_valid!=0.;
+            observed->detected=observed->valid && detected!=0.;
+            observed->detected_hz=(float)hz;
+            observed->level_dbfs=(float)level;
+            observed->purity=(float)purity;
+         }
+      }
+   }
+   g_mutex_unlock(&pb_mutex);
+   if(!valid) {
+      observed->valid=observed->detected=false;
+      observed->detected_hz=observed->purity=0.f;
+      observed->level_dbfs=-120.f;
+      /* Missing module invalidates COS but never mutes an unrelated PCM
+       * path or executes an implicit legacy DSP fallback. */
+      memcpy(out,in,frames*sizeof(*out));
+   }
+   return valid;
+}
+static void pb_reset_tone(unsigned slot) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX)return;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && api->set_number)
+         (void)api->set_number(p->instance,"reset",1.);
+   }
+   g_mutex_unlock(&pb_mutex);
 }
 static gboolean pb_manual_reload_on_core(gpointer unused) {
    (void)unused;
@@ -1366,6 +1422,9 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    rr_comfort_noise_init(&u->noise, rate, 1, 0xface0000u + slot * 17u);
 }
 static void util_tone_reset(utility_t *u, const char *id) {
+#ifdef RR_HAVE_RRPB
+   pb_reset_tone((unsigned)(u-utilities)+1u);
+#endif
    rr_audio_tone_detector_reset(&u->tone);
    u->tone_updated_us = 0;
    u->info.tone_valid = u->info.tone_detected = false;
@@ -3054,7 +3113,19 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             if (u->tone_updated_us && now - u->tone_updated_us > 100000) {
                util_tone_reset(u, id);
             }
+#ifdef RR_HAVE_RRPB
+            if(!pb_process_tone((unsigned)(u-utilities)+1u,
+                                samples,out,n,&u->tone)) {
+               u->tone_updated_us=now;
+               u->info.tone_valid=u->info.tone_detected=false;
+               u->info.tone_detected_hz=u->info.tone_purity=0.f;
+               u->info.tone_level_dbfs=-120.f;
+               rr_logic_signal(id,false,false);
+               break;
+            }
+#else
             rr_audio_tone_detector_process(&u->tone, samples, n);
+#endif
             u->tone_updated_us = now;
             u->info.tone_valid = u->tone.valid;
             u->info.tone_detected = u->tone.detected;
