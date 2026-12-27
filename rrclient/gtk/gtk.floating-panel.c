@@ -3396,7 +3396,7 @@ static void panel_drag_cancel_tick(RRFloatPanel *p) {
 /* The header event box is also an ancestor of the chrome buttons.
  * Those controls own their button events, not the panel drag controller. */
 static gboolean panel_header_control_hit(RRFloatPanel *p, GtkWidget *handle, const GdkEventButton *event) {
-   GtkWidget *controls[] = {p->roll, p->menu_button};
+   GtkWidget *controls[] = {p->roll, p->menu_button, p->close_button};
    for (guint i = 0; i < G_N_ELEMENTS(controls); i++) {
       GtkWidget *control = controls[i];
       gint x = 0, y = 0;
@@ -4176,7 +4176,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(handle, "motion-notify-event", G_CALLBACK(drag_move), p);
    g_signal_connect(handle, "button-release-event", G_CALLBACK(drag_release), p);
    gtk_widget_set_tooltip_text(handle, "Drag to move panel; hold Shift to disable snapping");
-   /* Close and minimize are menu actions, not orphaned chrome buttons. */
+   /* Keep the dedicated Close X beside overflow for one-click dismissal.
+    * Minimize stays in the menu; the Close menu action remains available. */
    p->roll = rr_icon_button("rollup");
    g_signal_connect(p->roll, "clicked", G_CALLBACK(panel_roll), p);
    gtk_widget_set_tooltip_text(p->roll, "Roll up panel");
@@ -4184,13 +4185,16 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
     * during a GtkButton::clicked handler made this menu fail to open. */
    GtkWidget *menu_button = gtk_menu_button_new();
    p->menu_button = menu_button;
+   p->close_button = rr_icon_button("close");
+   g_signal_connect(p->close_button, "clicked", G_CALLBACK(panel_close), p);
+   gtk_widget_set_tooltip_text(p->close_button, "Close panel");
    gtk_button_set_image(GTK_BUTTON(menu_button), rr_icon_new("menu"));
    gtk_button_set_relief(GTK_BUTTON(menu_button), GTK_RELIEF_NONE);
    /* Compact chrome: only overflow and roll-up are visible in the header.
     * Close and minimize remain actionable from the overflow popover. */
    GtkCssProvider *chrome_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(chrome_css, ".rr-panel-chrome-button { padding: 0 2px; min-height: 0; min-width: 0; }", -1, NULL);
-   GtkWidget *chrome_buttons[] = {p->roll, menu_button};
+   GtkWidget *chrome_buttons[] = {p->roll, menu_button, p->close_button};
 
    for (size_t i = 0; i < G_N_ELEMENTS(chrome_buttons); i++) {
       GtkWidget *button = chrome_buttons[i];
@@ -4207,6 +4211,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
 
    g_object_unref(chrome_css);
    gtk_widget_set_tooltip_text(menu_button, "Panel settings");
+   /* pack_end is reverse visual order: roll  ...  X */
+   gtk_box_pack_end(GTK_BOX(header), p->close_button, FALSE, FALSE, 0);
    gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);
    gtk_box_pack_end(GTK_BOX(header), p->roll, FALSE, FALSE, 0);
    /* Keep settings alive across dock/undock; the map/unmap handlers
