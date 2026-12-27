@@ -623,6 +623,8 @@ static void util_id(unsigned slot, char *id, size_t size) {
 static rrpb_registry *pb_registry;
 static rrpb_watch *pb_watcher;
 static rrpb_live_block pb_slots[RR_AUDIO_UTILITY_MAX];
+static rrpb_lease *pb_switch_lease[RR_AUDIO_UTILITY_MAX];
+static void *pb_switch_instance[RR_AUDIO_UTILITY_MAX];
 static char pb_ids[RR_AUDIO_UTILITY_MAX][64];
 static GMutex pb_mutex;
 static GSource *pb_deferred_source;
@@ -728,9 +730,9 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
          unsigned activated=0;
          for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
             const rr_audio_utility_info_t *info=&utilities[i].info;
-            if(!info->active || pb_slots[i].lease)continue;
+            if(!info->active || pb_slots[i].lease || pb_switch_lease[i])continue;
             const char kind=info->kind;
-            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='Y'||
+            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='Y'||kind=='Z'||
                kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
                pb_init_slot(i+1,kind,info->rate_hz);
                if(pb_slots[i].lease)++activated;
@@ -788,10 +790,40 @@ static void pb_clear_slot(unsigned slot) {
       rrpb_lease_runtime(p->lease)->destroy(p->instance);
    rrpb_lease_release(p->lease);
    memset(p,0,sizeof(*p));
+   if(pb_switch_lease[slot-1]) {
+      const rrpb_pcm_multiport_api_v1_t *multi=
+          rrpb_lease_multiport(pb_switch_lease[slot-1]);
+      if(multi && pb_switch_instance[slot-1])
+         multi->destroy(pb_switch_instance[slot-1]);
+      rrpb_lease_release(pb_switch_lease[slot-1]);
+      pb_switch_lease[slot-1]=NULL;
+      pb_switch_instance[slot-1]=NULL;
+   }
    g_mutex_unlock(&pb_mutex);
 }
 static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
+   if(kind=='Z') {
+      const char *type="rr-core:audio/output-switch-1x8";
+      if(!pb_registry)return;
+      g_mutex_lock(&pb_mutex);
+      rrpb_lease *lease=rrpb_registry_acquire(pb_registry,type);
+      const rrpb_pcm_multiport_api_v1_t *multi=rrpb_lease_multiport(lease);
+      util_id(slot,pb_ids[slot-1],sizeof(pb_ids[slot-1]));
+      rr_block_plugin_instance_v1_t cfg={pb_ids[slot-1],rate,1};
+      void *instance=multi ? multi->create(type,&cfg) : NULL;
+      if(instance) {
+         pb_switch_lease[slot-1]=lease;
+         pb_switch_instance[slot-1]=instance;
+      } else {
+         rrpb_lease_release(lease);
+         Log(LOG_WARN,"audio.plugins",
+             "No multiport module for %s at %u Hz (%s); output stays inactive",
+             type,rate,pb_ids[slot-1]);
+      }
+      g_mutex_unlock(&pb_mutex);
+      return;
+   }
    const char *type=kind=='F' ? "rr-core:dsp/beep-buster" :
                     kind=='V' ? "rr-core:dsp/speech-detector" :
                     kind=='Y' ? "rr-core:dsp/tone-detector" :
@@ -819,6 +851,27 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
           type,rate,pb_ids[slot-1]);
    }
    g_mutex_unlock(&pb_mutex);
+}
+static bool pb_process_output_switch(unsigned slot,const float *in,float *out,
+                                      size_t frames,unsigned selected,
+                                      uint32_t *active) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out || !active ||
+      !frames || selected>RR_AUDIO_SWITCH_OUTPUT_MAX)return false;
+   bool ok=false;
+   *active=0;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_pcm_multiport_api_v1_t *multi=
+      rrpb_lease_multiport(pb_switch_lease[slot-1]);
+   if(multi && pb_switch_instance[slot-1]) {
+      const float *inputs[1]={in};
+      float *outputs[RR_AUDIO_SWITCH_OUTPUT_MAX]={0};
+      if(selected)outputs[selected-1]=out;
+      ok=multi->process(pb_switch_instance[slot-1],inputs,1,
+                        outputs,RR_AUDIO_SWITCH_OUTPUT_MAX,
+                        frames,selected,active);
+   }
+   g_mutex_unlock(&pb_mutex);
+   return ok;
 }
 static bool pb_process_speech(unsigned slot,const float *in,float *out,
                               size_t frames,float *score) {
