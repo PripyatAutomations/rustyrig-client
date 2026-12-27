@@ -7451,8 +7451,10 @@ static const char *routing_modem_active_engine(unsigned slot) {
    if (!slot || slot > RR_LOCAL_MODEM_MAX) return NULL;
    rr_local_modem_entry_t current = {0};
    if (rr_local_modem_get(slot, &current)) {
-      if (!current.running || !current.engine[0])
-         return NULL; /* Never validate a stopped worker using stale GTK data. */
+      /* A configured modem remains wireable while its worker is stopped.
+       * Runtime availability governs PCM delivery, not graph topology. */
+      if (!current.engine[0])
+         return NULL;
       static char names[RR_LOCAL_MODEM_MAX + 1][16];
       g_strlcpy(names[slot], current.engine, sizeof(names[slot]));
       return names[slot];
