@@ -14720,16 +14720,9 @@ static void routing_compact_page_update(void) {
       }
    }
 }
+static void routing_notch_panels_sync(void);
 static void routing_compact_sync(void) {
-   /* Notch telemetry panels are independent of compact CV controls. */
-   for(unsigned slot=1;slot<=RR_AUDIO_UTILITY_MAX;slot++) {
-      if(routing_notch_panel_enabled(slot)) {
-         if(!routing_notch_panels[slot-1])
-            routing_notch_panel_set(slot,TRUE);
-      } else if(routing_notch_panels[slot-1]) {
-         routing_notch_panel_set(slot,FALSE);
-      }
-   }
+   routing_notch_panels_sync();
    if (!routing_compact_controls) return;
    for (guint i = 0; i < routing_compact_controls->len; i++) {
       routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
@@ -16105,6 +16098,17 @@ static void routing_notch_panel_preference(unsigned slot,gboolean enabled) {
    g_snprintf(key,sizeof(key),"audio.graph.notch-panel.%u",slot);
    rrclient_database_setting_set(key,enabled?"1":"0");
    routing_notch_panel_set(slot,enabled);
+}
+static void routing_notch_panels_sync(void) {
+   /* Panels are restored independently of other compact control widgets. */
+   for(unsigned slot=1;slot<=RR_AUDIO_UTILITY_MAX;slot++) {
+      if(routing_notch_panel_enabled(slot)) {
+         if(!routing_notch_panels[slot-1])
+            routing_notch_panel_set(slot,TRUE);
+      } else if(routing_notch_panels[slot-1]) {
+         routing_notch_panel_set(slot,FALSE);
+      }
+   }
 }
 /* The Tone Detector has its own extended editor for exposed FREQ/TOL
  * pins. Route every property gesture through the same dispatcher. */
