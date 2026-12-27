@@ -20412,7 +20412,8 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
        strcmp(node->id, "local.ui.sounds.hq") &&
        strcmp(node->id, "local.ui.sounds") &&
        strcmp(node->id, "decoder.rx") &&
-       !audio_local_sdr_source_id(node->id)) {
+       !audio_local_sdr_source_id(node->id) &&
+       !routing_switch_outlet_rate(node->id)) {
       return;
    }
    if (routing_offline_source(source)) {
@@ -20455,7 +20456,8 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
    if (!strcmp(node->id, "local.chat.mix") ||
        !strcmp(node->id, "local.ui.sounds.hq") ||
        !strcmp(node->id, "local.ui.sounds") ||
-       !strcmp(node->id, "decoder.rx")) {
+       !strcmp(node->id, "decoder.rx") ||
+       routing_switch_outlet_rate(node->id)) {
       const unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
       unsigned mask = graph_route_mask(node->route);
       mask = connect ? mask | bit : mask & ~bit;
