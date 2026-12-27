@@ -161,12 +161,13 @@ static void rr_gtk_mdi_fit(GtkWidget *widget, GtkAllocation *allocation,
    gtk_scrolled_window_set_policy(scroll,
       overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
       overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
-   gtk_scrolled_window_set_min_content_width(scroll, -1);
-   gtk_scrolled_window_set_min_content_height(scroll, -1);
-   gtk_scrolled_window_set_max_content_width(scroll, max_width);
-   gtk_scrolled_window_set_max_content_height(scroll, max_height);
-   gtk_scrolled_window_set_min_content_width(scroll, width);
-   gtk_scrolled_window_set_min_content_height(scroll, height);
+   /* Size the MDI viewport itself, not the scrolled window's *minimum
+    * content* allocation.  The latter participates in preferred-size
+    * negotiation and feeds the result back into this size-allocate handler:
+    * nested tree/scrolled views can oscillate between tiny and full size.
+    * A fixed allocation on the viewport (bounded by the live overlay)
+    * lets the dialog body scroll normally without hiding its children. */
+   gtk_widget_set_size_request(fit->scroll, width, height);
 }
 
 /* A synchronous response contract like gtk_dialog_run, but the content is
