@@ -3138,11 +3138,13 @@ static char *audio_page_background_key(unsigned page) {
    g_free(hash);
    return key;
 }
+static gboolean audio_photo_export;
+static int audio_photo_width,audio_photo_height;
 static void audio_page_background_draw(GtkWidget *canvas, cairo_t *cr) {
    char *key = audio_page_background_key(audio_active_page);
    char *saved = rrclient_database_setting_get(key);
-   const int width=gtk_widget_get_allocated_width(canvas);
-   const int height=gtk_widget_get_allocated_height(canvas);
+   const int width=audio_photo_export ? audio_photo_width : gtk_widget_get_allocated_width(canvas);
+   const int height=audio_photo_export ? audio_photo_height : gtk_widget_get_allocated_height(canvas);
    rrui_gtk_page_background_paint(cr,saved,width,height);
    rr_audio_page_type_t type=RR_AUDIO_PAGE_ROUTING;
    if (audio_document) for (guint i=0;i<audio_document->page_count;i++)
@@ -6160,8 +6162,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       rrui_gtk_patch_grid_draw(cr,server_grid_size_read(
          server_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL),audio_zoom,false);
    if (server_rackbay_view) {
-      const double width = gtk_widget_get_allocated_width(audio_canvas) / MAX(.01, audio_zoom);
-      const double height = gtk_widget_get_allocated_height(audio_canvas) / MAX(.01, audio_zoom);
+      const double width = (audio_photo_export ? audio_photo_width : gtk_widget_get_allocated_width(audio_canvas)) / MAX(.01, audio_zoom);
+      const double height = (audio_photo_export ? audio_photo_height : gtk_widget_get_allocated_height(audio_canvas)) / MAX(.01, audio_zoom);
       rr_gtk_graph_rack_rails(cr, width, height, 0.);
    }
    /* Rig ownership is a background grouping, never a signal cable.
@@ -6176,8 +6178,9 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_shadow_layer(cr, graph->nodes, graph->count,
                                   graph->edges, graph->edge_count);
-   double vx=0.,vy=0.,vw=gtk_widget_get_allocated_width(widget),vh=gtk_widget_get_allocated_height(widget);
-   if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+   double vx=0.,vy=0.,vw=audio_photo_export ? audio_photo_width : gtk_widget_get_allocated_width(widget),
+      vh=audio_photo_export ? audio_photo_height : gtk_widget_get_allocated_height(widget);
+   if (!audio_photo_export && GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
       GtkAdjustment *ha=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       GtkAdjustment *va=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       vx=gtk_adjustment_get_value(ha); vy=gtk_adjustment_get_value(va);
@@ -6312,6 +6315,38 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    cairo_restore(cr);
    if (!audio_motion_view_valid) server_audio_view_clear(graph);
    return FALSE;
+}
+/* Repaint the entire virtual Remote canvas (not its scrolled viewport)
+ * at a bounded export scale. The per-host zoom and scroll position survive. */
+static GdkPixbuf *audio_graph_photo(GtkWidget *canvas) {
+   if (!audio_canvas_is_active(canvas) || !audio_document) return NULL;
+   const double original_zoom=MAX(.1,audio_zoom);
+   const double width=gtk_widget_get_allocated_width(canvas)/original_zoom;
+   const double height=gtk_widget_get_allocated_height(canvas)/original_zoom;
+   if(!isfinite(width)||!isfinite(height)||width<=0.||height<=0.)return NULL;
+   const double scale=MIN(1.,MIN(8192./MAX(width,height),
+      sqrt(36000000./(width*height))));
+   const int w=MAX(1,(int)ceil(width*scale));
+   const int h=MAX(1,(int)ceil(height*scale));
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+   if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
+      cairo_surface_destroy(surface);
+      return NULL;
+   }
+   cairo_t *cr=cairo_create(surface);
+   const double saved_zoom=audio_zoom;
+   audio_zoom=scale;
+   audio_photo_export=TRUE;
+   audio_photo_width=w;
+   audio_photo_height=h;
+   (void)audio_draw(canvas,cr,NULL);
+   audio_photo_export=FALSE;
+   audio_zoom=saved_zoom;
+   audio_photo_width=audio_photo_height=0;
+   cairo_destroy(cr);
+   GdkPixbuf *pixbuf=gdk_pixbuf_get_from_surface(surface,0,0,w,h);
+   cairo_surface_destroy(surface);
+   return pixbuf;
 }
 static void audio_gain_dialog(guint rig_index, guint slot) {
    if (!audio_loaded || !audio_editable || !audio_rigs || rig_index >= audio_rigs->len || (slot != SB_GAIN_CODEC && slot != SB_GAIN_SERIAL)) {
@@ -16201,7 +16236,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *find=gtk_button_new_with_label("Find Block");
    gtk_widget_set_tooltip_text(find,"Browse blocks on this page or all pages; double-click to zoom and select");
    remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
-   GtkWidget *photo=rr_gtk_graph_photo_button_new();
+   GtkWidget *photo=rr_gtk_graph_photo_button_new(audio_graph_photo);
    GtkWidget *refresh=rr_icon_button("rotate-cw");
    gtk_widget_set_tooltip_text(refresh,"Reload the authoritative server graph");
    remote_host_action_connect(refresh,"clicked",h,REMOTE_ACTION_REFRESH);
