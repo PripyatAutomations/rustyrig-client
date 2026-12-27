@@ -281,6 +281,17 @@ bool rr_logic_module_reload(char **error) {
       if(error)*error=g_strdup_printf("%u candidate patchbay modules rejected",rejected);
       return false;
    }
+   /* Timer workers share the graph-owner context but have their own
+    * stateful generations. Swap them without touching IDs or socket wiring. */
+   int timer_swaps=timer_native_handoff(error);
+   if(timer_swaps<0)return false;
+   if(timer_native_pending && g_hash_table_size(timer_native_pending)) {
+      for(unsigned i=0;i<rr_logic_block_count;i++) {
+         gate_view_t *b=&rr_logic_blocks[i];
+         if(b->timer && g_hash_table_contains(timer_native_pending,b->id))
+            (void)rr_logic_timer_start(b->id);
+      }
+   }
    if(!logic_module_lease) {
       /* A module can be installed after startup. Move from the fail-closed
        * unavailable state to an actual leased provider without restarting. */
@@ -1850,6 +1861,10 @@ gboolean rr_logic_remove(const char *id) {
    }
    if (b->timer) {
       logic_timer_cancel_sources(b);
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+      if(timer_native)g_hash_table_remove(timer_native,id);
+      if(timer_native_pending)g_hash_table_remove(timer_native_pending,id);
+#endif
    }
    /* Disconnect both normal and pulse outputs before unregistering them.
     * The graph and its persisted wire list must not diverge. */
