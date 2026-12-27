@@ -769,6 +769,7 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    const char *type=kind=='F' ? "rr-core:dsp/beep-buster" :
                     kind=='V' ? "rr-core:dsp/speech-detector" :
                     kind=='S' ? "rr-core:audio/squelch" :
+                    kind=='G' ? "rr-core:audio/noise-gate" :
                     kind=='C' ? "rr-core:audio/cng" :
                     kind=='l' ? "rr-core:filter/low-pass" :
                     kind=='b' ? "rr-core:filter/band-pass" :
@@ -803,7 +804,7 @@ static bool pb_process_speech(unsigned slot,const float *in,float *out,
 }
 static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
                                    size_t frames,float control,bool is_cng,
-                                   double level_db,double threshold,
+                                   bool is_gate,double level_db,double threshold,
                                    bool adaptive,double offset_db,bool comfort) {
    bool processed=false;
    if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
@@ -814,7 +815,8 @@ static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
       if(api && api->set_number &&
-         (is_cng || api->set_number(p->instance,"squelch_threshold",threshold)) &&
+         (is_cng || api->set_number(p->instance,
+             is_gate?"gate_threshold_db":"squelch_threshold",threshold)) &&
          (!is_cng || api->set_number(p->instance,"level_db",level_db)) &&
          api->set_number(p->instance,"adaptive",adaptive?1.:0.) &&
          api->set_number(p->instance,"offset_db",offset_db) &&
@@ -2910,9 +2912,10 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                control=-1.f;
             }
 #ifdef RR_HAVE_RRPB
-            if(u->info.kind=='S' || u->info.kind=='C') {
+            if(u->info.kind=='G' || u->info.kind=='S' || u->info.kind=='C') {
                if(!pb_process_audio_gate((unsigned)(u-utilities)+1u,
-                     samples,out,n,control,u->info.kind=='C',level,
+                     samples,out,n,control,u->info.kind=='C',
+                     u->info.kind=='G',level,
                      u->info.threshold,u->info.adaptive,u->info.offset,
                      u->info.comfort))
                   memset(out,0,n*sizeof(float));
