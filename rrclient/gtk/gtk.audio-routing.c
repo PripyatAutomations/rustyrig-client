@@ -1623,8 +1623,17 @@ static void routing_intents_activate(const rr_audio_graph_snapshot_t *graph) {
          continue;
       if(wire->signal_type==RR_SIGNAL_PCM &&
          routing_beep_wire_rate_invalid(graph,(guint)a,(guint)b,
-                           wire->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0))
-         continue;
+                           wire->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0)) {
+         /* Auto Beep Buster must learn the selected source before it can
+          * retune; a saved fixed-rate mismatch stays inactive. */
+         unsigned slot=0;
+         char extra=0;
+         rr_audio_utility_info_t info={0};
+         if(sscanf(dst->id,"proc.utility.%u%c",&slot,&extra)!=1 ||
+            !rr_audio_utility_get(slot,&info) || info.kind!='F' ||
+            !info.rate_auto)
+            continue;
+      }
       if (routing_intent_activate_supported(wire, src, dst)) {
          wire->last_attempt = now;
          Log(LOG_INFO, "gtk.routing",
@@ -25652,6 +25661,21 @@ static void routing_graph_commit_connected_target(gint source_index) {
       }
       const rr_ag_view_node_t *src = &graph_snapshot->nodes[source_index];
       const rr_ag_view_node_t *dst = &graph_snapshot->nodes[dst_index];
+      rr_audio_utility_info_t beep_input={0};
+      const gboolean auto_beep_input =
+         routing_is_beep_utility(dst->id) &&
+         rr_audio_utility_get(req.slot,&beep_input) &&
+         beep_input.kind=='F' && beep_input.rate_auto &&
+         req.action=='i';
+      if(input_rate!=output_rate && auto_beep_input) {
+         /* Connect the authored source first; the core then pauses PCM
+          * and retunes the native Beep Buster to the source's clock. */
+         req.action='I';
+         g_strlcpy(req.source,src->id,sizeof(req.source));
+         rr_audio_utility_request(&req);
+         routing_queue();
+         return;
+      }
       if (input_rate != output_rate &&
           (routing_is_beep_utility(src->id) ||
            routing_is_beep_utility(dst->id))) {
