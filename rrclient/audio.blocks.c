@@ -1295,7 +1295,8 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
          u->info.rate_hz != 48000)))
       return false;
    g_mutex_lock(&u->input_src_lock);
-   if (source_rate && source_rate != u->info.rate_hz &&
+   if (u->info.kind != 'F' &&
+       source_rate && source_rate != u->info.rate_hz &&
        u->input_src[input] && u->input_src_rate[input] == source_rate) {
       g_mutex_unlock(&u->input_src_lock);
       return true;
@@ -1783,9 +1784,7 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    unsigned rate=automatic ?
       recorder_source_rate(u->info.source_a) : (unsigned)requested;
    if(automatic && !rate)
-      rate=audio_hq_rate_hz();
-   if(automatic && !rate)
-      rate=u->info.rate_hz;
+      rate=u->info.rate_hz; /* Offline Auto retains last configured clock. */
    if(rate!=16000 && rate!=44100 && rate!=48000)return false;
    if(!automatic && (float)rate!=requested)return false;
    if(rate==u->info.rate_hz) {
@@ -2643,6 +2642,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->other_updated_us = 0;
       }
       util_save(slot, r->action == 'I' ? "input" : "input_b", dest);
+      if(u->info.kind=='F' && u->info.rate_auto &&
+         r->action=='I' && dest[0])
+         (void)util_beep_rate_set(slot,0.f);
    } else if (r->action == 'C') {
       if ((u->info.kind != 'G' && u->info.kind != 'S' && u->info.kind != 'W' && u->info.kind != 'D' && u->info.kind != 'N' && u->info.kind != 'C' &&
            u->info.kind != 'V' && u->info.kind != 'F') ||
