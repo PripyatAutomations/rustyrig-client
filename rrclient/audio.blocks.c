@@ -28,11 +28,14 @@
 
 typedef struct {
    rr_audio_utility_info_t info;
+   /* Inline gate/limiter/VAD state exists only in SDK-less builds. */
+#ifndef RR_HAVE_RRPB
    rr_audio_inline_gate_t gate;
    rr_audio_limiter_t limiter;
+   rr_speech_detector_t vad;
+#endif
    rr_audio_autonotch_t notch;
    rr_audio_switch_t sw;
-   rr_speech_detector_t vad;
    rr_audio_tone_detector_t tone;
    rr_audio_filter_t filter;
    /* One prepared, clock-continuous FIR for each explicitly wired inline
@@ -1683,6 +1686,7 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.notch_max_cw = u->notch.max_cw;
    u->info.notch_max_carriers = u->notch.max_carriers;
    u->info.auto_follow = (kind == 'E');
+#ifndef RR_HAVE_RRPB
    rr_audio_inline_gate_init(&u->gate, rate, 1, 0xbed00000u + slot * 109u);
    if (kind == 'S') {
       rr_audio_squelch_set(&u->gate.gate, .6f, .4f);
@@ -1697,6 +1701,14 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    rr_audio_limiter_init(&u->limiter, rate, 1);
    rr_audio_switch_init(&u->sw, rate, 1);
    rr_speech_detector_init(&u->vad, rate);
+#else
+   /* The provider initializes its DSP state in pb_init_slot(); no shadow
+    * gate, limiter or VAD is allocated by the host. */
+   if (kind == 'C') {
+      u->info.comfort = true;
+      u->info.adaptive = false;
+   }
+#endif
    if (rr_audio_utility_filter(kind)) {
       u->info.filter_hz = 1000.f;
       u->info.filter_q = .70710678f;
@@ -3031,10 +3043,14 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             u->info.threshold = constrain(r->value, 0.f, 1.f);
          } else if (u->info.kind == 'S') {
             u->info.threshold = constrain(r->value, .05f, 1.f);
+#ifndef RR_HAVE_RRPB
             rr_audio_squelch_set(&u->gate.gate, u->info.threshold, MAX(.00001f, u->info.threshold - .2f));
+#endif
          } else {
             u->info.threshold = constrain(r->value, -80.f, 0.f);
+#ifndef RR_HAVE_RRPB
             rr_audio_gate_set(&u->gate.gate, u->info.threshold, u->info.threshold - 6.f, 5.f, 120.f, 150.f);
+#endif
          }
          util_save_num(slot, "threshold", u->info.threshold);
       } else if (!strcmp(r->property, "sensitivity") && u->info.kind == 'F') {
@@ -3076,28 +3092,40 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          util_save(slot, "notch_carrier_enabled", u->info.notch_carrier_enabled ? "1" : "0");
       } else if (!strcmp(r->property, "offset")) {
          u->info.offset = constrain(r->value, 3.f, 36.f);
+#ifndef RR_HAVE_RRPB
          rr_audio_inline_gate_set_adaptive(&u->gate, u->info.adaptive, u->info.offset);
+#endif
          util_save_num(slot, "offset", u->info.offset);
       } else if (!strcmp(r->property, "level")) {
          u->info.value = constrain(r->value, -100.f, -18.f);
          rr_comfort_noise_set(&u->noise, u->info.value, 80.f);
+#ifndef RR_HAVE_RRPB
          rr_comfort_noise_set(&u->gate.noise, u->info.value, 80.f);
+#endif
          util_save_num(slot, "level", u->info.value);
       } else if (!strcmp(r->property, "ceiling")) {
          u->info.threshold = constrain(r->value, -40.f, 0.f);
+#ifndef RR_HAVE_RRPB
          rr_audio_limiter_set(&u->limiter, (rr_audio_limit_mode_t)u->info.limiter_mode, u->info.threshold, 80.f);
+#endif
          util_save_num(slot, "ceiling", u->info.threshold);
       } else if (!strcmp(r->property, "mode")) {
          u->info.limiter_mode = (unsigned)constrain(r->value, 0.f, 2.f);
+#ifndef RR_HAVE_RRPB
          rr_audio_limiter_set(&u->limiter, (rr_audio_limit_mode_t)u->info.limiter_mode, u->info.threshold, 80.f);
+#endif
          util_save_num(slot, "mode", (float)u->info.limiter_mode);
       } else if (!strcmp(r->property, "adaptive")) {
          u->info.adaptive = r->value >= .5f;
+#ifndef RR_HAVE_RRPB
          rr_audio_inline_gate_set_adaptive(&u->gate, u->info.adaptive, u->info.offset);
+#endif
          util_save(slot, "adaptive", u->info.adaptive ? "1" : "0");
       } else if (!strcmp(r->property, "comfort")) {
          u->info.comfort = r->value >= .5f;
+#ifndef RR_HAVE_RRPB
          u->gate.comfort_enabled = u->info.comfort;
+#endif
          util_save(slot, "comfort", u->info.comfort ? "1" : "0");
       } else if (!strcmp(r->property, "select")) {
          if (u->info.kind == 'Z' || u->info.kind == 'J') {
