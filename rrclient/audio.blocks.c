@@ -2500,6 +2500,13 @@ static void utility_module_reload_core(const rr_event_message_t *msg, void *unus
       }
       g_free(error);
    }
+   /* Collect only superseded generations whose instance leases and
+    * callbacks have already drained. TX-connected instances retain their
+    * old generation until a TX-safe handoff can be arranged. */
+   unsigned collected = rrpb_registry_collect(utility_module_registry);
+   if (collected)
+      Log(LOG_INFO, "audio.patchbay",
+          "Retired %u unused patchbay module generations", collected);
 }
 void rr_audio_utility_request(const rr_audio_utility_request_t *r) {
    if (!r) {
