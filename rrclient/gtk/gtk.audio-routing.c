@@ -12302,6 +12302,47 @@ static void routing_hq_output_menu(GtkWidget *menu) {
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(heading),choices);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),heading);
 }
+/* The retained snapshot is already the UI recovery record. Restore a
+ * missing utility under its original slot/identity; do not silently
+ * redirect cables or instantiate arbitrary hardware endpoints. */
+static void routing_restore_missing_utility(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"routing-restore-id");
+   unsigned slot=0;char tail=0;
+   if(!id || sscanf(id,"proc.utility.%u%c",&slot,&tail)!=1 ||
+      slot<1 || slot>RR_AUDIO_UTILITY_MAX || !graph_snapshot)return;
+   const rr_ag_view_node_t *saved=NULL;
+   for(guint i=0;i<graph_snapshot->node_count;i++)
+      if(graph_missing_since[i] && !strcmp(graph_snapshot->nodes[i].id,id)) {
+         saved=&graph_snapshot->nodes[i];
+         break;
+      }
+   if(!saved)return;
+   rr_audio_utility_info_t live={0};
+   if(rr_audio_utility_get(slot,&live)) {
+      routing_connection_refused(id,"Restore Block",
+         "The saved utility slot is already occupied");
+      return;
+   }
+   char kind=routing_saved_utility_kind(id);
+   if(!kind) {
+      routing_connection_refused(id,"Restore Block",
+         "No saved utility type; use its original configuration to recreate it");
+      return;
+   }
+   const unsigned rate=saved->downstream_rate_hz?
+                       saved->downstream_rate_hz:saved->rate_hz;
+   if(rate && rate!=16000 && rate!=44100 && rate!=48000) {
+      routing_connection_refused(id,"Restore Block","Unsupported saved PCM clock");
+      return;
+   }
+   rr_audio_utility_request_t req={.action='A',.slot=slot,
+                                    .kind=kind,.value=(float)(rate?rate:16000)};
+   rr_audio_utility_request(&req);
+   /* Refresh merges the new runtime node into its retained visual identity.
+    * Saved wires remain inactive until the core confirms their bindings. */
+   routing_queue();
+}
 static gboolean routing_common_block_menu(GdkEventButton *event, double x, double y) {
    if (!graph_snapshot) {
       return FALSE;
@@ -12333,6 +12374,20 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
             g_signal_connect(activate,"activate",G_CALLBACK(routing_add_oscillator),NULL);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu),activate);
             Log(LOG_DEBUG,"gtk.routing","Inactive oscillator %s: offering configuration-based activation",n->id);
+         }
+         unsigned slot=0;
+         char tail=0;
+         rr_audio_utility_info_t existing={0};
+         if(sscanf(n->id,"proc.utility.%u%c",&slot,&tail)==1 &&
+            slot>=1 && slot<=RR_AUDIO_UTILITY_MAX &&
+            routing_saved_utility_kind(n->id) &&
+            !rr_audio_utility_get(slot,&existing)) {
+            GtkWidget *restore=gtk_menu_item_new_with_label("Restore Block");
+            g_object_set_data_full(G_OBJECT(restore),"routing-restore-id",
+                                   g_strdup(n->id),g_free);
+            g_signal_connect(restore,"activate",
+                             G_CALLBACK(routing_restore_missing_utility),NULL);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu),restore);
          }
          routing_context_append_actions(menu,n->id);
          g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
