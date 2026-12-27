@@ -2456,6 +2456,9 @@ static void rf_zoom_activate(GtkCheckMenuItem *item, gpointer data) {
    }
 }
 
+/* Fullscreen wiring refers to the click handler defined below. */
+static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user);
+
 static void rf_fullscreen_toggle(rf_strip_t *p) {
    if (p->fullscreen) {
       gtk_widget_destroy(p->fullscreen);
