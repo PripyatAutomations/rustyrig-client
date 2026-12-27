@@ -110,6 +110,13 @@ void audio_room_monitor_ptt_changed(rrconn_t *connection, const char *room,
 /* Control pins carry source-qualified logical signals, not rig status. The initial emitter is the local client's PTT command output. */
 #define RRCLIENT_ROUTING_PTT_SIGNAL "client.routing.ptt.signal"
 #define RRCLIENT_ROUTING_PTT_LOCAL "local.ptt.manual"
+/* Central locally enforced PTT interlock. The reload barrier increments a
+ * temporary inhibit and releases only its own reference afterwards. It
+ * never changes the user's pre-existing TX-power/permission inhibit. */
+bool rrclient_ptt_allowed(void);
+void rrclient_ptt_reload_inhibit(bool inhibit);
+bool rrclient_ptt_reload_inhibited(void);
+
 typedef struct {
    char source[64];
    bool raised;
