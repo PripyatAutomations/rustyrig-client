@@ -3669,6 +3669,34 @@ static void routing_place_arm_ids(const char *const *ids,guint count) {
    rr_gtk_block_placement_begin(&routing_place,graph_canvas,NULL,
                                  routing_place_preview,routing_place_complete);
 }
+static void routing_place_append_id(const char *id) {
+   if(!id || !*id)return;
+   if(!rr_gtk_block_placement_active(&routing_place)) {
+      routing_place_arm(id);
+      return;
+   }
+   if(!routing_placing_group) {
+      routing_placing_group=g_ptr_array_new_with_free_func(routing_placing_member_free);
+      if(routing_placing_id) {
+         routing_placing_member_t *first=g_new0(routing_placing_member_t,1);
+         first->id=g_steal_pointer(&routing_placing_id);
+         routing_position_t *pos=routing_position(first->id);
+         if(pos) {first->x=pos->x;first->y=pos->y;}
+         g_ptr_array_add(routing_placing_group,first);
+      }
+   }
+   for(guint i=0;i<routing_placing_group->len;i++) {
+      const routing_placing_member_t *m=g_ptr_array_index(routing_placing_group,i);
+      if(!strcmp(m->id,id))return;
+   }
+   routing_placing_member_t *m=g_new0(routing_placing_member_t,1);
+   m->id=g_strdup(id);
+   routing_position_t *pos=routing_position(id);
+   if(pos) {m->x=pos->x;m->y=pos->y;}
+   g_ptr_array_add(routing_placing_group,m);
+   routing_graph_select(id,TRUE);
+   gtk_widget_queue_draw(graph_canvas);
+}
 static gboolean routing_place_finish_pending(void) {
    return rr_gtk_block_placement_active(&routing_place);
 }
@@ -4070,6 +4098,7 @@ static guint routing_pending_device_page;
 static unsigned routing_pending_device_count;
 static double routing_pending_device_x, routing_pending_device_y;
 static gint64 routing_pending_device_until_us;
+static GPtrArray *routing_pending_device_placements;
 
 /* The two views share node IDs and graph edges, not layout positions.
  * Switching is an instant visual projection; no route requests are sent. */
@@ -13121,6 +13150,10 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
                                     250. * routing_pending_device_count,
                                  routing_pending_device_y);
          routing_pending_device_count++;
+         if(!routing_pending_device_placements)
+            routing_pending_device_placements=
+               g_ptr_array_new_with_free_func(g_free);
+         g_ptr_array_add(routing_pending_device_placements,g_strdup(created));
       }
       guint k = merged->node_count++;
       merged->nodes[k] = incoming->nodes[j];
@@ -13301,6 +13334,15 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    }
    g_free(graph_snapshot);
    graph_snapshot = merged;
+   /* A physical device may announce microphone/speaker faces in several
+    * separate snapshots. Accumulate all of them into ONE pending selection
+    * rather than auto-placing each as soon as it appears. */
+   if(routing_pending_device_placements) {
+      GPtrArray *pending=g_steal_pointer(&routing_pending_device_placements);
+      for(guint p=0;p<pending->len;p++)
+         routing_place_append_id(g_ptr_array_index(pending,p));
+      g_ptr_array_unref(pending);
+   }
    memcpy(graph_missing_since, missing, sizeof(missing));
    routing_blueprint_save(graph_snapshot);
    routing_intents_activate(graph_snapshot);
@@ -21763,6 +21805,7 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       routing_new_modem((GtkButton *)item, NULL);
    } else if (!strcmp(kind, "pulse-device")) {
       routing_pending_device_page = rr_logic_canvas_get_page();
+      g_clear_pointer(&routing_pending_device_placements,g_ptr_array_unref);
       routing_pending_device_count = 0;
       routing_creation_point(&routing_pending_device_x,
                              &routing_pending_device_y);
