@@ -22432,7 +22432,7 @@ static void routing_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
 /* Convert an existing, populated page without copying its contents.
  * A is the parent-facing IC, B remains on the original child page with the
  * live SPARE. Ordinary trunk coupling and graph delivery stay unchanged. */
-/* Convert the whole current schematic into a compound with ONE prompt:
+/* Convert the whole current schematic after explicit confirmation:
  * create a named child page, move the existing page contents to it, and
  * leave only the parent-facing A symbol here. The B side is the child's
  * live editable interface. All topology edits are staged before commit. */
@@ -22463,6 +22463,27 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    if(!name) return;
    g_strstrip(name);
    if (!*name) {
+      g_free(name);
+      return;
+   }
+   /* Naming an IC does not authorize moving all blocks, wires and marks
+    * off the current page. Confirm the destructive layout transformation
+    * before recording history or mutating either graph. */
+   GtkWidget *confirm=gtk_message_dialog_new(owner,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_QUESTION,GTK_BUTTONS_NONE,
+      "Convert the current page to Complex Block (IC) '%s'?",name);
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+      "All blocks, cables and annotations on this page will move to a new "
+      "internal page. This page will retain the external IC symbol. "
+      "Existing routing identities and connections will be preserved.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm),
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert Page",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
+   const gboolean confirmed=rr_gtk_mdi_dialog_run(
+      GTK_DIALOG(confirm),graph_canvas)==GTK_RESPONSE_ACCEPT;
+   gtk_widget_destroy(confirm);
+   if(!confirmed) {
       g_free(name);
       return;
    }
@@ -22820,10 +22841,10 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *mixers = routing_add_category(menu, "Mixers");
    GtkWidget *resamplers = routing_add_category(menu, "Resamplers");
    routing_add_subitem(audio_routing, "Trunk pair", "trunk");
-   GtkWidget *page_compound=gtk_menu_item_new_with_label("Convert Current Page to Compound…");
-   g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),page_compound);
    GtkWidget *special=routing_add_category(menu,"Special");
+   GtkWidget *page_compound=gtk_menu_item_new_with_label("Convert Current Page to IC…");
+   g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(special),page_compound);
    routing_local_ic_insert_menu(special);
    routing_add_subitem(mixers, "Mono Mixer", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
