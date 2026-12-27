@@ -1420,7 +1420,16 @@ void rr_audio_utility_source_format_changed(const char *source,
          if (strcmp(wanted, source)) continue;
          unsigned rate = format && format->format == RR_PCM_S16LE ?
                          format->sample_rate_hz : 0;
-         if (!util_input_src_stage(u, input, rate))
+         if (u->info.kind=='F' && u->info.rate_auto &&
+             input==0 && rate && rate!=u->info.rate_hz) {
+            /* Queue onto core, outside the stream-registration epoch.
+             * Never retune the module from an arbitrary SDR PCM thread. */
+            rr_audio_utility_request_t change={
+               .action='P',.slot=i+1,.value=0.f
+            };
+            g_strlcpy(change.property,"rate_hz",sizeof(change.property));
+            rr_audio_utility_request(&change);
+         } else if (!util_input_src_stage(u, input, rate))
             Log(LOG_WARN, "audio.graph.rate",
                 "Cannot prepare native PCM rate boundary for utility %u input %u: %u -> %u Hz; retaining prior state",
                 i + 1, input, rate, u->info.rate_hz);
@@ -1758,6 +1767,118 @@ static void utility_confirmed_emit(const rr_audio_utility_request_t *r) {
       .payload = r, .length = sizeof(*r)});
 }
 static guint64 utility_graph_edit_revision;
+/* Changing a live native Beep Buster clock is a transactional graph edit:
+ * keep its ID, saved wires, controls and stream route. Quiesce producer PCM
+ * before replacing its output format and module generation/instance. */
+static bool util_beep_rate_set(unsigned slot,float requested) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !isfinite(requested))
+      return false;
+   utility_t *u=&utilities[slot-1];
+   if(!u->info.active || u->info.kind!='F')return false;
+   const bool automatic=requested==0.f;
+   unsigned rate=automatic ?
+      recorder_source_rate(u->info.source_a) : (unsigned)requested;
+   if(automatic && !rate)
+      rate=audio_hq_rate_hz();
+   if(automatic && !rate)
+      rate=u->info.rate_hz;
+   if(rate!=16000 && rate!=44100 && rate!=48000)return false;
+   if(!automatic && (float)rate!=requested)return false;
+   if(rate==u->info.rate_hz) {
+      u->info.rate_auto=automatic;
+      if(automatic)util_save(slot,"rate","auto");
+      else util_save_num(slot,"rate",(float)rate);
+      return true;
+   }
+   char id[64];
+   util_id(slot,id,sizeof(id));
+   audio_pcm_source_epoch_begin();
+#ifdef RR_HAVE_RRPB
+   if(!pb_suspend(NULL)) {
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s rate change deferred: active TX or PCM module callback",id);
+      return false;
+   }
+   rrpb_lease *new_lease=NULL;
+   void *new_instance=NULL;
+   if(pb_registry) {
+      new_lease=rrpb_registry_acquire(pb_registry,"rr-core:dsp/beep-buster");
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(new_lease);
+      const rr_block_plugin_instance_v1_t cfg={id,rate,1};
+      if(api)new_instance=api->create("rr-core:dsp/beep-buster",&cfg);
+   }
+   if(!new_instance) {
+      rrpb_lease_release(new_lease);
+      pb_resume(NULL);
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s cannot change to %u Hz: no compatible Beep Buster module",id,rate);
+      return false;
+   }
+#endif
+   const unsigned old_rate=u->info.rate_hz;
+   const unsigned source_rate=recorder_source_rate(u->info.source_a);
+   rr_ag_rate_transition_t *prepared=NULL;
+   u->info.rate_hz=rate;
+   if(source_rate && source_rate!=rate)
+      prepared=util_input_src_prepare(u,source_rate);
+   if(source_rate && source_rate!=rate && !prepared) {
+      u->info.rate_hz=old_rate;
+#ifdef RR_HAVE_RRPB
+      rrpb_lease_runtime(new_lease)->destroy(new_instance);
+      rrpb_lease_release(new_lease);
+      pb_resume(NULL);
+#endif
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s could not prepare source SRC %u -> %u Hz",id,source_rate,rate);
+      return false;
+   }
+   const rr_pcm_stream_format_t fmt={rate,1,RR_PCM_S16LE};
+   if(!audio_local_rx_start_format(id,&fmt)) {
+      u->info.rate_hz=old_rate;
+      rr_audio_graph_rate_transition_free(prepared);
+#ifdef RR_HAVE_RRPB
+      rrpb_lease_runtime(new_lease)->destroy(new_instance);
+      rrpb_lease_release(new_lease);
+      pb_resume(NULL);
+#endif
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s could not publish %u Hz output; retaining original clock",id,rate);
+      return false;
+   }
+   g_mutex_lock(&u->input_src_lock);
+   rr_ag_rate_transition_t *old_converter=u->input_src[0];
+   u->input_src[0]=prepared;
+   u->input_src_rate[0]=prepared ? source_rate : 0;
+   g_mutex_unlock(&u->input_src_lock);
+   rr_audio_graph_rate_transition_free(old_converter);
+#ifdef RR_HAVE_RRPB
+   rrpb_live_block *live=&pb_slots[slot-1];
+   if(live->lease && live->instance) {
+      const rr_block_plugin_api_v1_t *old=rrpb_lease_runtime(live->lease);
+      if(old)old->destroy(live->instance);
+   }
+   rrpb_lease_release(live->lease);
+   live->lease=new_lease;
+   live->instance=new_instance;
+   pb_resume(NULL);
+#endif
+   (void)rr_audio_autonotch_init_rate(&u->notch,rate);
+   util_notch_clear_telemetry(&u->info);
+   u->notch_input_us=u->notch_updated_us=0;
+   u->info.rate_auto=automatic;
+   if(automatic)util_save(slot,"rate","auto");
+   else util_save_num(slot,"rate",(float)rate);
+   audio_pcm_source_epoch_end();
+   Log(LOG_INFO,"audio.graph.rate",
+       "%s Beep Buster PCM clock %u -> %u Hz (%s), saved graph identity unchanged",
+       id,old_rate,rate,automatic?"Auto":"fixed");
+   event_emit("client.audio.route.changed",NULL,NULL);
+   return true;
+}
 static void util_apply(const rr_audio_utility_request_t *r) {
    if (!r) {
       return;
@@ -2117,9 +2238,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          return;
       }
       unsigned rate = 16000;
-      bool auto_rate = r->kind == 'R' && r->value == 0.f;
+      bool auto_rate = (r->kind == 'R' || r->kind == 'F') && r->value == 0.f;
       if (auto_rate) {
-         rate = audio_hq_rate_hz();
+         rate = r->kind == 'F' && r->source[0] ?
+            recorder_source_rate(r->source) : audio_hq_rate_hz();
+         if(!rate)rate=16000;
       } else if (r->value == 0.f && r->source[0] && r->kind != 'R') {
          /* Native-rate effect at creation: select the producer clock
           * only if this DSP has a real implementation for that rate.
@@ -2630,6 +2753,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       u->info.muted_pcm = r->value >= .5f;
       util_save(slot, "muted_pcm", u->info.muted_pcm ? "1" : "0");
    } else if (r->action == 'P') {
+      if(!strcmp(r->property,"rate_hz") && u->info.kind=='F') {
+         if(util_beep_rate_set(slot,r->value) && !utility_restoring)
+            utility_confirmed_emit(r);
+         return;
+      }
       if (!memchr(r->property, 0, sizeof(r->property)) || !isfinite(r->value)) {
          return;
       }
@@ -4095,7 +4223,8 @@ void rr_audio_utility_init(void) {
       util_key(key, sizeof(key), slot, "rate");
       char *saved_rate = rrclient_database_setting_get(key);
       float rate = saved_rate ? (float)g_ascii_strtod(saved_rate, NULL) : 16000.f;
-      if (kind[0] == 'R' && (!saved_rate || !strcmp(saved_rate, "auto"))) {
+      if ((kind[0] == 'R' && (!saved_rate || !strcmp(saved_rate, "auto"))) ||
+           (kind[0] == 'F' && saved_rate && !strcmp(saved_rate,"auto"))) {
          rate = 0.f;
       }
       g_free(saved_rate);
