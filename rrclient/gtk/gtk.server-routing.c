@@ -11877,17 +11877,19 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          return TRUE;
       }
    }
+   /* Pan is a viewport gesture even during placement; neither it nor
+    * clicking Zoom should commit the staged selection. */
+   if (audio_place_active &&
+       (event->button == GDK_BUTTON_MIDDLE ||
+        (event->button == GDK_BUTTON_PRIMARY && (event->state & GDK_MOD1_MASK)))) {
+      audio_pan_begin(event);
+      return TRUE;
+   }
    if (audio_place_active) {
-      const gboolean drop = event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS;
-      const gboolean cancel = event->button == GDK_BUTTON_SECONDARY && event->type == GDK_BUTTON_PRESS;
-      if (drop) (void)audio_place_trunk_avoid_overlap();
-      rr_gtk_block_placement_button(&audio_place, event);
-      if (drop) {
-         audio_history_capture();
-         audio_status_set("Block placed; automatic Apply pending.");
-      } else if (cancel) {
-         audio_status_set("Block placement cancelled.");
-      }
+      const gboolean cancel = event->button == GDK_BUTTON_SECONDARY &&
+                              event->type == GDK_BUTTON_PRESS;
+      rr_gtk_block_placement_button(&audio_place,event);
+      if (cancel) audio_status_set("Block placement cancelled.");
       return TRUE;
    }
    if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
@@ -12513,7 +12515,8 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
       audio_end_block_gesture(FALSE);
    }
    GdkEventMotion placement_motion = *event;
-   if (audio_place_active) {
+   if (audio_place_active && !audio_panning) {
+      rr_gtk_block_placement_pointer_move(&audio_place,event->x,event->y);
       rr_gtk_block_placement_motion(&audio_place, event->x / MAX(.1, audio_zoom),
                                    event->y / MAX(.1, audio_zoom));
       placement_motion.state |= GDK_BUTTON1_MASK;
@@ -12800,6 +12803,19 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
    if (!audio_canvas_is_active(widget)) return FALSE;
    if (audio_panning && rrui_patch_pointer_up(&audio_patch_drag, event->button)) {
       audio_panning = FALSE;
+      return TRUE;
+   }
+   if (audio_place_active) {
+      const gboolean commit=event->button==GDK_BUTTON_PRIMARY &&
+         event->type==GDK_BUTTON_RELEASE && audio_place.pressed &&
+         !audio_place.dragged &&
+         hypot(event->x-audio_place.press_x,event->y-audio_place.press_y)<=5.;
+      if(commit) (void)audio_place_trunk_avoid_overlap();
+      rr_gtk_block_placement_button(&audio_place,event);
+      if(commit && !audio_place_active) {
+         audio_history_capture();
+         audio_status_set("Block placed; automatic Apply pending.");
+      }
       return TRUE;
    }
    if (server_mark_release(event)) {
