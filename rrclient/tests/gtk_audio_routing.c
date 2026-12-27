@@ -108,7 +108,46 @@ static void catalog_changed(void) {
 
 /* Audio Routing now uses a compact floating Volume widget plus a separate
  * graph page. The old ear_combo/split-receiver selector UI was removed. */
+/* A failed/offline sibling must never poison another live PCM branch.
+ * On recovery its saved wire becomes eligible without losing topology. */
+static void test_independent_pcm_wire_states(void) {
+   rr_audio_graph_snapshot_t *g=g_new0(rr_audio_graph_snapshot_t,1);
+   g->node_count=3;
+   for(unsigned i=0;i<3;i++) {
+      g->nodes[i].health=RR_AG_HEALTHY;
+      g->nodes[i].rate_hz=48000;
+      g->nodes[i].downstream_rate_hz=48000;
+      graph_missing_since[i]=0;
+   }
+   g_strlcpy(g->nodes[0].id,"test.sdr",sizeof(g->nodes[0].id));
+   g_strlcpy(g->nodes[1].id,"local.mix.rx.hq",sizeof(g->nodes[1].id));
+   g_strlcpy(g->nodes[2].id,"test.other",sizeof(g->nodes[2].id));
+   rr_ag_view_link_t healthy={
+      .src=0,.dst=1,.kind=RR_AG_NORMAL,
+      .src_channels=RR_AG_CHANNEL_LEFT,
+      .dst_channels=RR_AG_CHANNEL_LEFT
+   };
+   rr_ag_view_link_t sibling=healthy;
+   sibling.dst=2;
+   assert(!routing_link_invalid(g,&healthy,0));
+   assert(!routing_link_invalid(g,&sibling,0));
+   graph_missing_since[2]=g_get_monotonic_time();
+   assert(!routing_link_invalid(g,&healthy,0));
+   assert(routing_link_invalid(g,&sibling,0));
+   graph_missing_since[2]=0;
+   g->nodes[2].health=RR_AG_STOPPED;
+   assert(!routing_link_invalid(g,&healthy,0));
+   assert(routing_link_invalid(g,&sibling,0));
+   g->nodes[2].health=RR_AG_HEALTHY;
+   assert(!routing_link_invalid(g,&sibling,0));
+   g->nodes[1].health=RR_AG_FAILED;
+   assert(routing_link_invalid(g,&healthy,0));
+   assert(!routing_link_invalid(g,&sibling,0));
+   graph_missing_since[0]=graph_missing_since[1]=graph_missing_since[2]=0;
+   g_free(g);
+}
 int main(int argc, char **argv) {
+   test_independent_pcm_wire_states();
    gtk_test_events_init();
    gtk_init(&argc, &argv);
    main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
