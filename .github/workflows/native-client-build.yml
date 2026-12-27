@@ -9,6 +9,7 @@ on:
       - 'rrclient/main.c'
       - 'rrclient/roomtx.c'
       - 'rrclient/gtk/gtk.audio-routing.c'
+      - 'rrclient/gtk/gtk.server-routing.c'
       - 'rrclient/gtk/gtk.plugin-scan.h'
       - 'inc/rrclient/audio.h'
       - 'inc/rrclient/roomtx.h'
