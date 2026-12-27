@@ -22992,7 +22992,7 @@ static GPtrArray *group_collect(void) {
    }
    return list;
 }
-static void group_move_block(group_block_t *b,double x,double y,gboolean save);
+static void group_move_block(const group_block_t *b,double x,double y,gboolean save);
 /* Every Add action uses the same before/after inventory: synchronous
  * creators cannot bypass click-to-place merely because they use different
  * backends (logic, trunks, widgets, serial, PCM, etc.). Asynchronous
