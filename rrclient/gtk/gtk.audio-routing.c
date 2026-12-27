@@ -8124,6 +8124,15 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
    if(!beep_source && !beep_sink)return FALSE;
    const unsigned from=beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
+   /* Modem capture is an explicit sink adapter: legacy 16 kHz workers
+    * accept native HQ PCM through their own negotiated capture bridge.
+    * Check the worker's actual accepted source rates, not its internal
+    * processing clock, before declaring a DSP -> modem wire invalid. */
+   unsigned modem_slot=0;
+   if(routing_modem_slot(b,&modem_slot) &&
+      routing_pcm_clock_supported(from) &&
+      rr_modem_pcm_rate_compatible(routing_modem_active_engine(modem_slot),from))
+      return FALSE;
    const unsigned to=beep_sink ? info_b.rate_hz :
       routing_pcm_input_clock((gint)dst,dst_pin);
    return !routing_pcm_clock_supported(from) ||
