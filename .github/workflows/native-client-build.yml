@@ -8,6 +8,7 @@ on:
       - 'rrclient/audio.blocks.c'
       - 'rrclient/audio.c'
       - 'rrclient/logic.model.c'
+      - 'rrclient/tests/audio_routes.c'
       - 'inc/rrclient/logic.model.h'
       - 'debian/control'
       - 'rrclient/main.c'
