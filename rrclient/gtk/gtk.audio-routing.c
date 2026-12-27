@@ -14488,15 +14488,22 @@ static gboolean routing_delete_selected(void) {
       if (routing_switch_outlet(id,&utility_slot,&outlet)) {
          continue;
       }
-      if (sscanf(id,"proc.utility.%u%c",&utility_slot,&utility_tail)==1 &&
-          utility_slot>=1 && utility_slot<=RR_AUDIO_UTILITY_MAX) {
-         routing_mark_delete(id);
-         rr_audio_utility_request(&(rr_audio_utility_request_t){
-            .action='D',.slot=utility_slot});
+      if (routing_forget_inactive_block(id)) {
+         /* A saved missing block has no live utility to stop; forget its
+          * blueprint instead, including after a client restart. */
          removed=TRUE;
-      } else if (routing_forget_inactive_block(id) || rr_logic_canvas_remove_block(id)) {
+      } else if (sscanf(id,"proc.utility.%u%c",&utility_slot,&utility_tail)==1 &&
+                 utility_slot>=1 && utility_slot<=RR_AUDIO_UTILITY_MAX) {
+         rr_audio_utility_info_t live={0};
+         if (rr_audio_utility_get(utility_slot,&live)) {
+            routing_mark_delete(id);
+            rr_audio_utility_request(&(rr_audio_utility_request_t){
+               .action='D',.slot=utility_slot});
+            removed=TRUE;
+         }
+      } else if (rr_logic_canvas_remove_block(id)) {
          routing_forget_block_settings(id);
-         removed = TRUE;
+         removed=TRUE;
       } else if (!strcmp(id, "local.ui.onair")) {
          onair_disconnect();
          onair_visible = FALSE;
