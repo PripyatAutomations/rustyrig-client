@@ -3043,7 +3043,8 @@ static gboolean routing_marks_key_action(GtkWidget *w, GdkEventKey *e, gpointer 
    if (((e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)) == GDK_CONTROL_MASK &&
         (e->keyval == GDK_KEY_f || e->keyval == GDK_KEY_F)) ||
        (e->keyval == GDK_KEY_F3 && !(e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)))) {
-      routing_find_block_clicked(NULL,NULL);
+      routing_find_block_clicked(NULL,
+         GINT_TO_POINTER(e->keyval == GDK_KEY_F3));
       return TRUE;
    }
    const rrui_gtk_patch_key_action_t shortcut = rrui_gtk_patch_key_action(e);
@@ -22809,7 +22810,7 @@ static gboolean routing_find_focus(const char *id, guint page) {
    return TRUE;
 }
 static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
-   (void)button; (void)unused;
+   (void)button;
    GtkListStore *store = rr_gtk_find_block_store();
    for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
@@ -22876,7 +22877,9 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
          } while (gtk_tree_model_iter_next(model, &iter));
       }
    }
-   char *id = rr_gtk_find_block_dialog(graph_canvas, "Find Block — Routing", store, page, &page);
+   char *id = GPOINTER_TO_INT(unused) ?
+      rr_gtk_find_block_next(graph_canvas, store, page, &page) : NULL;
+   if (!id) id = rr_gtk_find_block_dialog(graph_canvas, "Find Block — Routing", store, page, &page);
    g_object_unref(store);
    if (id) {
       GtkWidget *selector = g_object_get_data(G_OBJECT(graph_canvas), "rr-find-view-selector");
