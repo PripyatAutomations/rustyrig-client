@@ -956,11 +956,11 @@ static unsigned recorder_channel_choose(unsigned slot, unsigned preferred) {
    }
    return 0;
 }
-static void util_init_slot(unsigned slot, char kind, unsigned rate) {
+static void util_init_slot(unsigned slot, char kind, unsigned rate, bool activate) {
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
    g_mutex_init(&u->input_src_lock);
-   u->info.active = true;
+   u->info.active = activate;
    u->info.kind = kind;
    u->info.rate_hz = rate;
    if (rr_audio_utility_testgen(kind) &&
@@ -1686,8 +1686,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             return;
          }
       }
-      util_init_slot(slot, r->kind, rate);
+      util_init_slot(slot, r->kind, rate, allow_legacy);
       if (!allow_legacy) {
+         u->external_only = true;
+         g_atomic_int_set(&u->external_stopping, 1);
          /* Do not fabricate a legacy processor if the requested module
           * generation is absent or incompatible. Saved graph blueprints
           * remain available for an explicit retry after installation. */
@@ -1707,8 +1709,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             memset(u, 0, sizeof(*u));
             return;
          }
-         u->external = external;
-         u->external_only = true;
+         g_atomic_pointer_set((gpointer *)&u->external, external);
+         g_atomic_int_set(&u->external_stopping, 0);
+         u->info.active = true;
       }
       if (r->kind == RR_UTILITY_RECORDER) {
          u->info.recorder_channel = recorder_channel;
