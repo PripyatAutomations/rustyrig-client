@@ -37,7 +37,9 @@ typedef struct {
    rr_audio_autonotch_t notch;
    rr_audio_switch_t sw;
    rr_audio_tone_detector_t tone;
+#ifndef RR_HAVE_RRPB
    rr_audio_filter_t filter;
+#endif
    /* One prepared, clock-continuous FIR for each explicitly wired inline
     * input. Never construct or destroy a converter from PCM dispatch. */
    rr_ag_rate_transition_t *input_src[2];
@@ -1383,9 +1385,11 @@ bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
 static float constrain(float x, float lo, float hi) {
    return isfinite(x) ? CLAMP(x, lo, hi) : lo;
 }
+#ifndef RR_HAVE_RRPB
 static rr_audio_filter_kind_t util_filter_kind(char kind) {
    return kind == 'l' ? RR_AUDIO_FILTER_LOW_PASS : kind == 'b' ? RR_AUDIO_FILTER_BAND_PASS : RR_AUDIO_FILTER_HIGH_PASS;
 }
+#endif
 static const char *const generator_binding_keys[] = {
    "generator_level_source", "generator_freq_source", "generator_second_source",
    "generator_end_source", "generator_duration_source"
@@ -1763,7 +1767,9 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    if (rr_audio_utility_filter(kind)) {
       u->info.filter_hz = 1000.f;
       u->info.filter_q = .70710678f;
+#ifndef RR_HAVE_RRPB
       rr_audio_filter_set(&u->filter, util_filter_kind(kind), rate, 1, u->info.filter_hz, u->info.filter_q);
+#endif
    }
    if (kind == 'Y') {
       u->info.tone_hz = 2600.f;
@@ -3056,9 +3062,16 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          } else {
             return;
          }
+#ifdef RR_HAVE_RRPB
+         /* Match the native biquad's input contract, but keep the DSP
+          * coefficients/history exclusively in the leased module. */
+         if(!isfinite(hz) || hz<10. || hz>.475*u->info.rate_hz ||
+            !isfinite(q) || q<.1 || q>30.)return;
+#else
          if (!rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, hz, q)) {
             return;
          }
+#endif
          u->info.filter_hz = (float)hz;
          u->info.filter_q = (float)q;
          util_save_num(slot, r->property, r->value);
