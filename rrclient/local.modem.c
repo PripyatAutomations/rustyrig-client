@@ -2169,7 +2169,7 @@ static gboolean modem_restore_saved(gpointer unused) {
       const gboolean worker_ok = valid && rr_local_modem_worker_available(engine);
       const gboolean source_ok = !source || !*source || source_present(source);
       const unsigned reason = !valid ? 1u : !worker_ok ? 2u : !source_ok ? 3u : 0u;
-      if (reason != blocked_reason[slot - 1]) {
+      if (reason && reason != blocked_reason[slot - 1]) {
          if (reason == 1u)
             Log(LOG_WARN, "modem", "Saved modem slot %u (%s) has invalid configuration; retaining settings", slot, engine);
          else if (reason == 2u)
