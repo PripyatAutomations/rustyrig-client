@@ -4623,10 +4623,11 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
                shown++;
             }
          }
-         face.trunk_rows = 1;
+         /* A PCM switch is NOT a trunk: trunk_rows paints full-width
+          * SPARE bands across ordinary IN and SELECT pins and overlays
+          * the switch's clickable face selector. */
          face.compound_height = MAX(282., 238. + 30. * shown);
       } else if (info.kind == 'J') {
-         face.trunk_rows = 1;
          face.compound_height = MAX(282., 238. + 30. *
                                     MAX(1u, count - 2));
       }
@@ -10091,10 +10092,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                      shown++;
                   }
                }
-               nodes[i].trunk_rows = 1;
                nodes[i].compound_height = MAX(282., 238. + 30. * shown);
             } else if (info.kind == 'J') {
-               nodes[i].trunk_rows = 1;
                nodes[i].compound_height = MAX(282., 238. + 30. *
                                              MAX(1u, nodes[i].port_count - 2));
             }
