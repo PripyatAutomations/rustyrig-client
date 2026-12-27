@@ -292,6 +292,16 @@ static gboolean server_annotations_visible = TRUE;
 /* Must precede the annotation persistence helpers. */
 static char audio_profile[128];
 static char audio_owner[37];
+/* Transport profile labels are not identities. Keep this declaration
+ * before graph rendering and MESSAGE trunk property editors. */
+/* A connection profile is a transport, never a mesh server identity. */
+typedef struct {
+   char profile[128];
+   char owner[37];
+   char label[240], selector_id[240];
+} routing_mesh_node_t;
+static GPtrArray *routing_mesh_nodes;
+static gboolean server_selector_online(const char *profile);
 /* An active Routing subscription alone may update the top-left transport
  * LED. These are server-observed authenticated probe results, not guesses
  * from saved wiring or an untrusted resource catalog. */
@@ -12927,6 +12937,7 @@ static const char *audio_wire_kind_name(const rr_gtk_graph_edge_t *edge,
       case RR_GTK_GRAPH_SIGNAL_SPECTRUM: return "SPECTRUM";
       case RR_GTK_GRAPH_SIGNAL_IQ: return "IQ";
       case RR_GTK_GRAPH_SIGNAL_TEXT: return "TEXT";
+      case RR_GTK_GRAPH_SIGNAL_MESSAGE: return "MESSAGE";
       }
    }
    return edge->kind==RR_GTK_GRAPH_COS?"COS":
@@ -14663,13 +14674,6 @@ static gboolean audio_result(dict *row, const char *profile) {
    return TRUE;
 }
 
-/* A connection profile is a transport, never a mesh server identity. */
-typedef struct {
-   char profile[128];
-   char owner[37];
-   char label[240], selector_id[240];
-} routing_mesh_node_t;
-static GPtrArray *routing_mesh_nodes;
 static GHashTable *routing_mesh_request_times;
 /* A dialog chooser is separate from the hidden editor state selector.
  * Discovery responses must refresh the visible widget too. */
