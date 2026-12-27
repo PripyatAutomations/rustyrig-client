@@ -116,9 +116,12 @@ static void frontend_gtk_apply_vfo_state(const char *vfo, const char *room, bool
       gtk_widget_set_tooltip_text(entry, available ? "Observed frequency" : "Frequency unavailable");
 
       if (!available) {
-         gtk_freq_entry_set_unavailable(fe);
+         /* A transient unavailable poll must not erase a frequency the
+          * operator is actively editing. A later valid observation will
+          * repaint it after the edit is finished. */
+         if (!gtk_freq_entry_is_editing(fe))
+            gtk_freq_entry_set_unavailable(fe);
          modebox_update_state(mode, width);
-
          return;
       }
       char selection[256];
@@ -1489,12 +1492,18 @@ static void frontend_gtk_vfo_snapshot_event(const rr_event_message_t *message, v
        !memchr(snapshot->room, 0, sizeof(snapshot->room)) || !memchr(snapshot->server, 0, sizeof(snapshot->server))) {
       return;
    }
-   if (!strcmp(snapshot->server, rrclient_selected_server() ? rrclient_selected_server() : "") &&
-       !g_strcmp0(snapshot->room, rrclient_media_active_room()) &&
-       snapshot->vfo[0] == vfo_state_get_active()) {
+   const gboolean selected =
+      !strcmp(snapshot->server, rrclient_selected_server() ?
+                                rrclient_selected_server() : "") &&
+      !g_strcmp0(snapshot->room, rrclient_media_active_room()) &&
+      snapshot->vfo[0] == vfo_state_get_active();
+   if (selected)
       ptt_button_set_fault(snapshot->ptt_fault);
-   }
+   /* Kiwi and other receiver views may consume their own scoped events.
+    * Only the selected server/room/VFO may drive the shared VFO digits. */
    gtk_kiwi_panel_vfo_snapshot(snapshot);
+   if (!selected)
+      return;
    snprintf(pending_vfo_paint.vfo, sizeof(pending_vfo_paint.vfo), "%s", snapshot->vfo);
    snprintf(pending_vfo_paint.mode, sizeof(pending_vfo_paint.mode), "%s", snapshot->mode);
    snprintf(pending_vfo_paint.room, sizeof(pending_vfo_paint.room), "%s", snapshot->room);
