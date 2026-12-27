@@ -1873,59 +1873,17 @@ static gboolean routing_switch_outlet(const char *id, unsigned *slot,
    return TRUE;
 }
 
-/* Count connected outlets, then offer the lowest-numbered unused outlet as
- * the only SPARE. Its stable identity will persist after it is patched. */
+/* All eight outlets are physical sockets on ONE visual switch face.
+ * Keep each jack at a fixed row regardless of cable creation/removal.
+ * This makes direct output-to-modem wiring and subsequent editing obvious,
+ * and prevents connected cables jumping when another outlet is used. */
 static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
                                           unsigned *row, gboolean *spare) {
-   if (!graph_snapshot || !slot || !output ||
-       output > RR_AUDIO_SWITCH_OUTPUT_MAX) {
+   if (!graph_snapshot || !slot || slot>RR_AUDIO_UTILITY_MAX ||
+       !output || output>RR_AUDIO_SWITCH_OUTPUT_MAX)
       return FALSE;
-   }
-   gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX] = {FALSE};
-   for (guint j = 0; j < graph_snapshot->link_count; j++) {
-      const rr_ag_view_link_t *edge = &graph_snapshot->links[j];
-      if (edge->kind != RR_AG_NORMAL ||
-          edge->src >= graph_snapshot->node_count) {
-         continue;
-      }
-      unsigned source_slot = 0, source_output = 0;
-      if (routing_switch_outlet(graph_snapshot->nodes[edge->src].id,
-                                &source_slot, &source_output) &&
-          source_slot == slot) {
-         used[source_output - 1] = TRUE;
-      }
-   }
-   /* A cable ending on a paired trunk counts as occupied even when its
-    * destination is on another page or not presently instantiated. */
-   for (guint j = 0; routing_trunk_wires && j < routing_trunk_wires->len; j++) {
-      const routing_trunk_wire_t *wire = g_ptr_array_index(routing_trunk_wires, j);
-      unsigned source_slot = 0, source_output = 0;
-      if (wire->output &&
-          routing_switch_outlet(wire->terminal, &source_slot, &source_output) &&
-          source_slot == slot && routing_trunk_wire_exists(wire)) {
-         used[source_output - 1] = TRUE;
-      }
-   }
-   unsigned first_free = 0;
-   for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; i++) {
-      if (!used[i - 1]) {
-         first_free = i;
-         break;
-      }
-   }
-   if (!used[output - 1] && output != first_free) {
-      return FALSE;
-   }
-   unsigned position = 0;
-   for (unsigned i = 1; i < output; i++) {
-      position += used[i - 1] || i == first_free;
-   }
-   if (row) {
-      *row = position;
-   }
-   if (spare) {
-      *spare = !used[output - 1];
-   }
+   if (row) *row=output-1;
+   if (spare) *spare=FALSE;
    return TRUE;
 }
 static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
@@ -12165,9 +12123,6 @@ static gboolean routing_multiway_face_press(GdkEventButton *event,
                                                  (int)RR_AUDIO_SWITCH_OUTPUT_MAX);
       for (unsigned choice = 0; choice <= RR_AUDIO_SWITCH_OUTPUT_MAX; choice++) {
          char *peer = routing_multiway_peer(slot, info.kind, choice);
-         if (choice && !peer && choice != selected) {
-            continue;
-         }
          char *label = choice ?
             g_strdup_printf("%u — %s", choice,
                             peer && *peer ? peer : "(disconnected)") :
@@ -12224,9 +12179,6 @@ static gboolean routing_multiway_switch_dialog(unsigned slot) {
       }
       /* Keep an otherwise disconnected active selection visible for
        * diagnostic purposes, but don't fill the menu with unused ports. */
-      if (!peer && (unsigned)roundf(info.value) != i) {
-         continue;
-      }
       char *label = g_strdup_printf("%u — %s", i,
                                     peer && *peer ? peer : "(not connected)");
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), id, label);
@@ -12240,9 +12192,10 @@ static gboolean routing_multiway_switch_dialog(unsigned slot) {
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), current);
    gtk_box_pack_start(GTK_BOX(body), combo, FALSE, FALSE, 6);
    GtkWidget *help = gtk_label_new(
-      "Only one selected path carries PCM. Paired A/B trunks can take "
-      "connections across graph pages. The dropdown, scripting and "
-      "0–10 V SELECT pin share one core selection.");
+      "Connect OUT1–OUT8 to modem AUDIO IN or other PCM destinations. "
+      "Only the selected output carries samples; unselected outputs stay wired "
+      "but silent. SELECT can be driven by the dropdown, scripts, or 0–10 V CV. "
+      "Paired trunks can carry these connections across graph pages.");
    gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
    gtk_label_set_xalign(GTK_LABEL(help), 0.);
    gtk_box_pack_start(GTK_BOX(body), help, FALSE, FALSE, 6);
@@ -19069,10 +19022,10 @@ static const rr_gtk_graph_port_t *routing_switch_outlet_port(
    };
    rr_gtk_graph_port_t *port = &ports[slot - 1][output - 1];
    *port = (rr_gtk_graph_port_t){
-      .name = spare ? "SPARE" : labels[output - 1],
+      .name = labels[output - 1],
       .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
-      .unbound = spare, .x = RR_GTK_GRAPH_NODE_W * .91,
-      .y = 74. + 30. * row
+      .x = RR_GTK_GRAPH_NODE_W * .91,
+      .y = 88. + 30. * row
    };
    if (count) {
       *count = 1;
