@@ -46,7 +46,9 @@ typedef struct {
    gint64 filter_updated_us;
    gint64 tone_updated_us;
    rr_comfort_noise_t noise;
+#ifndef RR_HAVE_RRPB
    rr_testgen_t generator;
+#endif
    rr_audio_engine_t *mixer;
    bool mixer_running;
    gint64 last_mix_input_us;
@@ -1668,6 +1670,21 @@ static unsigned recorder_channel_choose(unsigned slot, unsigned preferred) {
    }
    return 0;
 }
+#ifdef RR_HAVE_RRPB
+/* Preserve the old host-side argument validation without keeping a second
+ * oscillator instance alive. The leased module remains the only renderer. */
+static bool util_generator_params_valid(const double p[5],unsigned rate) {
+   if(!p || (rate!=16000 && rate!=44100 && rate!=48000))
+      return false;
+   if(!isfinite(p[0]) || p[0]<0. || p[0]>1. ||
+      !isfinite(p[4]) || p[4]<.1 || p[4]>600.)
+      return false;
+   for(unsigned i=1;i<=3;i++)
+      if(!isfinite(p[i]) || p[i]<1. || p[i]>=rate*.45)
+         return false;
+   return true;
+}
+#endif
 static void util_init_slot(unsigned slot, char kind, unsigned rate) {
 #ifdef RR_HAVE_RRPB
    pb_init_slot(slot,kind,rate);
@@ -1678,14 +1695,26 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.active = true;
    u->info.kind = kind;
    u->info.rate_hz = rate;
-   if (rr_audio_utility_testgen(kind) &&
-       rr_testgen_init(&u->generator, rr_audio_utility_testgen_kind(kind), rate, 1)) {
-      const rr_testgen_t *g = &u->generator;
-      const double p[] = {g->level, g->frequency, g->secondary_frequency, g->sweep_end, g->sweep_seconds};
-      memcpy(u->info.generator_params, p, sizeof(p));
-      u->generator.random_state ^= slot * UINT32_C(2654435761);
+   if (rr_audio_utility_testgen(kind)) {
 #ifdef RR_HAVE_RRPB
+      /* The module creates its independent oscillator/noise history.
+       * Host defaults mirror the public generator configuration contract. */
+      const double defaults[] = {
+         .10, kind=='2' ? 700. : 1000., 1900., 3000., 5.
+      };
+      memcpy(u->info.generator_params,defaults,sizeof(defaults));
       pb_gen_attach(slot);
+#else
+      if (rr_testgen_init(&u->generator,
+                          rr_audio_utility_testgen_kind(kind),rate,1)) {
+         const rr_testgen_t *g=&u->generator;
+         const double defaults[]={
+            g->level,g->frequency,g->secondary_frequency,
+            g->sweep_end,g->sweep_seconds
+         };
+         memcpy(u->info.generator_params,defaults,sizeof(defaults));
+         u->generator.random_state ^= slot * UINT32_C(2654435761);
+      }
 #endif
    }
    u->info.route = 'M';
@@ -3010,9 +3039,12 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             return;
          }
          params[i] = i == 0 ? r->value / 100. : r->value;
-         if (!rr_testgen_configure(&u->generator, params[0], params[1], params[2], params[3], params[4])) {
-            return;
-         }
+#ifdef RR_HAVE_RRPB
+         if(!util_generator_params_valid(params,u->info.rate_hz))return;
+#else
+         if(!rr_testgen_configure(&u->generator,
+               params[0],params[1],params[2],params[3],params[4]))return;
+#endif
          memcpy(u->info.generator_params, params, sizeof(params));
          util_save_num(slot, r->property, r->value);
       } else if (rr_audio_utility_filter(u->info.kind) && g_str_has_prefix(r->property, "filter_")) {
