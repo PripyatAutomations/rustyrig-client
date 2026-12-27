@@ -88,7 +88,7 @@ static void logic_module_bind(rr_control_graph_t *graph) {
                       rejected,RRPB_MODULE_DIR);
          if(!logic_module_lease)
             g_warning("Patchbay logic: no executable logic module in %s "
-                      "(legacy gate evaluator remains active)",RRPB_MODULE_DIR);
+                      "(control gates remain invalid LOW until a provider is installed)",RRPB_MODULE_DIR);
          else
             g_message("Patchbay logic: loaded %u module(s), generation pinned",
                       loaded);
