@@ -9,6 +9,7 @@
 #include <librustyui/gtk.patchbay.history.h>
 #include <librustyui/gtk.patchbay.page.h>
 #include "gtk.mdi-dialog.h"
+#include <rrclient/database.h>
 
 static gint rr_gtk_graph_shared_dialog_runner(GtkDialog *dialog,
                                                GtkWidget *owner,
@@ -17,36 +18,16 @@ static gint rr_gtk_graph_shared_dialog_runner(GtkDialog *dialog,
    return rr_gtk_mdi_dialog_run(dialog, owner);
 }
 
-/* Snapshot the currently visible graph canvas, not the GTK toolbars or
- * surrounding window chrome. This is deliberately read-only. */
+/* The export renderer repaints the entire graph into an image surface.
+ * Capturing GdkWindow pixels would only capture the scrolled viewport. */
+typedef GdkPixbuf *(*rr_gtk_graph_photo_render_fn)(GtkWidget *canvas);
+typedef struct { rr_gtk_graph_photo_render_fn draw; } rr_gtk_graph_photo_data_t;
 static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    GtkWidget *canvas=g_object_get_data(G_OBJECT(button),"rr-graph-photo-canvas");
-   if (!canvas || !gtk_widget_get_mapped(canvas)) return;
-   GdkWindow *window=gtk_widget_get_window(canvas);
-   if (!window) return;
-   int w=gtk_widget_get_allocated_width(canvas);
-   int h=gtk_widget_get_allocated_height(canvas);
-   if (w<=0 || h<=0) return;
-   /* Drawing areas normally own their GdkWindow; if they do not, translate
-    * to the parent window's coordinates rather than capturing the toolbar. */
-   int x=0,y=0;
-   if (!gtk_widget_get_has_window(canvas)) {
-      GtkAllocation alloc;
-      gtk_widget_get_allocation(canvas,&alloc);
-      x=alloc.x; y=alloc.y;
-   }
-   /* A graph's allocation can be much bigger than its scrolled viewport.
-    * Intersect with the GDK window's actually visible region so the camera
-    * never requests invisible pixels or produces a black/empty capture. */
-   cairo_region_t *visible=gdk_window_get_visible_region(window);
-   cairo_rectangle_int_t bounds={x,y,w,h};
-   cairo_region_intersect_rectangle(visible,&bounds);
-   cairo_region_get_extents(visible,&bounds);
-   cairo_region_destroy(visible);
-   if (bounds.width<=0 || bounds.height<=0) return;
-   GdkPixbuf *pixbuf=gdk_pixbuf_get_from_window(window,bounds.x,bounds.y,
-                                                bounds.width,bounds.height);
+   rr_gtk_graph_photo_data_t *photo=g_object_get_data(G_OBJECT(button),"rr-graph-photo-renderer");
+   if (!GTK_IS_WIDGET(canvas) || !photo || !photo->draw) return;
+   GdkPixbuf *pixbuf=photo->draw(canvas);
    if (!pixbuf) return;
    GtkWidget *top=gtk_widget_get_toplevel(canvas);
    GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
@@ -56,7 +37,7 @@ static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
       "_Copy to Clipboard",GTK_RESPONSE_APPLY,
       "_Save as PNG…",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-   GtkWidget *label=gtk_label_new("Capture the current visible patchbay as a PNG image.");
+   GtkWidget *label=gtk_label_new("Capture the entire current graph page, including off-screen blocks and wires.");
    gtk_container_set_border_width(GTK_CONTAINER(body),12);
    gtk_container_add(GTK_CONTAINER(body),label);
    gtk_widget_show_all(body);
@@ -93,14 +74,70 @@ static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
    }
    g_object_unref(pixbuf);
 }
-static inline GtkWidget *rr_gtk_graph_photo_button_new(void) {
+static inline GtkWidget *rr_gtk_graph_photo_button_new(rr_gtk_graph_photo_render_fn draw) {
    GtkWidget *button=gtk_button_new_from_icon_name("camera-photo-symbolic",
                                                   GTK_ICON_SIZE_BUTTON);
    gtk_widget_set_tooltip_text(button,"Patchbay Photo: Copy to Clipboard or Save as PNG");
+   rr_gtk_graph_photo_data_t *data=g_new0(rr_gtk_graph_photo_data_t,1);
+   data->draw=draw;
+   g_object_set_data_full(G_OBJECT(button),"rr-graph-photo-renderer",data,g_free);
    g_signal_connect(button,"clicked",G_CALLBACK(rr_gtk_graph_photo_clicked),NULL);
    return button;
 }
 
+/* Canvas context settings use the same saved keys and settings popover
+ * as the gear. Modes are radio commands, not a separate preference model. */
+static void rr_gtk_graph_context_movement(GtkCheckMenuItem *item,gpointer data) {
+   if(!gtk_check_menu_item_get_active(item)) return;
+   const char *mode=data;
+   rrclient_database_setting_set("ui.patchbay.panning.obstacle-mode",mode);
+}
+static void rr_gtk_graph_context_open_settings(GtkMenuItem *item,gpointer data) {
+   (void)item;
+   GtkWidget *gear=data;
+   if(GTK_IS_MENU_BUTTON(gear))
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(gear),TRUE);
+}
+static inline void rr_gtk_graph_canvas_settings_append(GtkWidget *menu,GtkWidget *gear) {
+   if(!GTK_IS_MENU_SHELL(menu) || !GTK_IS_MENU_BUTTON(gear))return;
+   GtkWidget *settings=gtk_menu_item_new_with_label("Settings");
+   GtkWidget *root=gtk_menu_new();
+   GtkWidget *blocks=gtk_menu_item_new_with_label("Blocks");
+   GtkWidget *block_menu=gtk_menu_new();
+   GtkWidget *movement=gtk_menu_item_new_with_label("Movement Mode");
+   GtkWidget *modes=gtk_menu_new();
+   const char *ids[]={"glide","shove","hybrid"};
+   const char *labels[]={"Glide around blocks","Shove adjacent blocks","Hybrid (glide, then shove)"};
+   char *selected=rrclient_database_setting_get("ui.patchbay.panning.obstacle-mode");
+   GSList *group=NULL;
+   for(guint i=0;i<G_N_ELEMENTS(ids);i++) {
+      GtkWidget *choice=gtk_radio_menu_item_new_with_label(group,labels[i]);
+      group=gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(choice));
+      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(choice),
+         !g_strcmp0(selected,ids[i]) || (!selected && i==2));
+      g_signal_connect(choice,"toggled",G_CALLBACK(rr_gtk_graph_context_movement),
+                       (gpointer)ids[i]);
+      gtk_menu_shell_append(GTK_MENU_SHELL(modes),choice);
+   }
+   g_free(selected);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(movement),modes);
+   gtk_menu_shell_append(GTK_MENU_SHELL(block_menu),movement);
+   GtkWidget *block_details=gtk_menu_item_new_with_label("Movement, docking, shadows…");
+   g_signal_connect(block_details,"activate",
+                    G_CALLBACK(rr_gtk_graph_context_open_settings),gear);
+   gtk_menu_shell_append(GTK_MENU_SHELL(block_menu),block_details);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(blocks),block_menu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(root),blocks);
+   const char *sections[]={"Wire Settings…","Grid and View…","Colors and Appearance…","All Settings…"};
+   for(guint i=0;i<G_N_ELEMENTS(sections);i++) {
+      if(i==3)gtk_menu_shell_append(GTK_MENU_SHELL(root),gtk_separator_menu_item_new());
+      GtkWidget *entry=gtk_menu_item_new_with_label(sections[i]);
+      g_signal_connect(entry,"activate",G_CALLBACK(rr_gtk_graph_context_open_settings),gear);
+      gtk_menu_shell_append(GTK_MENU_SHELL(root),entry);
+   }
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(settings),root);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),settings);
+}
 typedef struct {
    GtkWidget *files, *splices, *auto_layout, *settings;
    GtkWidget *apply, *lock; /* NULL for the permanent Local editor. */
