@@ -11296,6 +11296,10 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
             }
          }
          rr_local_modem_request(&req);
+         char new_id[64];
+         g_snprintf(new_id,sizeof(new_id),"modem%u.rx",new_slot);
+         routing_block_assign_page(new_id,rr_logic_canvas_get_page());
+         routing_place_arm(new_id);
       }
    }
    gtk_widget_destroy(dlg);
@@ -23043,6 +23047,7 @@ static void routing_place_group_move(const char *id,double x,double y,gboolean s
       if(strcmp(b->id,id))continue;
       group_block_t moved=*b;
       group_move_block(&moved,isnan(x)?b->x:x,isnan(y)?b->y:y,save);
+      if(save && b->kind==GROUP_LOGIC)rr_logic_canvas_save_positions();
       break;
    }
    g_ptr_array_unref(blocks);
