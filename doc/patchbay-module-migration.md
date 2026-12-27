@@ -1,11 +1,14 @@
 # External-only patchbay migration (tester diagnostic)
 
 The client-side legacy utility executor is **disabled by default** beginning
-with the external-only migration. `rrclient/audio.blocks.c` deliberately
-does not create legacy `proc.utility.*` instances on startup or from Add
-Block. Persisted utility configuration is **not deleted**: GTK's retained
-graph blueprint can display missing nodes with their saved identities and
-wires. Unavailable blocks must not silently execute an old built-in.
+with the external-only migration. Squelch (S), Comfort Noise Generator (C),
+and Speech Detector (V) now create executable instances through
+`librustyrig-patchbay` instead of their compiled-in DSP dispatch.
+Other legacy `proc.utility.*` kinds (including Beep Buster until its
+telemetry migration) remain deliberately unavailable by default.
+Persisted configuration is **not deleted**: GTK's retained graph blueprint
+can display missing nodes with their identities, layout and wires.
+Unavailable blocks must never silently execute an old built-in.
 
 To temporarily recover a graph with legacy utilities during the migration,
 launch the client with:
@@ -17,9 +20,19 @@ RR_PATCHBAY_ALLOW_LEGACY_UTILITIES=1 rustyrig-client
 This is a temporary migration escape hatch, **not** a substitute for the
 module runtime, and must be removed with the legacy utility code. Rebuild
 and relaunch with the flag absent to exercise external-only behavior.
-Currently, this guard targets **client utility execution only**. It does not
-claim that every patchbay family is external, nor does it activate the
-standalone patchbay DSP modules by itself.
+The gate currently targets **client utilities only**; it does not make
+other patchbay families external. The module runtime scans the directory
+published by `pkg-config --variable=module_dir rrpb-core`, or the
+`RR_PATCHBAY_MODULE_DIR` environment override, and watches for new
+immutable module generations. Compatible, non-TX module-owned utility
+instances can be hot-replaced via the core-thread reload event. TX-connected
+utilities retain their existing module generation until TX/PTT-safe
+handoff is available. No restart is required to discover a new module,
+although missing saved blocks may need explicit activation after installation.
+
+The client build requires `librustyrig-patchbay-dev` and runtime packages
+`librustyrig-patchbay-{core,audio,dsp}`. rrpk's dependency schedule already
+builds the patchbay package before the client.
 
 ## Remaining hard blockers
 
