@@ -12,6 +12,7 @@
 #undef rr_audio_utility_get
 #undef rr_audio_utility_port_mask
 static unsigned fixture_generator_rate;
+static unsigned fixture_beep_rate;
 /* These tests do not join a remote rig. Boolean room sources are inert. */
 bool rr_roomtx_control_source(const char *transport_id, unsigned output_pin,
                               char *out, size_t capacity) {
@@ -31,9 +32,15 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
 }
 
 bool fixture_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
-   if (!fixture_generator_rate || slot != 2 || !out) {
-      return false;
+   if(!out)return false;
+   if(slot==3 && fixture_beep_rate) {
+      *out=(rr_audio_utility_info_t){
+         .active=true,.kind='F',.rate_hz=fixture_beep_rate,.route='M'
+      };
+      return true;
    }
+   if (!fixture_generator_rate || slot != 2)
+      return false;
    *out = (rr_audio_utility_info_t){.active = true, .kind = '5',
       .rate_hz = fixture_generator_rate, .route = 'M'};
    return true;
@@ -143,6 +150,22 @@ static void test_independent_pcm_wire_states(void) {
    g->nodes[1].health=RR_AG_FAILED;
    assert(routing_link_invalid(g,&healthy,0));
    assert(!routing_link_invalid(g,&sibling,0));
+   g->nodes[1].health=RR_AG_HEALTHY;
+   /* SDR clock switch: only the 16k detector branch goes red. The HQ
+    * mixer branch remains live. It recovers as soon as rates agree. */
+   g_strlcpy(g->nodes[2].id,"proc.utility.3",sizeof(g->nodes[2].id));
+   rr_audio_graph_snapshot_t *saved=graph_snapshot;
+   graph_snapshot=g;
+   fixture_beep_rate=16000;
+   assert(!routing_link_invalid(g,&healthy,0));
+   assert(routing_link_invalid(g,&sibling,0));
+   fixture_beep_rate=48000;
+   g->nodes[2].rate_hz=48000;
+   assert(!routing_link_invalid(g,&healthy,0));
+   assert(!routing_link_invalid(g,&sibling,0));
+   fixture_beep_rate=16000;
+   graph_snapshot=saved;
+   fixture_beep_rate=0;
    graph_missing_since[0]=graph_missing_since[1]=graph_missing_since[2]=0;
    g_free(g);
 }
