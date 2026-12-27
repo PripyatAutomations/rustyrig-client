@@ -2819,18 +2819,28 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
          }
          case 'G':
          case 'S':
-         case 'C':
-            if (u->info.kind == 'C') {
-               /* Volume pin is normalized, with a hard -18 dBFS ceiling. */
-               float level = u->info.value;
-               if (u->info.control[0]) {
-                  level = -100.f + 82.f * control;
-               }
-               rr_comfort_noise_set(&u->gate.noise, level, 80.f);
-               control = -1.f; /* Always detect silence from incoming PCM. */
+         case 'C': {
+            float level=u->info.value;
+            if(u->info.kind=='C') {
+               /* Volume pin is normalized, with a -18 dBFS ceiling. */
+               if(u->info.control[0])
+                  level=-100.f+82.f*control;
+               control=-1.f;
             }
-            rr_audio_inline_gate_process(&u->gate, samples, out, n, control);
+#ifdef RR_HAVE_RRPB
+            if(u->info.kind=='S' || u->info.kind=='C') {
+               if(!pb_process_audio_gate((unsigned)(u-utilities)+1u,
+                     samples,out,n,control,u->info.kind=='C',level))
+                  memset(out,0,n*sizeof(float));
+               break;
+            }
+#endif
+            if(u->info.kind=='C')
+               rr_comfort_noise_set(&u->gate.noise,level,80.f);
+            /* G remains a legacy Noise Gate until its module is migrated. */
+            rr_audio_inline_gate_process(&u->gate,samples,out,n,control);
             break;
+         }
          case 'L':
             rr_audio_limiter_process(&u->limiter, samples, out, n);
             break;
