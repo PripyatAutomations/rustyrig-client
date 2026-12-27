@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 src=rrclient/gtk/gtk.audio-routing.c
 grep -Fq 'CAIRO_FORMAT_RGB24,w,h' "$src"
-grep -Fq 'gtk_style_context_get_background_color(style,' "$src"
+grep -Fq 'gtk_style_context_get(style, gtk_style_context_get_state(style),' "$src"
 grep -Fq 'routing_page_background_draw(cr);' "$src"
 grep -Fq 'routing_multiway_face_draw(cr);' "$src"
 grep -Fq 'routing_switch_outlet_row(slot, output, NULL, NULL)' "$src"
