@@ -628,6 +628,9 @@ static char pb_ids[RR_AUDIO_UTILITY_MAX][64];
 static GMutex pb_mutex;
 static GSource *pb_deferred_source;
 static bool pb_deferred_reload;
+static unsigned pb_busy_retries;
+static bool pb_busy_on_suspend;
+enum { PB_MAX_BUSY_RETRIES = 8 };
 extern bool ptt_active;
 static bool pb_tx_ongoing(void) {
    return ptt_active || rr_local_modem_tx_in_progress() ||
@@ -645,14 +648,28 @@ static void pb_schedule_deferred(void) {
 }
 static bool pb_suspend(void *user) {
    (void)user;
-   /* Inhibit new PTT assertions without overriding an existing user TX
-    * policy. If the operator is already keyed, do NOT freeze the graph. */
+   pb_busy_on_suspend = false;
+   /* Reserve a temporary TX inhibit before checking key state. This must
+    * not alter an existing operator inhibit, and PTT OFF remains legal. */
    rrclient_ptt_reload_inhibit(true);
    if(pb_tx_ongoing()) {
       rrclient_ptt_reload_inhibit(false);
       return false;
    }
-   g_mutex_lock(&pb_mutex); /* Drain in-flight native DSP callbacks. */
+   /* Never stall the core context indefinitely behind a DSP callback.
+    * Retry shortly instead, leaving the existing instance untouched. */
+   if(!g_mutex_trylock(&pb_mutex)) {
+      pb_busy_on_suspend = true;
+      rrclient_ptt_reload_inhibit(false);
+      return false;
+   }
+   /* An earlier PTT assertion could have become visible while acquiring
+    * the callback lock. Refuse rather than pausing an active transmission. */
+   if(pb_tx_ongoing()) {
+      g_mutex_unlock(&pb_mutex);
+      rrclient_ptt_reload_inhibit(false);
+      return false;
+   }
    return true;
 }
 static void pb_resume(void *user) {
@@ -664,8 +681,10 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
    if (!pb_registry) return;
    if(pb_tx_ongoing()) {
+      pb_busy_retries = 0; /* PTT has no artificial retry limit. */
       pb_schedule_deferred();
-      Log(LOG_INFO,"audio.plugins","PTT active; native module reload deferred until key-up");
+      Log(LOG_INFO,"audio.plugins",
+          "Native module reload queued until PTT and remote TX release");
       return;
    }
    const rrpb_graph_barrier barrier={pb_suspend,pb_resume,NULL};
@@ -673,15 +692,31 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    int n=rrpb_registry_handoff(pb_registry,pb_slots,RR_AUDIO_UTILITY_MAX,
                                &barrier,&error);
    if(n < 0) {
-      /* PTT can arrive after the optimistic precheck but before suspend.
-       * The barrier declines and leaves the old generation running. */
-      if(pb_tx_ongoing()) pb_schedule_deferred();
-      Log(LOG_INFO,"audio.plugins","Native block reload declined: %s",
-          error?error:"migration incompatible");
-   } else if(n || rejected) Log(LOG_INFO,"audio.plugins",
-                 "Native modules added=%u rejected=%u swapped=%d",
-                 added,rejected,n);
+      if(pb_tx_ongoing()) {
+         pb_busy_retries = 0;
+         pb_schedule_deferred();
+      } else if(pb_busy_on_suspend && pb_busy_retries < PB_MAX_BUSY_RETRIES) {
+         ++pb_busy_retries;
+         pb_schedule_deferred();
+         Log(LOG_INFO,"audio.plugins","Native block handoff busy; retry %u/%u",
+             pb_busy_retries,(unsigned)PB_MAX_BUSY_RETRIES);
+      } else {
+         /* Incompatible ABI/state will not heal by spinning the scheduler.
+          * Retain old instances; another package change or manual Reload
+          * can attempt migration again. */
+         Log(LOG_WARN,"audio.plugins","Native module reload declined: %s",
+             error?error:"migration incompatible or retry limit reached");
+      }
+   } else {
+      pb_busy_retries=0;
+      if(n || rejected)
+         Log(LOG_INFO,"audio.plugins",
+             "Native modules added=%u rejected=%u swapped=%d",
+             added,rejected,n);
+   }
    g_free(error);
+   /* Old code is retired only after its callbacks are drained and no
+    * graph-owned lease remains. */
    if(n > 0) rrpb_registry_collect(pb_registry);
 }
 static gboolean pb_deferred_tick(gpointer unused) {
@@ -757,6 +792,7 @@ static bool pb_process_speech(unsigned slot,const float *in,float *out,
 }
 static gboolean pb_manual_reload_on_core(gpointer unused) {
    (void)unused;
+   pb_busy_retries=0;
    if(pb_registry) {
       unsigned rejected=0;
       unsigned loaded=rrpb_registry_scan(pb_registry,RRPB_MODULE_DIR,&rejected);
@@ -766,6 +802,7 @@ static gboolean pb_manual_reload_on_core(gpointer unused) {
 }
 static void pb_stop(void) {
    pb_deferred_reload=false;
+   pb_busy_retries=0;
    if(pb_deferred_source) {
       g_source_destroy(pb_deferred_source);
       g_source_unref(pb_deferred_source);
