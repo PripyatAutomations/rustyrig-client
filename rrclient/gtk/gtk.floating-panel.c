@@ -51,6 +51,9 @@ struct rr_floating_panel {
    gpointer close_data;
    void (*on_properties)(GtkWidget *, gpointer);
    gpointer properties_data;
+   void (*on_show_graph)(const char *, gpointer);
+   char *graph_identity;
+   gpointer graph_data;
    void (*on_response)(RRFloatPanel *, gint, gpointer);
    gpointer response_data;
    GCallback title_click_callback;
@@ -2943,6 +2946,20 @@ void rr_floating_panel_request_properties(RRFloatPanel *p) {
    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, panel_properties_after_event,
                    g_object_ref(p->frame), (GDestroyNotify)g_object_unref);
 }
+void rr_floating_panel_set_graph_callback(RRFloatPanel *p,
+      void (*callback)(const char *, gpointer),const char *identity,gpointer data) {
+   if(!p)return;
+   p->on_show_graph=callback;
+   g_free(p->graph_identity);
+   p->graph_identity=identity && *identity ? g_strdup(identity) : NULL;
+   p->graph_data=data;
+}
+static void panel_show_graph_activate(GtkMenuItem *item,gpointer data) {
+   (void)item;
+   RRFloatPanel *p=data;
+   if(p && p->on_show_graph && p->graph_identity)
+      p->on_show_graph(p->graph_identity,p->graph_data);
+}
 static void panel_properties_activate(GtkMenuItem *item, gpointer data) {
    (void)item;
    rr_floating_panel_request_properties(data);
@@ -2954,6 +2971,12 @@ gboolean rr_floating_panel_popup_context_menu(RRFloatPanel *p, GdkEventButton *e
       return FALSE;
    }
    GtkWidget *menu = gtk_menu_new();
+   if(p->on_show_graph && p->graph_identity) {
+      GtkWidget *show=gtk_menu_item_new_with_label("Show in graph");
+      g_signal_connect(show,"activate",
+                       G_CALLBACK(panel_show_graph_activate),p);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),show);
+   }
    if (p->on_properties) {
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_signal_connect(properties, "activate", G_CALLBACK(panel_properties_activate), p);
@@ -3042,6 +3065,9 @@ static void panel_menu_action(GtkButton *button, gpointer data) {
          p->last_saved_valid = FALSE;
          panel_state_save(p);
       }
+   } else if (!g_strcmp0(action, "show-graph")) {
+      if(p->on_show_graph && p->graph_identity)
+         p->on_show_graph(p->graph_identity,p->graph_data);
    } else if (!g_strcmp0(action, "close")) {
       panel_close(NULL, p);
    }
@@ -4271,6 +4297,9 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(bring_front, "clicked", G_CALLBACK(panel_bring_front_activate), p);
    gtk_box_pack_start(GTK_BOX(settings), bring_front, FALSE, FALSE, 0);
    panel_menu_add_action(p, settings, "Roll up / expand", "roll");
+   /* Also available in right-click chrome; registered only for panels
+    * with a genuine graph element, never for unrelated utility dialogs. */
+   panel_menu_add_action(p, settings, "Show in graph", "show-graph");
    panel_menu_add_action(p, settings, "Reset panel size", "reset-size");
    p->menu_maximize = gtk_button_new_with_label("Maximize");
    gtk_button_set_relief(GTK_BUTTON(p->menu_maximize), GTK_RELIEF_NONE);
