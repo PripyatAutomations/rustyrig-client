@@ -2131,6 +2131,91 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    event_emit("client.audio.route.changed",NULL,NULL);
    return true;
 }
+/* Change a standalone CNG output clock without replacing its graph node.
+ * Stage the native replacement before touching the live PCM stream. */
+static bool util_noise_rate_set(unsigned slot,float requested) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !isfinite(requested) ||
+      (requested!=16000.f && requested!=44100.f && requested!=48000.f))
+      return false;
+   utility_t *u=&utilities[slot-1];
+   if(!u->info.active || u->info.kind!='N')return false;
+   const unsigned rate=(unsigned)requested;
+   if(rate==u->info.rate_hz)return true;
+   char id[64];
+   util_id(slot,id,sizeof(id));
+   audio_pcm_source_epoch_begin();
+#ifdef RR_HAVE_RRPB
+   if(!pb_suspend(NULL)) {
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s CNG clock change deferred: TX or PCM module callback",id);
+      return false;
+   }
+   rrpb_lease *replacement=NULL;
+   void *instance=NULL;
+   if(pb_registry) {
+      replacement=rrpb_registry_acquire(pb_registry,
+                                        "rr-core:audio/noise-source");
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(replacement);
+      const rr_block_plugin_instance_v1_t cfg={id,rate,1};
+      if(api && api->create && api->set_number) {
+         instance=api->create("rr-core:audio/noise-source",&cfg);
+         if(instance && !api->set_number(instance,"level_db",u->info.value)) {
+            api->destroy(instance);
+            instance=NULL;
+         }
+      }
+   }
+   if(!instance) {
+      rrpb_lease_release(replacement);
+      pb_resume(NULL);
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s CNG %u Hz not installed; retaining old clock",id,rate);
+      return false;
+   }
+#endif
+   const rr_pcm_stream_format_t format={rate,1,RR_PCM_S16LE};
+   if(!audio_local_rx_start_format(id,&format)) {
+#ifdef RR_HAVE_RRPB
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(replacement);
+      if(api)api->destroy(instance);
+      rrpb_lease_release(replacement);
+      pb_resume(NULL);
+#endif
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s CNG output refused %u Hz; old clock retained",id,rate);
+      return false;
+   }
+   const unsigned old=u->info.rate_hz;
+#ifdef RR_HAVE_RRPB
+   rrpb_live_block *live=&pb_slots[slot-1];
+   if(live->lease && live->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(live->lease);
+      if(api)api->destroy(live->instance);
+   }
+   rrpb_lease_release(live->lease);
+   live->lease=replacement;
+   live->instance=instance;
+   live->type_id="rr-core:audio/noise-source";
+   live->config=(rr_block_plugin_instance_v1_t){pb_ids[slot-1],rate,1};
+   pb_resume(NULL);
+#else
+   rr_comfort_noise_init(&u->noise,rate,1,
+                         UINT32_C(0xface0000)+slot*17u);
+   rr_comfort_noise_set(&u->noise,u->info.value,80.f);
+#endif
+   u->info.rate_hz=rate;
+   u->info.rate_auto=false;
+   util_save_num(slot,"rate",(float)rate);
+   audio_pcm_source_epoch_end();
+   Log(LOG_INFO,"audio.graph.rate",
+       "%s CNG clock %u -> %u Hz; graph identity and cables preserved",
+       id,old,rate);
+   event_emit("client.audio.route.changed",NULL,NULL);
+   return true;
+}
 static void util_apply(const rr_audio_utility_request_t *r) {
    if (!r) {
       return;
@@ -3012,8 +3097,12 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       u->info.muted_pcm = r->value >= .5f;
       util_save(slot, "muted_pcm", u->info.muted_pcm ? "1" : "0");
    } else if (r->action == 'P') {
-      if(!strcmp(r->property,"rate_hz") && u->info.kind=='F') {
-         if(util_beep_rate_set(slot,r->value) && !utility_restoring)
+      if(!strcmp(r->property,"rate_hz") &&
+         (u->info.kind=='F' || u->info.kind=='N')) {
+         const bool changed=u->info.kind=='F' ?
+            util_beep_rate_set(slot,r->value) :
+            util_noise_rate_set(slot,r->value);
+         if(changed && !utility_restoring)
             utility_confirmed_emit(r);
          return;
       }
