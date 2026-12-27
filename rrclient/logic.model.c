@@ -196,8 +196,15 @@ bool rr_logic_module_reload(char **error) {
                                      &barrier,error);
    rrclient_ptt_reload_inhibit(false);
    if(updated<0)return false;
-   if(updated)g_message("Patchbay logic: switched to module generation %llu",
-      (unsigned long long)rrpb_lease_module(logic_module_lease)->generation);
+   if(updated) {
+      g_message("Patchbay logic: switched to module generation %llu",
+         (unsigned long long)rrpb_lease_module(logic_module_lease)->generation);
+      /* Old functions are unreachable now: the published runtime lock
+       * drained callbacks before the pointer swap, and all copies share
+       * the stable host-side dispatch address. Retire only unleased
+       * generations; newer/current code remains pinned. */
+      rrpb_registry_collect(logic_module_registry);
+   }
    return true;
 #else
    if(error)*error=g_strdup("Patchbay module SDK unavailable in this build");
