@@ -6378,6 +6378,7 @@ static gboolean onair_panel_draw(GtkWidget *widget, cairo_t *cr, gpointer unused
    return FALSE;
 }
 
+static void routing_panel_show_graph(const char *id,gpointer unused);
 static void onair_panel_ensure(gboolean explicit_open) {
    if (!routing_overlay || !GTK_IS_NOTEBOOK(main_notebook)) {
       return;
