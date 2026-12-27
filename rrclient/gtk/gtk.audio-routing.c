@@ -16032,6 +16032,12 @@ static void routing_notch_panel_closed(gpointer data) {
    rrclient_database_setting_set(key,"0");
    rr_floating_panel_hide(p->panel);
 }
+static gboolean routing_notch_panel_context(GtkWidget *widget,
+                                    GdkEventButton *event,gpointer data) {
+   (void)widget;
+   routing_notch_panel_t *p=data;
+   return rr_floating_panel_popup_context_menu(p->panel,event);
+}
 static gboolean routing_notch_panel_tick(gpointer data) {
    routing_notch_panel_t *panel=data;
    if(panel->canvas && gtk_widget_get_mapped(panel->canvas))
@@ -16073,6 +16079,9 @@ static void routing_notch_panel_set(unsigned slot,gboolean enabled) {
       rr_floating_panel_set_graph_callback(p->panel,
                     routing_panel_show_graph,node_id,NULL);
       p->canvas=gtk_drawing_area_new();
+      gtk_widget_add_events(p->canvas,GDK_BUTTON_PRESS_MASK);
+      g_signal_connect(p->canvas,"button-press-event",
+                       G_CALLBACK(routing_notch_panel_context),p);
       gtk_widget_set_size_request(p->canvas,340,194);
       gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(p->panel)),
                          p->canvas,FALSE,FALSE,0);
