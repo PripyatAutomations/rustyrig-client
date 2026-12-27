@@ -8143,7 +8143,7 @@ static gboolean routing_link_invalid(const rr_audio_graph_snapshot_t *g,
       return TRUE;
    /* Control, PTT and numbers cannot be invalidated by PCM rates. */
    return link->kind==RR_AG_NORMAL &&
-          routing_beep_wire_rate_invalid(g,link->src,link->dst,dest_pin);
+          routing_native_dsp_wire_rate_invalid(g,link->src,link->dst,dest_pin);
 }
 
 static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
@@ -10544,7 +10544,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                     nodes[wire->src].failed || nodes[wire->dst].failed ||
                     (nodes[wire->src].ports[source_pos].signal ==
                        RR_GTK_GRAPH_SIGNAL_AUDIO &&
-                     routing_beep_wire_rate_invalid(g,wire->src,wire->dst,dest_pos)),
+                     routing_native_dsp_wire_rate_invalid(g,wire->src,wire->dst,dest_pos)),
          .from_port = (guint16)source_pos, .to_port = (guint16)dest_pos
       };
    }
