@@ -1452,14 +1452,15 @@ static void routing_intents_merge(rr_audio_graph_snapshot_t *g,
  * No PTT/TX edge may be implicitly reactivated. */
 /* Rate-invalid cables remain authored graph intents. Their endpoints
  * are stable even while the source and sink are running different clocks. */
-static gboolean routing_beep_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
+static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
                                                  guint src,guint dst,gint dst_pin);
-static gboolean routing_is_beep_utility(const char *id) {
+static gboolean routing_is_native_dsp_utility(const char *id) {
    unsigned slot=0;
    char extra=0;
    rr_audio_utility_info_t info={0};
    return id && sscanf(id,"proc.utility.%u%c",&slot,&extra)==1 &&
-          rr_audio_utility_get(slot,&info) && info.kind=='F';
+          rr_audio_utility_get(slot,&info) &&
+          strchr("FGSLVCYlbh",info.kind)!=NULL;
 }
 static gboolean routing_intent_activate_supported(const routing_wire_intent_t *wire,
                                                    const rr_ag_view_node_t *src,
@@ -1468,9 +1469,9 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        !wire->dst_channels || !src || !dst)
       return FALSE;
    const char *from = src->id, *to = dst->id;
-   /* Revalidate saved Beep Buster cables whenever the PCM clocks become
+   /* Revalidate saved native DSP cables whenever the PCM clocks become
     * compatible. Incompatible ones remain dashed red, not reconnected. */
-   if(routing_is_beep_utility(to) &&
+   if(routing_is_native_dsp_utility(to) &&
       wire->src_channels != RR_AG_CHANNEL_STEREO) {
       unsigned slot=0;
       char extra=0;
@@ -1481,7 +1482,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
          return TRUE;
       }
    }
-   if(routing_is_beep_utility(from) &&
+   if(routing_is_native_dsp_utility(from) &&
       (!strcmp(to,"local.mix.rx.hq") || !strcmp(to,"local.mix.rx.lq")) &&
       wire->src_channels!=RR_AG_CHANNEL_STEREO) {
       unsigned slot=0;
@@ -1622,7 +1623,7 @@ static void routing_intents_activate(const rr_audio_graph_snapshot_t *graph) {
           src->health == RR_AG_STOPPED || dst->health == RR_AG_STOPPED)
          continue;
       if(wire->signal_type==RR_SIGNAL_PCM &&
-         routing_beep_wire_rate_invalid(graph,(guint)a,(guint)b,
+         routing_native_dsp_wire_rate_invalid(graph,(guint)a,(guint)b,
                            wire->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0)) {
          /* Auto Beep Buster must learn the selected source before it can
           * retune; a saved fixed-rate mismatch stays inactive. */
@@ -8103,7 +8104,7 @@ static gboolean routing_pcm_clock_supported(unsigned rate) {
  * Keep stereo and non-PCM routing in their channel-aware handlers. */
 /* Native Beep Buster PCM has no implicit rate conversion. Keep saved
  * incompatible cables visible but pending (dashed red), not live. */
-static gboolean routing_beep_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
+static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
                                                  guint src, guint dst,
                                                  gint dst_pin) {
    if(!g || src>=g->node_count || dst>=g->node_count)return FALSE;
@@ -8113,11 +8114,13 @@ static gboolean routing_beep_wire_rate_invalid(const rr_audio_graph_snapshot_t *
    rr_audio_utility_info_t info_a={0},info_b={0};
    const gboolean beep_source=
       sscanf(a->id,"proc.utility.%u%c",&slot_a,&extra)==1 &&
-      rr_audio_utility_get(slot_a,&info_a) && info_a.kind=='F';
+      rr_audio_utility_get(slot_a,&info_a) &&
+       strchr("FGSLVCYlbh",info_a.kind)!=NULL;
    extra=0;
    const gboolean beep_sink=
       sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
-      rr_audio_utility_get(slot_b,&info_b) && info_b.kind=='F';
+      rr_audio_utility_get(slot_b,&info_b) &&
+       strchr("FGSLVCYlbh",info_b.kind)!=NULL;
    if(!beep_source && !beep_sink)return FALSE;
    const unsigned from=beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
@@ -25969,15 +25972,14 @@ static void routing_graph_commit_connected_target(gint source_index) {
       }
       const rr_ag_view_node_t *src = &graph_snapshot->nodes[source_index];
       const rr_ag_view_node_t *dst = &graph_snapshot->nodes[dst_index];
-      rr_audio_utility_info_t beep_input={0};
-      const gboolean auto_beep_input =
-         routing_is_beep_utility(dst->id) &&
-         rr_audio_utility_get(req.slot,&beep_input) &&
-         beep_input.kind=='F' && beep_input.rate_auto &&
-         req.action=='i';
-      if(input_rate!=output_rate && auto_beep_input) {
+      rr_audio_utility_info_t native_input={0};
+      const gboolean auto_native_input =
+         routing_is_native_dsp_utility(dst->id) &&
+         rr_audio_utility_get(req.slot,&native_input) &&
+         native_input.rate_auto && req.action=='i';
+      if(input_rate!=output_rate && auto_native_input) {
          /* Connect the authored source first; the core then pauses PCM
-          * and retunes the native Beep Buster to the source's clock. */
+          * and retunes the native DSP module to the source's clock. */
          req.action='I';
          g_strlcpy(req.source,src->id,sizeof(req.source));
          rr_audio_utility_request(&req);
@@ -25985,8 +25987,8 @@ static void routing_graph_commit_connected_target(gint source_index) {
          return;
       }
       if (input_rate != output_rate &&
-          (routing_is_beep_utility(src->id) ||
-           routing_is_beep_utility(dst->id))) {
+          (routing_is_native_dsp_utility(src->id) ||
+           routing_is_native_dsp_utility(dst->id))) {
          /* Record an inactive typed PCM intention instead of silently
           * creating a converter. A later compatible clock reactivates it. */
          if(graph_snapshot->link_count>=RR_AUDIO_GRAPH_MAX_LINKS) {
