@@ -13787,7 +13787,13 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons("Add LV2 Audio Block", GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                   "_Cancel", GTK_RESPONSE_CANCEL, "_Add Effect", GTK_RESPONSE_ACCEPT, NULL);
+   /* The plugin picker needs a stable, scrollable list viewport.  The
+    * generic MDI fit wrapper may collapse this large tree-based form to
+    * its action buttons while recomputing natural sizes. */
+   gtk_window_set_default_size(GTK_WINDOW(dialog), 650, 490);
    GtkWidget *grid = gtk_grid_new();
+   gtk_widget_set_hexpand(grid, TRUE);
+   gtk_widget_set_vexpand(grid, TRUE);
    gtk_container_set_border_width(GTK_CONTAINER(grid), 10);
    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
@@ -13820,6 +13826,14 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    }
    g_strfreev(groups);
    g_key_file_unref(catalog);
+   if (!found) {
+      GtkWidget *empty = gtk_label_new(
+         "No LV2 audio plugins were reported by fwdsp. Check its LV2 plugin"
+         " installation and refresh the fwdsp plugin inventory.");
+      gtk_label_set_line_wrap(GTK_LABEL(empty), TRUE);
+      gtk_widget_set_halign(empty, GTK_ALIGN_START);
+      gtk_grid_attach(GTK_GRID(grid), empty, 0, 5, 2, 1);
+   }
    GtkTreeModel *sorted = gtk_tree_model_sort_new_with_model(GTK_TREE_MODEL(store));
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(sorted), LV2_NAME, GTK_SORT_ASCENDING);
    picker.filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(sorted, NULL));
@@ -13832,6 +13846,8 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
    gtk_widget_set_size_request(scroll, 490, 200);
+   gtk_widget_set_hexpand(scroll, TRUE);
+   gtk_widget_set_vexpand(scroll, TRUE);
    gtk_container_add(GTK_CONTAINER(scroll), GTK_WIDGET(picker.view));
    gtk_grid_attach(GTK_GRID(grid), scroll, 0, 1, 2, 1);
    GtkTreeSelection *selection = gtk_tree_view_get_selection(picker.view);
@@ -13877,7 +13893,10 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    lv2_search(GTK_EDITABLE(picker.search), &picker);
    gtk_widget_grab_focus(picker.search);
 
-   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
+   /* Keep this inventory browser a normal GTK dialog until the MDI
+    * viewport can measure a live GtkTreeView without hiding its body.
+    * This affects presentation only, not plug-in creation or routing. */
+   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
       GtkTreeModel *model = NULL;
       GtkTreeIter chosen;
       gchar *factory = NULL;
