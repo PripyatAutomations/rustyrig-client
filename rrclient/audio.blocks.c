@@ -67,6 +67,9 @@ typedef struct {
    gint64 notch_pcm_status_us;
    gint64 notch_input_us;
    bool notch_input_stalled;
+#ifdef RR_HAVE_RRPB
+   bool notch_module_bypass_synced;
+#endif
    /* PCM producer cadence diagnostics; atomic so core's watchdog can
     * sample a live SDR/fwdsp producer without locking the audio callback. */
    gint notch_last_input_ms;
@@ -110,6 +113,7 @@ static void util_notch_clear_telemetry(rr_audio_utility_info_t *info) {
    info->notch_hz = info->notch_width_hz = 0.f;
    memset(info->notch_tracks, 0, sizeof(info->notch_tracks));
 }
+#ifndef RR_HAVE_RRPB
 static void util_notch_bypass_pcm(utility_t *u) {
    util_notch_clear_telemetry(&u->info);
    /* Discard stale detector/IIR history, but preserve prepared coefficients
@@ -119,6 +123,7 @@ static void util_notch_bypass_pcm(utility_t *u) {
    u->notch.active_count = u->notch.hold_frames = 0;
    u->notch.frequency_hz = u->notch.candidate_hz = u->notch.steady_hz = u->notch.blend = 0.f;
 }
+#endif
 guint8 rr_audio_utility_native_rate_mask(char kind) {
    if (rr_audio_utility_testgen(kind)) {
       return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
@@ -1111,6 +1116,21 @@ static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
    }
    g_mutex_unlock(&pb_mutex);
    return processed;
+}
+/* A direct PCM bypass skips the ordinary module processor. Reset the
+ * current leased notch history once, before the next active frame. Never
+ * re-enter the audio graph or allocate while holding the callback lock. */
+static bool pb_notch_fast_bypass(unsigned slot) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !g_mutex_trylock(&pb_mutex))
+      return false;
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+   float zero=0.f, discarded=0.f;
+   const bool ok=api && p->instance && api->set_number &&
+      api->set_number(p->instance,"bypass",1.) &&
+      api->process(p->instance,&zero,&discarded,1,0.f);
+   g_mutex_unlock(&pb_mutex);
+   return ok;
 }
 /* Beep Buster's DSP and track history are exclusively module-owned.
  * Read all six track rows under the same lease/callback mutex so the
@@ -3502,12 +3522,20 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                if(!pb_process_notch((unsigned)(u-utilities)+1u,
                      samples,out,n,db,u->info.sensitivity,true,&u->info))
                   util_notch_clear_telemetry(&u->info);
+               else u->notch_module_bypass_synced=true;
 #else
                util_notch_bypass_pcm(u);
 #endif
                rr_logic_signal(id, true, false);
                break;
             }
+            /* A newer active module must not reuse detector state from
+             * before the fast-bypass period. */
+#ifdef RR_HAVE_RRPB
+            if(!u->notch_module_bypass_synced)
+               (void)pb_notch_fast_bypass((unsigned)(u-utilities)+1u);
+            u->notch_module_bypass_synced=false;
+#endif
             double sensitivity=u->info.sensitivity;
             if (u->info.sensitivity_source[0] &&
                 audio_numeric_source_value(u->info.sensitivity_source,&sensitivity) && isfinite(sensitivity))
@@ -3920,7 +3948,13 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
              format->sample_rate_hz == 16000 && format->channels == 1 &&
              u->info.rate_hz == 16000 &&
              (util_bypass(u) || util_notch_reduction(u) <= 0.f)) {
+#ifdef RR_HAVE_RRPB
+            if(!u->notch_module_bypass_synced)
+               u->notch_module_bypass_synced=pb_notch_fast_bypass(slot);
+            util_notch_clear_telemetry(&u->info);
+#else
             util_notch_bypass_pcm(u);
+#endif
             u->notch_input_us = g_get_monotonic_time();
             u->notch_updated_us = u->notch_input_us;
             if (u->notch_input_stalled) {
