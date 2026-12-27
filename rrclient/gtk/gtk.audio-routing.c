@@ -15683,6 +15683,25 @@ static void routing_inspect_in_script_console(GtkMenuItem *item,gpointer unused)
    if(id && *id) gtk_scripts_debug_open_context("This Client",id);
 }
 
+static void routing_reload_logic_module_menu(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   char *error=NULL;
+   gboolean ok=rr_logic_module_reload(&error);
+   GtkWidget *top=GTK_IS_WIDGET(graph_canvas) ?
+      gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog=gtk_message_dialog_new(
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      ok?GTK_MESSAGE_INFO:GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,"%s",
+      ok?"Logic module scan and safe handoff completed":
+         "Logic module could not be reloaded");
+   if(error&&*error)
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+                                                 "%s",error);
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas);
+   gtk_widget_destroy(dialog);
+   g_free(error);
+}
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
    /* Page, view and graph commands belong to the empty canvas, not
     * every individual block. Keep the block menu focused on its target. */
@@ -15690,6 +15709,12 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       routing_context_add_view_actions(menu);
       rr_gtk_graph_canvas_settings_append(menu,
          graph_canvas ? g_object_get_data(G_OBJECT(graph_canvas),"rr-graph-settings-gear") : NULL);
+      GtkWidget *reload=gtk_menu_item_new_with_label("Reload Logic Module…");
+      gtk_widget_set_tooltip_text(reload,
+         "Scan installed patchbay logic generations and swap under the graph callback barrier");
+      g_signal_connect(reload,"activate",
+         G_CALLBACK(routing_reload_logic_module_menu),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),reload);
       routing_show_menu(menu,NULL);
       rr_gtk_routing_focus_append_menu(menu,routing_focus_page);
       GtkWidget *refresh = gtk_menu_item_new_with_label("Refresh Graph");
