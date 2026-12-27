@@ -784,7 +784,13 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    p->lease=rrpb_registry_acquire(pb_registry,p->type_id);
    const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
    if(api)p->instance=api->create(p->type_id,&p->config);
-   if(!p->instance){rrpb_lease_release(p->lease);memset(p,0,sizeof(*p));}
+   if(!p->instance) {
+      rrpb_lease_release(p->lease);
+      memset(p,0,sizeof(*p));
+      Log(LOG_WARN,"audio.plugins",
+          "No executable module for %s at %u Hz (block %s); output will fail closed",
+          type,rate,pb_ids[slot-1]);
+   }
    g_mutex_unlock(&pb_mutex);
 }
 static bool pb_process_speech(unsigned slot,const float *in,float *out,
