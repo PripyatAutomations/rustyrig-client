@@ -671,9 +671,13 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    char *error=NULL;
    int n=rrpb_registry_handoff(pb_registry,pb_slots,RR_AUDIO_UTILITY_MAX,
                                &barrier,&error);
-   if(n < 0) Log(LOG_INFO,"audio.plugins","Native block reload deferred: %s",
-                 error?error:"migration incompatible");
-   else if(n || rejected) Log(LOG_INFO,"audio.plugins",
+   if(n < 0) {
+      /* PTT can arrive after the optimistic precheck but before suspend.
+       * The barrier declines and leaves the old generation running. */
+      if(pb_tx_ongoing()) pb_schedule_deferred();
+      Log(LOG_INFO,"audio.plugins","Native block reload declined: %s",
+          error?error:"migration incompatible");
+   } else if(n || rejected) Log(LOG_INFO,"audio.plugins",
                  "Native modules added=%u rejected=%u swapped=%d",
                  added,rejected,n);
    g_free(error);
