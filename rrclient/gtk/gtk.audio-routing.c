@@ -21648,9 +21648,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                       : kind == 'Z' ? "Output Switch (1 → 8)"
                                     : "A/B In";
    gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P' || kind == 'J';
-   /* All native-rate inline DSP except the 16 kHz-specific Beep Buster,
-    * CNG generator can run at either engine clock. */
-   gboolean clocked = mixer || strchr("GSLVCWDRYlbhZJ", kind) != NULL;
+   /* All clocked inline DSP, including the module-owned HQ Beep Buster,
+    * use the actual 16/44.1/48 kHz processor rate at creation. */
+   gboolean clocked = mixer || strchr("FGSLVCWDRYlbhZJ", kind) != NULL;
    char *title = g_strdup_printf("%s %s", existing ? "Configure" : "Add", name);
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons(title, parent && GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
