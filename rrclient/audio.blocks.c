@@ -9,6 +9,7 @@
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.h>
 #include <rrclient/roomtx.h>
+#include <rrclient/local.modem.h>
 #include <rrclient/audio.engine.h>
 #include <rrclient/logic.model.h>
 #include <rrclient/rrclient.h>
@@ -624,11 +625,48 @@ static rrpb_watch *pb_watcher;
 static rrpb_live_block pb_slots[RR_AUDIO_UTILITY_MAX];
 static char pb_ids[RR_AUDIO_UTILITY_MAX][64];
 static GMutex pb_mutex;
-static bool pb_suspend(void *user) { (void)user; g_mutex_lock(&pb_mutex); return true; }
-static void pb_resume(void *user) { (void)user; g_mutex_unlock(&pb_mutex); }
+static GSource *pb_deferred_source;
+static bool pb_deferred_reload;
+extern bool ptt_active;
+static bool pb_tx_ongoing(void) {
+   return ptt_active || rr_local_modem_tx_in_progress() ||
+          rr_roomtx_any_ptt_asserted();
+}
+static gboolean pb_deferred_tick(gpointer unused);
+static void pb_schedule_deferred(void) {
+   pb_deferred_reload=true;
+   if(pb_deferred_source)return;
+   GMainContext *context=rrclient_core_context();
+   if(!context)return;
+   pb_deferred_source=g_timeout_source_new(200);
+   g_source_set_callback(pb_deferred_source,pb_deferred_tick,NULL,NULL);
+   g_source_attach(pb_deferred_source,context);
+}
+static bool pb_suspend(void *user) {
+   (void)user;
+   /* Inhibit new PTT assertions without overriding an existing user TX
+    * policy. If the operator is already keyed, do NOT freeze the graph. */
+   rrclient_ptt_reload_inhibit(true);
+   if(pb_tx_ongoing()) {
+      rrclient_ptt_reload_inhibit(false);
+      return false;
+   }
+   g_mutex_lock(&pb_mutex); /* Drain in-flight native DSP callbacks. */
+   return true;
+}
+static void pb_resume(void *user) {
+   (void)user;
+   g_mutex_unlock(&pb_mutex);
+   rrclient_ptt_reload_inhibit(false); /* Preserve other TX inhibits. */
+}
 static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
    if (!pb_registry) return;
+   if(pb_tx_ongoing()) {
+      pb_schedule_deferred();
+      Log(LOG_INFO,"audio.plugins","PTT active; native module reload deferred until key-up");
+      return;
+   }
    const rrpb_graph_barrier barrier={pb_suspend,pb_resume,NULL};
    char *error=NULL;
    int n=rrpb_registry_handoff(pb_registry,pb_slots,RR_AUDIO_UTILITY_MAX,
@@ -640,6 +678,26 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
                  added,rejected,n);
    g_free(error);
    if(n > 0) rrpb_registry_collect(pb_registry);
+}
+static gboolean pb_deferred_tick(gpointer unused) {
+   (void)unused;
+   if(!pb_deferred_reload || !pb_registry) {
+      if(pb_deferred_source) {
+         g_source_unref(pb_deferred_source);
+         pb_deferred_source=NULL;
+      }
+      return G_SOURCE_REMOVE;
+   }
+   if(pb_tx_ongoing())return G_SOURCE_CONTINUE;
+   pb_deferred_reload=false;
+   /* Keep the source valid during nested reload; do not remove it twice. */
+   pb_on_modules(0,0,NULL);
+   if(!pb_deferred_reload) {
+      g_source_unref(pb_deferred_source);
+      pb_deferred_source=NULL;
+      return G_SOURCE_REMOVE;
+   }
+   return G_SOURCE_CONTINUE;
 }
 static void pb_start(void) {
    if(pb_registry) return;
@@ -702,6 +760,12 @@ static gboolean pb_manual_reload_on_core(gpointer unused) {
    return G_SOURCE_REMOVE;
 }
 static void pb_stop(void) {
+   pb_deferred_reload=false;
+   if(pb_deferred_source) {
+      g_source_destroy(pb_deferred_source);
+      g_source_unref(pb_deferred_source);
+      pb_deferred_source=NULL;
+   }
    if(pb_watcher){rrpb_watch_free(pb_watcher);pb_watcher=NULL;}
    for(unsigned i=1;i<=RR_AUDIO_UTILITY_MAX;i++)pb_clear_slot(i);
    if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
