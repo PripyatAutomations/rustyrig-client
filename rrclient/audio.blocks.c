@@ -2837,20 +2837,27 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
          }
          case 'V': {
 #ifdef RR_HAVE_RRPB
-            float plugin_score = 0.f;
-            bool processed = pb_process_speech((unsigned)(u - utilities) + 1u,
-                                               samples, out, n, &plugin_score);
-            if (processed)
-               u->info.score = plugin_score;
-            else
-#endif
-            {
-               u->info.score = rr_speech_detector_process(&u->vad, samples, n);
-               memcpy(out, samples, n * sizeof(float));
+            float plugin_score=0.f;
+            const bool processed=pb_process_speech(
+               (unsigned)(u-utilities)+1u,samples,out,n,&plugin_score);
+            if(processed) {
+               u->info.score=plugin_score;
+            } else {
+               /* Missing module is an invalid detector, never a silently
+                * restarted builtin implementation or a valid LOW signal.
+                * Keep the PCM passthrough so unrelated audio still flows. */
+               u->info.score=0.f;
+               memcpy(out,samples,n*sizeof(float));
             }
-            u->info.speech_detected = u->info.score >= control;
-            u->speech_updated_us = g_get_monotonic_time();
-            rr_logic_signal(id, true, u->info.speech_detected);
+            u->info.speech_detected=processed && plugin_score>=control;
+            rr_logic_signal(id,processed,u->info.speech_detected);
+#else
+            u->info.score=rr_speech_detector_process(&u->vad,samples,n);
+            memcpy(out,samples,n*sizeof(float));
+            u->info.speech_detected=u->info.score>=control;
+            rr_logic_signal(id,true,u->info.speech_detected);
+#endif
+            u->speech_updated_us=g_get_monotonic_time();
             break;
          }
          case 'D': {
