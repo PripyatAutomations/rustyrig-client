@@ -5,6 +5,7 @@
 #ifndef RRCLIENT_GTK_BLOCK_PLACEMENT_H
 #define RRCLIENT_GTK_BLOCK_PLACEMENT_H
 #include <gtk/gtk.h>
+#include <math.h>
 #include "gtk.mdi-dialog.h"
 
 typedef void (*rr_gtk_block_place_move_fn)(gpointer owner, double canvas_x, double canvas_y);
@@ -18,6 +19,9 @@ typedef struct {
    gboolean active;
    gboolean layout_only;
    gboolean confirming;
+   gboolean pressed;
+   gboolean dragged;
+   double press_x, press_y;
 } rr_gtk_block_placement_t;
 
 static inline gboolean rr_gtk_block_placement_active(const rr_gtk_block_placement_t *place) {
@@ -57,16 +61,38 @@ static inline gboolean rr_gtk_block_placement_motion(rr_gtk_block_placement_t *p
    if (GTK_IS_WIDGET(place->canvas)) gtk_widget_queue_draw(place->canvas);
    return TRUE;
 }
+/* Drag is never a placement gesture. Commit only when left press and
+ * release occurred with no movement, and do not swallow pan gestures. */
+static inline void rr_gtk_block_placement_pointer_move(
+   rr_gtk_block_placement_t *place, double x, double y) {
+   if (!rr_gtk_block_placement_active(place) || !place->pressed) return;
+   if (hypot(x-place->press_x, y-place->press_y) > 5.)
+      place->dragged=TRUE;
+}
 static inline gboolean rr_gtk_block_placement_button(rr_gtk_block_placement_t *place,
    const GdkEventButton *event) {
    if (!rr_gtk_block_placement_active(place)) return FALSE;
-   if (place->confirming) {
-      return TRUE;
-   }
-   if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
-      rr_gtk_block_placement_end(place, FALSE);
-   else if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_SECONDARY)
+   /* MMB/Alt-left pan is owned by the normal viewport controller. */
+   if (event->button == GDK_BUTTON_MIDDLE ||
+       (event->button == GDK_BUTTON_PRIMARY &&
+        (event->state & GDK_MOD1_MASK))) return FALSE;
+   if (place->confirming) return TRUE;
+   if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_SECONDARY) {
       rr_gtk_block_placement_end(place, TRUE);
+   } else if (event->button == GDK_BUTTON_PRIMARY) {
+      if (event->type == GDK_BUTTON_PRESS) {
+         place->pressed=TRUE;
+         place->dragged=FALSE;
+         place->press_x=event->x;
+         place->press_y=event->y;
+      } else if (event->type == GDK_BUTTON_RELEASE && place->pressed) {
+         rr_gtk_block_placement_pointer_move(place,event->x,event->y);
+         const gboolean commit=!place->dragged;
+         place->pressed=FALSE;
+         place->dragged=FALSE;
+         if (commit) rr_gtk_block_placement_end(place,FALSE);
+      }
+   }
    return TRUE;
 }
 static inline gboolean rr_gtk_block_placement_key(rr_gtk_block_placement_t *place,
