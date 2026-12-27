@@ -82,6 +82,10 @@ void rr_floating_panel_set_close_callback(RRFloatPanel *panel, void (*callback)(
 void rr_floating_panel_set_properties_callback(RRFloatPanel *panel, void (*callback)(GtkWidget *, gpointer), gpointer data);
 /* Open after the originating GTK input event/menu has completed. */
 void rr_floating_panel_request_properties(RRFloatPanel *panel);
+/* Associate an optional graph identity with any widget-backed panel.
+ * The shared chrome owns the right-click command, hosts own navigation. */
+void rr_floating_panel_set_graph_callback(RRFloatPanel *panel,
+   void (*callback)(const char *, gpointer), const char *identity, gpointer data);
 gboolean rr_floating_panel_popup_context_menu(RRFloatPanel *panel, GdkEventButton *event);
 /* Modal panels stay inside the client's overlay. Response handlers may destroy the panel; they are called synchronously on a button press or Escape. */
 void rr_floating_panel_set_modal(RRFloatPanel *panel, gboolean modal);
