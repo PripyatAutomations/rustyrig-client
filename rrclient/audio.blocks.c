@@ -50,7 +50,10 @@ typedef struct {
    GMutex input_src_lock; /* Protect FIR lifetime/history against core edits. */
    gint64 filter_updated_us;
    gint64 tone_updated_us;
+   /* Standalone noise source is module-owned when the SDK is present. */
+#ifndef RR_HAVE_RRPB
    rr_comfort_noise_t noise;
+#endif
 #ifndef RR_HAVE_RRPB
    rr_testgen_t generator;
 #endif
@@ -893,7 +896,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
             const rr_audio_utility_info_t *info=&utilities[i].info;
             if(!info->active || pb_slots[i].lease || pb_switch_lease[i])continue;
             const char kind=info->kind;
-            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='Y'||kind=='Z'||kind=='J'||
+            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='N'||kind=='Y'||kind=='Z'||kind=='J'||
                kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
                pb_init_slot(i+1,kind,info->rate_hz);
                if(pb_slots[i].lease || pb_switch_lease[i])++activated;
@@ -1011,6 +1014,7 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
                     kind=='G' ? "rr-core:audio/noise-gate" :
                     kind=='L' ? "rr-core:audio/limiter" :
                     kind=='C' ? "rr-core:audio/cng" :
+                    kind=='N' ? "rr-core:audio/noise-source" :
                     kind=='l' ? "rr-core:filter/low-pass" :
                     kind=='b' ? "rr-core:filter/band-pass" :
                     kind=='h' ? "rr-core:filter/high-pass" : NULL;
@@ -1222,6 +1226,25 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
    g_mutex_unlock(&pb_mutex);
    if(!done)util_notch_clear_telemetry(info);
    return done;
+}
+/* One self-clocked 16 kHz noise-source frame. All DSP and RNG state
+ * remain in the leased module; graph routing and mute remain host-owned. */
+static bool pb_render_noise_source(unsigned slot,float *out,size_t frames,
+                                   bool enabled,double level) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !out || !frames ||
+      frames>RR_BLOCK_PLUGIN_MAX_PROCESS_FRAMES || !isfinite(level))
+      return false;
+   bool ok=false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+   if(api && p->instance && api->set_number && api->process &&
+      api->set_number(p->instance,"level_db",level)) {
+      const float zero[RR_BLOCK_PLUGIN_MAX_PROCESS_FRAMES]={0};
+      ok=api->process(p->instance,zero,out,frames,enabled?1.f:0.f);
+   }
+   g_mutex_unlock(&pb_mutex);
+   return ok;
 }
 static bool pb_process_limiter(unsigned slot,const float *in,float *out,
                                size_t frames,unsigned mode,double ceiling_db) {
@@ -1799,7 +1822,9 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       u->info.tone_level_dbfs = -120.f;
       rr_audio_tone_detector_set(&u->tone, rate, 2600.f, 50.f, -40.f, .65f);
    }
+#ifndef RR_HAVE_RRPB
    rr_comfort_noise_init(&u->noise, rate, 1, 0xface0000u + slot * 17u);
+#endif
 }
 static void util_tone_reset(utility_t *u, const char *id) {
 #ifdef RR_HAVE_RRPB
@@ -3205,7 +3230,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          util_save_num(slot, "offset", u->info.offset);
       } else if (!strcmp(r->property, "level")) {
          u->info.value = constrain(r->value, -100.f, -18.f);
+#ifndef RR_HAVE_RRPB
          rr_comfort_noise_set(&u->noise, u->info.value, 80.f);
+#endif
 #ifndef RR_HAVE_RRPB
          rr_comfort_noise_set(&u->gate.noise, u->info.value, 80.f);
 #endif
@@ -4302,7 +4329,12 @@ static gboolean noise_tick(gpointer unused) {
       float out[320];
       int16_t pcm[320];
       bool enabled = !u->info.control[0] || util_control(u) >= .5f;
+#ifdef RR_HAVE_RRPB
+      if(!pb_render_noise_source(s,out,320,enabled,u->info.value))
+         memset(out,0,sizeof(out)); /* MISSING module, never builtin DSP. */
+#else
       rr_comfort_noise_process(&u->noise, out, 320, enabled);
+#endif
       for (unsigned i = 0; i < 320; i++) {
          pcm[i] = (int16_t)lrintf(constrain(out[i], -1.f, 32767.f / 32768.f) * 32768.f);
       }
