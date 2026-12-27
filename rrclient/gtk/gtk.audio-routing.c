@@ -19003,7 +19003,9 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
          /* Persisted offline block: never confuse an absent implementation
           * with an instruction to delete the graph node or its wires. */
          const char *provider = n->plugin_id[0] ? n->plugin_id :
-                                (n->rig[0] ? n->rig : "(provider not reported)");
+                                "(not reported by the runtime)";
+         /* The rig/callsign field is NOT a module ID. Never claim a
+          * station identity is the missing software provider. */
          gchar *details = g_strdup_printf(
             "MISSING — saved block and wiring retained\\n"
             "Block: %s\\nRequired provider: %s\\n"
