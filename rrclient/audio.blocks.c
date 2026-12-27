@@ -29,7 +29,9 @@ typedef struct {
    /* Inline gate/limiter/VAD state exists only in SDK-less builds. */
    /* Native builds keep no second Beep Buster DSP history. */
    rr_audio_switch_t sw;
-   rr_audio_tone_detector_t tone;
+   /* Resolved CV values; tone spectrum and detection history live in DSO. */
+   float tone_effective_hz, tone_effective_tolerance;
+   float tone_effective_minimum_dbfs, tone_effective_purity;
    /* One prepared, clock-continuous FIR for each explicitly wired inline
     * input. Never construct or destroy a converter from PCM dispatch. */
    rr_ag_rate_transition_t *input_src[2];
@@ -1254,19 +1256,20 @@ static bool pb_process_filter(unsigned slot,const float *in,float *out,
 /* The owner resolves CV and COS policy. Spectral processing belongs to
  * the leased, independently replaceable detector generation. */
 static bool pb_process_tone(unsigned slot,const float *in,float *out,
-                            size_t frames,rr_audio_tone_detector_t *observed) {
+                            size_t frames,const utility_t *u,
+                            rr_audio_utility_info_t *observed) {
    if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
-      !frames || !observed)return false;
+      !frames || !u || !observed)return false;
    bool valid=false;
    g_mutex_lock(&pb_mutex);
    const rrpb_live_block *p=&pb_slots[slot-1];
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
       if(api && api->set_number && api->get_number &&
-         api->set_number(p->instance,"frequency_hz",observed->center_hz) &&
-         api->set_number(p->instance,"tolerance_hz",observed->tolerance_hz) &&
-         api->set_number(p->instance,"minimum_dbfs",observed->minimum_dbfs) &&
-         api->set_number(p->instance,"minimum_purity",observed->minimum_purity) &&
+         api->set_number(p->instance,"frequency_hz",u->tone_effective_hz) &&
+         api->set_number(p->instance,"tolerance_hz",u->tone_effective_tolerance) &&
+         api->set_number(p->instance,"minimum_dbfs",u->tone_effective_minimum_dbfs) &&
+         api->set_number(p->instance,"minimum_purity",u->tone_effective_purity) &&
          api->process(p->instance,in,out,frames,0.f)) {
          double is_valid=0.,detected=0.,hz=0.,level=0.,purity=0.;
          valid=api->get_number(p->instance,"valid",&is_valid) &&
@@ -1276,22 +1279,20 @@ static bool pb_process_tone(unsigned slot,const float *in,float *out,
                api->get_number(p->instance,"purity",&purity) &&
                isfinite(hz) && isfinite(level) && isfinite(purity);
          if(valid) {
-            observed->valid=is_valid!=0.;
-            observed->detected=observed->valid && detected!=0.;
-            observed->detected_hz=(float)hz;
-            observed->level_dbfs=(float)level;
-            observed->purity=(float)purity;
+            observed->tone_valid=is_valid!=0.;
+            observed->tone_detected=observed->tone_valid && detected!=0.;
+            observed->tone_detected_hz=(float)hz;
+            observed->tone_level_dbfs=(float)level;
+            observed->tone_purity=(float)purity;
          }
       }
    }
    g_mutex_unlock(&pb_mutex);
    if(!valid) {
-      observed->valid=observed->detected=false;
-      observed->detected_hz=observed->purity=0.f;
-      observed->level_dbfs=-120.f;
-      /* Missing module invalidates COS but never mutes an unrelated PCM
-       * path or executes an implicit legacy DSP fallback. */
-      memcpy(out,in,frames*sizeof(*out));
+      observed->tone_valid=observed->tone_detected=false;
+      observed->tone_detected_hz=observed->tone_purity=0.f;
+      observed->tone_level_dbfs=-120.f;
+      memcpy(out,in,frames*sizeof(*out)); /* Missing module: invalid COS. */
    }
    return valid;
 }
@@ -1725,12 +1726,14 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       u->info.tone_minimum_dbfs = -40.f;
       u->info.tone_minimum_purity = .65f;
       u->info.tone_level_dbfs = -120.f;
-      rr_audio_tone_detector_set(&u->tone, rate, 2600.f, 50.f, -40.f, .65f);
+      u->tone_effective_hz=2600.f;
+      u->tone_effective_tolerance=50.f;
+      u->tone_effective_minimum_dbfs=-40.f;
+      u->tone_effective_purity=.65f;
    }
 }
 static void util_tone_reset(utility_t *u, const char *id) {
    pb_reset_tone((unsigned)(u-utilities)+1u);
-   rr_audio_tone_detector_reset(&u->tone);
    u->tone_updated_us = 0;
    u->info.tone_valid = u->info.tone_detected = false;
    u->info.tone_detected_hz = u->info.tone_purity = 0.f;
@@ -1742,39 +1745,35 @@ static const char *const tone_binding_keys[] = {"tone_freq_source", "tone_thresh
  * control invalidates detection instead of silently falling back to a saved
  * frequency. The PCM passthrough remains available. */
 static bool util_tone_controls(utility_t *u, const char *id) {
-   double values[] = {u->info.tone_hz, u->info.tone_minimum_dbfs, u->info.tone_tolerance_hz};
-   for (unsigned i = 0; i < 3; i++) {
-      if (u->info.tone_sources[i][0] &&
-          (!audio_numeric_source_value(u->info.tone_sources[i], &values[i]) || !isfinite(values[i]))) {
-         util_tone_reset(u, id);
+   double values[]={u->info.tone_hz,u->info.tone_minimum_dbfs,
+                    u->info.tone_tolerance_hz};
+   for(unsigned i=0;i<3;i++) {
+      if(u->info.tone_sources[i][0] &&
+         (!audio_numeric_source_value(u->info.tone_sources[i],&values[i]) ||
+          !isfinite(values[i]))) {
+         util_tone_reset(u,id);
          return false;
       }
    }
-   /* TOL input is a frequency-relative percentage on the graph.
-    * Legacy persisted settings remain absolute Hz until explicitly
-    * changed, so old presets still resolve to the same detector window. */
-   if (u->info.tone_sources[2][0]) {
-      values[2] = values[0] * values[2] / 100.;
-   }
-   if (values[0] < 100. || values[0] > 7000. || values[1] < -100. || values[1] > 0. ||
-       values[2] < 5. || values[2] > 500.) {
-      util_tone_reset(u, id);
+   /* Wired tolerance is percent of frequency; saved property is in Hz. */
+   if(u->info.tone_sources[2][0])
+      values[2]=values[0]*values[2]/100.;
+   if(!isfinite(values[0]) || !isfinite(values[1]) || !isfinite(values[2]) ||
+      values[0]<100. || values[0]>7000. ||
+      values[1]<-100. || values[1]>0. ||
+      values[2]<5. || values[2]>500. ||
+      values[0]+values[2]>=.5*u->info.rate_hz ||
+      !isfinite(u->info.tone_minimum_purity) ||
+      u->info.tone_minimum_purity<0.f || u->info.tone_minimum_purity>1.f) {
+      util_tone_reset(u,id);
       return false;
    }
-   const float hz = (float)values[0], level = (float)values[1], tol = (float)values[2];
-   if (hz != u->tone.center_hz || tol != u->tone.tolerance_hz ||
-       level != u->tone.minimum_dbfs || u->info.tone_minimum_purity != u->tone.minimum_purity) {
-      /* Level-only changes need not discard the accumulated spectrum. */
-      if (hz == u->tone.center_hz && tol == u->tone.tolerance_hz &&
-          u->info.tone_minimum_purity == u->tone.minimum_purity) {
-         u->tone.minimum_dbfs = level;
-      } else if (!rr_audio_tone_detector_set(&u->tone, u->info.rate_hz, hz, tol, level, u->info.tone_minimum_purity)) {
-         util_tone_reset(u, id);
-         return false;
-      } else {
-         util_tone_reset(u, id);
-      }
-   }
+   /* Module set_number handles level-only changes without clearing
+    * accumulated spectrum; frequency/tolerance changes rebuild internally. */
+   u->tone_effective_hz=(float)values[0];
+   u->tone_effective_minimum_dbfs=(float)values[1];
+   u->tone_effective_tolerance=(float)values[2];
+   u->tone_effective_purity=u->info.tone_minimum_purity;
    return true;
 }
 static bool util_reaches(unsigned current, unsigned target, unsigned depth) {
@@ -3091,8 +3090,13 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          } else {
             return;
          }
-         if (!rr_audio_tone_detector_set(&u->tone, u->info.rate_hz, hz, tolerance, level, purity)) {
-            Log(LOG_WARN, "audio.tone", "Invalid tone detector setting %s=%.3f", r->property, r->value);
+         if(!isfinite(hz) || !isfinite(tolerance) || !isfinite(level) ||
+            !isfinite(purity) || hz<100.f || hz>7000.f ||
+            tolerance<5.f || tolerance>500.f ||
+            hz+tolerance>=.5f*u->info.rate_hz ||
+            level<-100.f || level>0.f || purity<0.f || purity>1.f) {
+            Log(LOG_WARN,"audio.tone","Invalid tone detector setting %s=%.3f",
+                r->property,r->value);
             return;
          }
          u->info.tone_hz = hz;
@@ -3547,7 +3551,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                util_tone_reset(u, id);
             }
             if(!pb_process_tone((unsigned)(u-utilities)+1u,
-                                samples,out,n,&u->tone)) {
+                                samples,out,n,u,&u->info)) {
                u->tone_updated_us=now;
                u->info.tone_valid=u->info.tone_detected=false;
                u->info.tone_detected_hz=u->info.tone_purity=0.f;
@@ -3556,12 +3560,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                break;
             }
             u->tone_updated_us = now;
-            u->info.tone_valid = u->tone.valid;
-            u->info.tone_detected = u->tone.detected;
-            u->info.tone_detected_hz = u->tone.detected_hz;
-            u->info.tone_level_dbfs = u->tone.level_dbfs;
-            u->info.tone_purity = u->tone.purity;
-            rr_logic_signal(id, u->tone.valid, u->tone.detected);
+            rr_logic_signal(id,u->info.tone_valid,u->info.tone_detected);
             memcpy(out, samples, n * sizeof(float));
             break;
          }
