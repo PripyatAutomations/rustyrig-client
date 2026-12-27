@@ -7525,6 +7525,12 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
       return rr_audio_graph_pcm_output(source) ||
              routing_switch_outlet_rate(source->id) != 0;
    }
+   /* Outlet lanes are already independently published as mono streams.
+    * A switch's spare/selected state affects frame delivery, not the
+    * validity of a cable or the right to connect a downstream consumer. */
+   const guint switch_rate = routing_switch_outlet_rate(source->id);
+   if (switch_rate)
+      return rr_audio_graph_listen_bus(switch_rate, mix) != NULL;
    const gboolean named_source = !strcmp(source->id, "decoder.rx") ||
        !strcmp(source->id, "local.ui.sounds") ||
        !strcmp(source->id, "local.ui.sounds.hq");
@@ -7539,8 +7545,6 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    if (g_str_has_prefix(source->id, "osc.") || g_str_has_prefix(source->id, "soundboard.")) {
       return !strcmp(mix, "local.mix.rx.lq") || !strcmp(mix, "local.mix.rx.hq");
    }
-   if (routing_switch_outlet_rate(source->id))
-      return rr_audio_graph_listen_bus(routing_switch_outlet_rate(source->id), mix) != NULL;
    return rr_audio_graph_listen_bus(source->downstream_rate_hz ? source->downstream_rate_hz : source->rate_hz, mix) != NULL;
 }
 
@@ -17981,10 +17985,27 @@ static char *routing_control_target_caption(const char *id) {
       default: kind = "Audio Block"; break;
       }
    }
+   /* Other blocks often publish an on-screen device/effect title in rig.
+    * Use that before falling back to the machine ID; never change the ID
+    * returned as the GTK combo box's stable value. */
+   const char *display = NULL;
+   if (!kind && graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->node_count; ++i) {
+         const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+         if (!strcmp(node->id, id)) {
+            if (node->rig[0] && strcmp(node->rig, id))
+               display = node->rig;
+            break;
+         }
+      }
+   }
+   if (!kind && !display && g_str_has_prefix(id, "proc.lv2."))
+      display = "LV2 Effect";
    char *caption = user && *user ?
-      g_strdup_printf("%s%s%s  (%s)", user, kind ? " · " : "",
-                      kind ? kind : "", id) :
-      kind ? g_strdup_printf("%s  (%s)", kind, id) : g_strdup(id);
+      g_strdup_printf("%s%s%s  (%s)", user, kind || display ? " · " : "",
+                      kind ? kind : display ? display : "", id) :
+      kind || display ? g_strdup_printf("%s  (%s)",
+                       kind ? kind : display, id) : g_strdup(id);
    g_free(user);
    return caption;
 }
