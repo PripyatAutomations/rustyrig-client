@@ -814,6 +814,9 @@ static void pb_stop(void) {
    if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
 }
 #endif
+#ifndef RR_HAVE_RRPB
+bool rr_audio_utility_reload_tx_busy(void) { return false; }
+#endif
 bool rr_audio_utility_plugins_reload(void) {
 #ifdef RR_HAVE_RRPB
    /* Even a GTK caller must let the graph-owner context perform the swap. */
