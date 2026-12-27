@@ -2143,6 +2143,8 @@ static void routing_logic_page_fill(uint32_t select_id) {
    }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
                              "__manage_pages__", "Manage Pages…");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
+                             "__add_page__", "+ Add Page…");
    g_free(items);
    g_free(pages);
    routing_logic_pages_filling = FALSE;
@@ -2155,6 +2157,11 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    }
    const gchar *selected_id = gtk_combo_box_get_active_id(combo);
    if (!selected_id) return;
+   if (!strcmp(selected_id, "__add_page__")) {
+      routing_logic_page_fill(rr_logic_canvas_get_page());
+      routing_logic_page_edit(NULL, GINT_TO_POINTER(1));
+      return;
+   }
    if (!strcmp(selected_id, "__edit_page__") ||
        !strcmp(selected_id, "__delete_page__") ||
        !strcmp(selected_id, "__manage_pages__")) {
@@ -3029,9 +3036,16 @@ static gboolean routing_marks_release_event(GdkEventButton *e) {
 static void routing_select_all_blocks(void);
 static void routing_graph_clear_selection(void);
 static gboolean routing_keyboard_navigation(GdkEventKey *event);
+static void routing_find_block_clicked(GtkButton *button, gpointer unused);
 static gboolean routing_marks_key_action(GtkWidget *w, GdkEventKey *e, gpointer unused) {
    (void)w;
    (void)unused;
+   if (((e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)) == GDK_CONTROL_MASK &&
+        (e->keyval == GDK_KEY_f || e->keyval == GDK_KEY_F)) ||
+       (e->keyval == GDK_KEY_F3 && !(e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)))) {
+      routing_find_block_clicked(NULL,NULL);
+      return TRUE;
+   }
    const rrui_gtk_patch_key_action_t shortcut = rrui_gtk_patch_key_action(e);
    if (shortcut == RRUI_GTK_PATCH_KEY_SELECT_ALL) {
       routing_select_all_blocks();
@@ -27954,11 +27968,6 @@ void gtk_audio_graph_present(void) {
       g_object_add_weak_pointer(G_OBJECT(routing_schematic_export_button),
          (gpointer *)&routing_schematic_export_button);
       
-      GtkWidget *pages_button = gtk_button_new_from_icon_name(
-         "list-add-symbolic", GTK_ICON_SIZE_BUTTON);
-      gtk_widget_set_tooltip_text(pages_button, "Add a routing page");
-      g_signal_connect(pages_button, "clicked",
-                       G_CALLBACK(routing_logic_page_edit), GINT_TO_POINTER(1));
       
       /* Both editors use precisely this composition, with separate widget
        * instances and callbacks. Only Remote provides a lock. */
@@ -27966,7 +27975,7 @@ void gtk_audio_graph_present(void) {
          .files=profiles_button,.splices=copy_wiring,.auto_layout=auto_layout,
          .settings=gear,.history=history_button,.add=add_button,
          .find=find_button,.photo=photo_button,.refresh=refresh_button,.view=view_selector,
-         .pages=routing_logic_pages_combo,.page_menu=pages_button,
+         .pages=routing_logic_pages_combo,.page_menu=NULL,
          .undo_clicked=G_CALLBACK(routing_history_clicked),
          .redo_clicked=G_CALLBACK(routing_history_clicked)
       };
