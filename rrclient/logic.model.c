@@ -14,6 +14,85 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+#include <rrpb/loader.h>
+/* This generation remains leased for the lifetime of the host process.
+ * Reload will move the lease only under an explicit graph callback barrier;
+ * never release a module while a published copy can call into it. */
+static rrpb_registry *logic_module_registry;
+static rrpb_lease *logic_module_lease;
+static const rrpb_control_api_v1 *logic_module_api;
+static bool logic_module_scan_attempted;
+static bool logic_module_eval(void *user, rr_gate_kind_t kind, unsigned pins,
+   const rr_voltage_wire_t *wires, size_t wire_count, double threshold,
+   size_t frames, float *scratch, rr_voltage_signal_t *out) {
+   const rrpb_control_api_v1 *api=user;
+   static const char *const kinds[]={"gate:AND","gate:OR","gate:XOR",
+      "gate:NOT","gate:NAND","gate:NOR","gate:XNOR"};
+   if(!out)return false;
+   *out=rr_voltage_boolean(false,false);
+   bool sampled=false,ok=false;
+   unsigned present=0;
+   if(!api || !api->evaluate || (unsigned)kind>=G_N_ELEMENTS(kinds) ||
+      (kind==RR_GATE_NOT ? pins!=1 : pins<2 || pins>32) ||
+      !wires || !wire_count || !frames ||
+      threshold!=RR_VOLTAGE_LOGIC_THRESHOLD)goto failed;
+   for(size_t w=0;w<wire_count;w++) {
+      const rr_voltage_wire_t *v=&wires[w];
+      if(v->pin>=pins || !v->signal.valid ||
+         (v->signal.samples &&
+          (v->signal.sample_count<frames || !isfinite(v->signal.scale))))
+         goto failed;
+      present|=1u<<v->pin;
+      sampled|=v->signal.samples!=NULL;
+   }
+   if(present!=(pins==32 ? ~0u : (1u<<pins)-1u) ||
+      (sampled && !scratch))goto failed;
+   double result=0.;
+   for(size_t frame=0;frame<(sampled?frames:1);frame++) {
+      double levels[32]={0.};
+      for(size_t w=0;w<wire_count;w++) {
+         double value=0.;
+         if(!rr_voltage_read(&wires[w].signal,frame,&value))goto failed;
+         levels[wires[w].pin]=fmax(levels[wires[w].pin],value);
+      }
+      if(!api->evaluate(kinds[kind],levels,pins,&result) ||
+         !isfinite(result))goto failed;
+      if(sampled)scratch[frame]=(float)result;
+   }
+   *out=sampled ? rr_voltage_samples(scratch,frames,1.) :
+      rr_voltage_constant(true,result);
+   ok=true;
+failed:
+   if(!ok && scratch)for(size_t i=0;i<frames;i++)scratch[i]=0.f;
+   return ok;
+}
+static void logic_module_bind(rr_control_graph_t *graph) {
+   if(!graph)return;
+   if(!logic_module_scan_attempted) {
+      logic_module_scan_attempted=true;
+      logic_module_registry=rrpb_registry_new(NULL);
+      if(logic_module_registry) {
+         unsigned rejected=0;
+         rrpb_registry_scan(logic_module_registry,RRPB_MODULE_DIR,&rejected);
+         logic_module_lease=rrpb_registry_acquire(logic_module_registry,"gate:AND");
+         if(logic_module_lease) {
+            logic_module_api=rrpb_lease_control(logic_module_lease);
+            if(!logic_module_api || !logic_module_api->evaluate) {
+               rrpb_lease_release(logic_module_lease);
+               logic_module_lease=NULL;
+               logic_module_api=NULL;
+            }
+         }
+      }
+   }
+   if(logic_module_api)
+      rr_control_graph_set_gate_processor(graph,logic_module_eval,
+                                          (void *)logic_module_api);
+}
+#else
+static void logic_module_bind(rr_control_graph_t *graph) {(void)graph;}
+#endif
 #define LOGIC_STORE "audio.graph.control.v2"
 gate_view_t rr_logic_blocks[MAX_UI_GATES];
 wire_view_t rr_logic_wires[MAX_UI_WIRES];
@@ -33,6 +112,7 @@ typedef struct {
 static logic_live_source_t logic_live_sources[RR_CONTROL_MAX_SOURCES];
 
 static void logic_publish_runtime(void) {
+   logic_module_bind(rr_logic_model);
    rr_control_graph_t *fresh = rr_control_graph_copy(rr_logic_model);
    G_LOCK(logic_runtime);
    if (fresh) {
