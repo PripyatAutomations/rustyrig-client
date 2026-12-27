@@ -3605,6 +3605,9 @@ static double graph_node_press_x, graph_node_press_y;
 static gboolean graph_node_moved;
 /* Selection is keyed by stable graph node identity so refreshing the snapshot cannot silently select a different block at the same index. A group's wires move
  * automatically: they are drawn from node positions. */
+/* Selection is graph-identity based; socket-only child nodes inherit the
+ * parent's identity before their rendering aliases are resolved. */
+static const char *routing_visual_id(const char *id, char out[64]);
 static GHashTable *graph_selection;
 static double graph_drag_start_node_x, graph_drag_start_node_y;
 static double graph_group_origin_x[RR_AUDIO_GRAPH_MAX_NODES];
