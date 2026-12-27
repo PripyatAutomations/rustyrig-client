@@ -3611,7 +3611,9 @@ static double graph_group_origin_x[RR_AUDIO_GRAPH_MAX_NODES];
 static double graph_group_origin_y[RR_AUDIO_GRAPH_MAX_NODES];
 static gboolean graph_group_member[RR_AUDIO_GRAPH_MAX_NODES];
 static gboolean routing_graph_is_selected(const char *id) {
-   return graph_selection && g_hash_table_contains(graph_selection, id);
+   char visual[64];
+   id=routing_visual_id(id,visual);
+   return graph_selection && id && g_hash_table_contains(graph_selection,id);
 }
 static gboolean routing_logic_selected(const char *id, gpointer user) {
    (void)user;
@@ -3619,6 +3621,11 @@ static gboolean routing_logic_selected(const char *id, gpointer user) {
 }
 
 static void routing_graph_select(const char *id, gboolean selected) {
+   /* Outlet identities represent sockets on their parent's switch.
+    * Find Block and scripted selection must never select a phantom face. */
+   char visual[64];
+   id=routing_visual_id(id,visual);
+   if (!id || !*id) return;
    if (!graph_selection) {
       graph_selection = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    }
@@ -22537,6 +22544,7 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
    for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
       if (!routing_pcm_node_visible(n) ||
+          routing_switch_outlet(n->id,NULL,NULL) ||
           (routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"))) {
          continue;
       }
