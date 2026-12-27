@@ -21623,8 +21623,9 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
          routing_creation_point(&x, &y);
          char left[RRS_PATCH_NAME_MAX], right[RRS_PATCH_NAME_MAX];
          if (rrui_trunk_create(routing_trunk_graph, rr_logic_canvas_get_page(), MAX(0., x), MAX(0., y), left, right)) {
+            /* Both halves stay provisional until the placement click.
+             * Never persist either half just because Add was selected. */
             g_strlcpy(routing_trunk_selected, left, sizeof(routing_trunk_selected));
-            routing_trunks_save();
          }
       }
    } else if (!strcmp(kind, "effect")) {
