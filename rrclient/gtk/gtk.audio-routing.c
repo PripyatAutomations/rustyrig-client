@@ -8110,7 +8110,8 @@ static gboolean routing_link_invalid(const rr_audio_graph_snapshot_t *g,
    const rr_ag_view_node_t *a=&g->nodes[link->src];
    const rr_ag_view_node_t *b=&g->nodes[link->dst];
    if(a->health==RR_AG_STOPPED || a->health==RR_AG_FAILED ||
-      b->health==RR_AG_STOPPED || b->health==RR_AG_FAILED)
+      b->health==RR_AG_STOPPED || b->health==RR_AG_FAILED ||
+      graph_missing_since[link->src] || graph_missing_since[link->dst])
       return TRUE;
    /* Control, PTT and numbers cannot be invalidated by PCM rates. */
    return link->kind==RR_AG_NORMAL &&
