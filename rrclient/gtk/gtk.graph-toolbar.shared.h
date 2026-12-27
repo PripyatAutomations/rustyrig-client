@@ -92,11 +92,21 @@ static void rr_gtk_graph_context_movement(GtkCheckMenuItem *item,gpointer data) 
    const char *mode=data;
    rrclient_database_setting_set("ui.patchbay.panning.obstacle-mode",mode);
 }
+static gboolean rr_gtk_graph_context_show_settings_idle(gpointer data) {
+   GtkWidget *gear=data;
+   if(GTK_IS_MENU_BUTTON(gear) && gtk_widget_get_mapped(gear))
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(gear),TRUE);
+   return G_SOURCE_REMOVE;
+}
 static void rr_gtk_graph_context_open_settings(GtkMenuItem *item,gpointer data) {
    (void)item;
    GtkWidget *gear=data;
+   /* Defer until GtkMenu releases its grab; otherwise the gear popover can
+    * open underneath the context menu and immediately dismiss itself. */
    if(GTK_IS_MENU_BUTTON(gear))
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(gear),TRUE);
+      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+         rr_gtk_graph_context_show_settings_idle,
+         g_object_ref(gear),g_object_unref);
 }
 static inline void rr_gtk_graph_canvas_settings_append(GtkWidget *menu,GtkWidget *gear) {
    if(!GTK_IS_MENU_SHELL(menu) || !GTK_IS_MENU_BUTTON(gear))return;
