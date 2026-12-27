@@ -767,6 +767,8 @@ static void pb_clear_slot(unsigned slot) {
 static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
    const char *type=kind=='V' ? "rr-core:dsp/speech-detector" :
+                    kind=='S' ? "rr-core:audio/squelch" :
+                    kind=='C' ? "rr-core:audio/cng" :
                     kind=='l' ? "rr-core:filter/low-pass" :
                     kind=='b' ? "rr-core:filter/band-pass" :
                     kind=='h' ? "rr-core:filter/high-pass" : NULL;
@@ -794,6 +796,24 @@ static bool pb_process_speech(unsigned slot,const float *in,float *out,
       if(api && api->process(p->instance,in,out,frames,0.f) &&
          api->get_number && api->get_number(p->instance,"score",&value) &&
          isfinite(value)) {*score=(float)value;processed=true;}
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
+}
+static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
+                                   size_t frames,float control,
+                                   bool comfort,double level_db) {
+   bool processed=false;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || (comfort && !isfinite(level_db)))return false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && (!comfort || (api->set_number &&
+         api->set_number(p->instance,"level_db",level_db))) &&
+         api->process(p->instance,in,out,frames,control))
+         processed=true;
    }
    g_mutex_unlock(&pb_mutex);
    return processed;
