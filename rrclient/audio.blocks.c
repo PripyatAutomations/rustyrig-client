@@ -9,6 +9,7 @@
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.h>
 #include <rrclient/roomtx.h>
+#include <rrclient/roomvoice.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/audio.engine.h>
 #include <rrclient/logic.model.h>
@@ -630,7 +631,7 @@ static bool pb_deferred_reload;
 extern bool ptt_active;
 static bool pb_tx_ongoing(void) {
    return ptt_active || rr_local_modem_tx_in_progress() ||
-          rr_roomtx_any_ptt_asserted();
+          rr_roomtx_any_ptt_asserted() || rrclient_roomvoice_ptt_requested();
 }
 static gboolean pb_deferred_tick(gpointer unused);
 static void pb_schedule_deferred(void) {
