@@ -8729,7 +8729,7 @@ static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
    server_audio_view_build(&inserted);
    gboolean armed=FALSE;
    for(guint n=0;n<inserted.count;n++) {
-      if(!strcmp(inserted.nodes[n].id,id)) {
+      if(inserted.ids && inserted.ids[n] && !strcmp(inserted.ids[n],id)) {
          audio_place_begin(n,before,was_dirty);
          armed=audio_place_active;
          break;
