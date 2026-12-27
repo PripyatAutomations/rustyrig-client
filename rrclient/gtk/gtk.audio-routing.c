@@ -8733,9 +8733,15 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                                   other->downstream_rate_hz : other->rate_hz;
       gboolean pcm = !utility_boolean &&
                      (graph_drag_mixer || routing_trunk_port_signal(origin, graph_drag_channel, FALSE, NULL) == RR_SIGNAL_PCM) &&
-                     (rr_audio_graph_pcm_output(other) || af_bus_tap) &&
+                     (rr_audio_graph_pcm_output(other) || af_bus_tap ||
+                      /* A disconnected SDR still has a stable saved PCM
+                       * outlet. Allow pre-wiring the Output Switch without
+                       * pretending the capture engine is already running. */
+                      (info.kind == 'Z' && other->type == RR_AG_SOURCE &&
+                       g_str_has_prefix(other->id, "local.sdr."))) &&
                      (af_view ? (source_rate >= 8000 && source_rate <= 192000)
-                              : flexible ? (source_rate == 16000 || source_rate == 44100 || source_rate == 48000)
+                              : flexible ? (source_rate == 16000 || source_rate == 44100 || source_rate == 48000 ||
+                                            (info.kind == 'Z' && !source_rate))
                               : hq_switch_input ||
                                 (inline_pcm && source_rate == info.rate_hz) ||
                                 (!inline_pcm && source_rate == 16000)) &&
