@@ -19,6 +19,10 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#ifdef RR_HAVE_RRPB
+#include <rrpb/handoff.h>
+#include <rrpb/watch.h>
+#endif
 
 typedef struct {
    rr_audio_utility_info_t info;
@@ -610,6 +614,90 @@ static void util_save_num(unsigned slot, const char *name, float value) {
 static void util_id(unsigned slot, char *id, size_t size) {
    g_snprintf(id, size, "proc.utility.%u", slot);
 }
+#ifdef RR_HAVE_RRPB
+/* Plugin-owned VAD state. This lock is the quiescence barrier for ALL
+ * native speech callbacks and instances; the rest of the routing graph and
+ * its persisted wires remain untouched.
+ */
+static rrpb_registry *pb_registry;
+static rrpb_watch *pb_watcher;
+static rrpb_live_block pb_slots[RR_AUDIO_UTILITY_MAX];
+static char pb_ids[RR_AUDIO_UTILITY_MAX][64];
+static GMutex pb_mutex;
+static bool pb_suspend(void *user) { (void)user; g_mutex_lock(&pb_mutex); return true; }
+static void pb_resume(void *user) { (void)user; g_mutex_unlock(&pb_mutex); }
+static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
+   (void)user;
+   if (!pb_registry) return;
+   const rrpb_graph_barrier barrier={pb_suspend,pb_resume,NULL};
+   char *error=NULL;
+   int n=rrpb_registry_handoff(pb_registry,pb_slots,RR_AUDIO_UTILITY_MAX,
+                               &barrier,&error);
+   if(n < 0) Log(LOG_INFO,"audio.plugins","Native block reload deferred: %s",
+                 error?error:"migration incompatible");
+   else if(n || rejected) Log(LOG_INFO,"audio.plugins",
+                 "Native modules added=%u rejected=%u swapped=%d",
+                 added,rejected,n);
+   g_free(error);
+   if(n > 0) rrpb_registry_collect(pb_registry);
+}
+static void pb_start(void) {
+   if(pb_registry) return;
+   pb_registry=rrpb_registry_new(NULL);
+   if(!pb_registry)return;
+   unsigned rejected=0;
+   rrpb_registry_scan(pb_registry,RRPB_MODULE_DIR,&rejected);
+   GError *error=NULL;
+   pb_watcher=rrpb_watch_new(pb_registry,RRPB_MODULE_DIR,pb_on_modules,NULL,&error);
+   if(error) { Log(LOG_INFO,"audio.plugins","Patchbay watch: %s",error->message);
+               g_error_free(error); }
+}
+static void pb_clear_slot(unsigned slot) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX)return;
+   g_mutex_lock(&pb_mutex);
+   rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance)
+      rrpb_lease_runtime(p->lease)->destroy(p->instance);
+   rrpb_lease_release(p->lease);
+   memset(p,0,sizeof(*p));
+   g_mutex_unlock(&pb_mutex);
+}
+static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
+   pb_clear_slot(slot);
+   if(!pb_registry || kind!='V')return;
+   g_mutex_lock(&pb_mutex);
+   rrpb_live_block *p=&pb_slots[slot-1];
+   util_id(slot,pb_ids[slot-1],sizeof(pb_ids[slot-1]));
+   p->type_id="rr-core:dsp/speech-detector";
+   p->config=(rr_block_plugin_instance_v1_t){pb_ids[slot-1],rate,1};
+   p->lease=rrpb_registry_acquire(pb_registry,p->type_id);
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+   if(api)p->instance=api->create(p->type_id,&p->config);
+   if(!p->instance){rrpb_lease_release(p->lease);memset(p,0,sizeof(*p));}
+   g_mutex_unlock(&pb_mutex);
+}
+static bool pb_process_speech(unsigned slot,const float *in,float *out,
+                              size_t frames,float *score) {
+   bool processed=false;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX)return false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      double value=0.;
+      if(api && api->process(p->instance,in,out,frames,0.f) &&
+         api->get_number && api->get_number(p->instance,"score",&value) &&
+         isfinite(value)) {*score=(float)value;processed=true;}
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
+}
+static void pb_stop(void) {
+   if(pb_watcher){rrpb_watch_free(pb_watcher);pb_watcher=NULL;}
+   for(unsigned i=1;i<=RR_AUDIO_UTILITY_MAX;i++)pb_clear_slot(i);
+   if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
+}
+#endif
 /* One registered PCM producer per outlet. Selection affects delivery, never
  * persisted graph wiring or the identity of downstream modem inputs. */
 bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
@@ -898,6 +986,9 @@ static unsigned recorder_channel_choose(unsigned slot, unsigned preferred) {
    return 0;
 }
 static void util_init_slot(unsigned slot, char kind, unsigned rate) {
+#ifdef RR_HAVE_RRPB
+   pb_init_slot(slot,kind,rate);
+#endif
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
    g_mutex_init(&u->input_src_lock);
@@ -3379,6 +3470,9 @@ static bool utility_property_resolve(const char *id,void *user,rr_block_property
    return true;
 }
 void rr_audio_utility_init(void) {
+#ifdef RR_HAVE_RRPB
+   pb_start();
+#endif
    if(!utility_property_registration)
       utility_property_registration=rr_block_property_register(utility_property_resolve,NULL);
    utility_restoring = true;
@@ -3593,6 +3687,9 @@ void rr_audio_utility_init(void) {
    }
 }
 void rr_audio_utility_stop(void) {
+#ifdef RR_HAVE_RRPB
+   pb_stop();
+#endif
    if (noise_timer) {
       g_source_destroy(noise_timer);
       g_source_unref(noise_timer);
