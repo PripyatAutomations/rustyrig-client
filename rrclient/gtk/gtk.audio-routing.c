@@ -4627,7 +4627,7 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
          face.compound_height = MAX(282., 238. + 30. * shown);
       } else if (info.kind == 'J') {
          face.trunk_rows = 1;
-         face.compound_height = MAX(282., 238. + 30. *
+         face.compound_height = MAX(168., 108. + 30. *
                                     MAX(1u, count - 1));
       }
       face.shape=rr_audio_utility_radio_view(info.kind) ||
@@ -10095,7 +10095,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                nodes[i].compound_height = MAX(282., 238. + 30. * shown);
             } else if (info.kind == 'J') {
                nodes[i].trunk_rows = 1;
-               nodes[i].compound_height = MAX(282., 238. + 30. *
+               nodes[i].compound_height = MAX(168., 108. + 30. *
                                              MAX(1u, nodes[i].port_count - 1));
             }
             /* Observe effective runtime values, never rename the actual
