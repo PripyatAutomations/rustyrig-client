@@ -255,8 +255,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          .gain_slider = port->signal_type == RR_SIGNAL_PCM &&
             ((((node->type == RR_AG_SOURCE && !node->read_only) ||
                node->type == RR_AG_MIXER) && port->output) ||
-             (node->type == RR_AG_SINK ||
-              (node->type == RR_AG_PROCESSOR && !strcmp(node->id, "local.resample.rx.hq"))) && !port->output),
+             ((node->type == RR_AG_SINK ||
+               (node->type == RR_AG_PROCESSOR && !strcmp(node->id, "local.resample.rx.hq"))) &&
+              !port->output)),
          .socket_id = port->socket_id,
          .disabled = sdr_iq_port && !iq_active,
          .allow_inactive_patch = sdr_iq_port,
@@ -12375,7 +12376,8 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
             gtk_menu_shell_append(GTK_MENU_SHELL(menu),activate);
             Log(LOG_DEBUG,"gtk.routing","Inactive oscillator %s: offering configuration-based activation",n->id);
          }
-         unsigned slot=0;
+         /* Reuse the slot declared for the oscillator restoration above. */
+         slot=0;
          char tail=0;
          rr_audio_utility_info_t existing={0};
          if(sscanf(n->id,"proc.utility.%u%c",&slot,&tail)==1 &&
@@ -25354,6 +25356,11 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
                return RR_SIGNAL_SPECTRUM;
             case RR_GTK_GRAPH_SIGNAL_TEXT:
                return RR_SIGNAL_STRING;
+            case RR_GTK_GRAPH_SIGNAL_MESSAGE:
+               /* No graph message signal ID has been advertised by this
+                * adapter yet. Reject the port rather than treating an
+                * RPC/event payload as audio or a string. */
+               return 0;
          }
       }
       return 0;
