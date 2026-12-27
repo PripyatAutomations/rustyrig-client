@@ -8,6 +8,8 @@
 #include <rrscript/host.h>
 #include <rrclient/audio.h>
 #include <rrclient/audio.blocks.h>
+#include <rrclient/rrclient.h>
+#include <rrclient/audio.blocks.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/sercom.h>
 #include <rrclient/database.h>
@@ -131,7 +133,14 @@ typedef struct {
 } logic_reload_context_t;
 static bool logic_reload_suspend(void *opaque) {
    (void)opaque;
-   G_LOCK(logic_runtime);
+   /* Same PTT policy as DSP module handoff: never change a running
+    * control provider during local/modem/remote-room transmission. */
+   if(rr_audio_utility_reload_tx_busy() || !G_TRYLOCK(logic_runtime))
+      return false;
+   if(rr_audio_utility_reload_tx_busy()) {
+      G_UNLOCK(logic_runtime);
+      return false;
+   }
    return true;
 }
 static void logic_reload_resume(void *opaque) {
@@ -150,6 +159,10 @@ bool rr_logic_module_reload(char **error) {
       return false;
    }
    logic_module_bind(rr_logic_model);
+   if(rr_audio_utility_reload_tx_busy()) {
+      if(error)*error=g_strdup("Active PTT/TX: deferred until idle");
+      return false;
+   }
    if(!logic_module_registry) {
       if(error)*error=g_strdup("Unable to initialize the patchbay module registry");
       return false;
@@ -173,7 +186,19 @@ bool rr_logic_module_reload(char **error) {
          return false;
       }
       rrclient_ptt_reload_inhibit(true);
-      G_LOCK(logic_runtime);
+      if(!G_TRYLOCK(logic_runtime)) {
+         rrclient_ptt_reload_inhibit(false);
+         rrpb_lease_release(new_lease);
+         if(error)*error=g_strdup("Logic graph is busy; retry after callbacks drain");
+         return false;
+      }
+      if(rr_audio_utility_reload_tx_busy()) {
+         G_UNLOCK(logic_runtime);
+         rrclient_ptt_reload_inhibit(false);
+         rrpb_lease_release(new_lease);
+         if(error)*error=g_strdup("PTT became active before module handoff");
+         return false;
+      }
       logic_module_lease=new_lease;
       logic_module_api=api;
       G_UNLOCK(logic_runtime);
@@ -210,6 +235,44 @@ bool rr_logic_module_reload(char **error) {
    if(error)*error=g_strdup("Patchbay module SDK unavailable in this build");
    return false;
 #endif
+}
+
+/* UI callers only queue work. The core owner retries while PTT is
+ * asserted, reusing the same TX guard as native DSP module replacement.
+ * Never block the GTK thread or swap a live callback from a menu handler. */
+static guint logic_reload_retry_id;
+static gboolean logic_reload_attempt_on_core(gpointer unused) {
+   (void)unused;
+   if(rr_audio_utility_reload_tx_busy()) return G_SOURCE_CONTINUE;
+   char *error=NULL;
+   bool ok=rr_logic_module_reload(&error);
+   if(!ok && error && strstr(error,"busy; retry")) {
+      g_free(error);
+      return G_SOURCE_CONTINUE;
+   }
+   if(ok)g_message("Patchbay logic: module scan/reload completed");
+   else g_warning("Patchbay logic: module reload failed: %s",
+                  error?error:"unknown error");
+   g_free(error);
+   logic_reload_retry_id=0;
+   return G_SOURCE_REMOVE;
+}
+static gboolean logic_reload_queue_on_core(gpointer unused) {
+   (void)unused;
+   if(logic_reload_retry_id)return G_SOURCE_REMOVE;
+   GMainContext *core=rrclient_core_context();
+   if(!core)return G_SOURCE_REMOVE;
+   GSource *retry=g_timeout_source_new(250);
+   g_source_set_callback(retry,logic_reload_attempt_on_core,NULL,NULL);
+   logic_reload_retry_id=g_source_attach(retry,core);
+   g_source_unref(retry);
+   return G_SOURCE_REMOVE;
+}
+bool rr_logic_module_reload_request(void) {
+   GMainContext *core=rrclient_core_context();
+   if(!core)return false;
+   g_main_context_invoke(core,logic_reload_queue_on_core,NULL);
+   return true;
 }
 
 typedef struct {
