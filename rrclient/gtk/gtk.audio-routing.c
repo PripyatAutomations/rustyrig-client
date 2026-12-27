@@ -11098,12 +11098,51 @@ static GdkPixbuf *routing_graph_photo(GtkWidget *canvas) {
       sqrt(36000000./(width*height))));
    const int w=MAX(1,(int)ceil(width*photo_scale));
    const int h=MAX(1,(int)ceil(height*photo_scale));
-   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+   /* The live drawing area may inherit a transparent CSS background from
+    * its window. PNG viewers then show white through our grid. Flatten the
+    * full-page photograph against the actual GTK theme instead. A custom
+    * per-page color is still drawn by routing_page_background_draw(). */
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_RGB24,w,h);
    if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
       cairo_surface_destroy(surface);
       return NULL;
    }
    cairo_t *cr=cairo_create(surface);
+   /* Paint an opaque CSS-resolved base before exporting any graph content.
+    * Drawing areas may be transparent; climb to the first styled ancestor
+    * with a real background. GTK themes may change without restarting. */
+   GdkRGBA backdrop = {0};
+   gboolean have_backdrop = FALSE;
+   for (GtkWidget *theme_widget = canvas; theme_widget;
+        theme_widget = gtk_widget_get_parent(theme_widget)) {
+      GtkStyleContext *style = gtk_widget_get_style_context(theme_widget);
+      GdkRGBA color = {0};
+      gtk_style_context_get_background_color(style,
+         gtk_style_context_get_state(style), &color);
+      if (color.alpha > .001) {
+         backdrop = color;
+         have_backdrop = TRUE;
+         break;
+      }
+   }
+   if (!have_backdrop) {
+      gboolean dark = FALSE;
+      GtkSettings *settings = gtk_widget_get_settings(canvas);
+      if (settings)
+         g_object_get(settings, "gtk-application-prefer-dark-theme", &dark, NULL);
+      backdrop = dark ?
+         (GdkRGBA){.red=.11,.green=.12,.blue=.14,.alpha=1.} :
+         (GdkRGBA){.red=.91,.green=.92,.blue=.93,.alpha=1.};
+   }
+   /* Cairo RGB24 stores the composed result without an alpha channel.
+    * Normalize a partially-transparent CSS color over the GTK base. */
+   const double alpha = CLAMP(backdrop.alpha, 0., 1.);
+   const double fallback = .5;
+   cairo_set_source_rgb(cr,
+      backdrop.red * alpha + fallback * (1. - alpha),
+      backdrop.green * alpha + fallback * (1. - alpha),
+      backdrop.blue * alpha + fallback * (1. - alpha));
+   cairo_paint(cr);
    const double old_scale=graph_scale, old_offset_x=graph_offset_x,
       old_offset_y=graph_offset_y, old_pan_x=graph_pan_x, old_pan_y=graph_pan_y;
    routing_photo_export=TRUE;
