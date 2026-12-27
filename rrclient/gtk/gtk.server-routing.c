@@ -13306,7 +13306,7 @@ static bool srvrouting_hotkey_handler(const char *id,void *input,void *data) {
 }
 /* The same finder UI, populated from this host's staged graph. */
 static void server_find_block_clicked(GtkButton *button, gpointer unused) {
-   (void)button; (void)unused;
+   (void)button;
    if (!audio_document || !audio_loaded || !GTK_IS_WIDGET(audio_canvas)) {
       return;
    }
@@ -13344,7 +13344,9 @@ static void server_find_block_clicked(GtkButton *button, gpointer unused) {
    }
    audio_active_page = original;
    guint page = original;
-   char *id = rr_gtk_find_block_dialog(audio_canvas, "Find Block — SrvRouting", store, page, &page);
+   char *id = GPOINTER_TO_INT(unused) ?
+      rr_gtk_find_block_next(audio_canvas, store, page, &page) : NULL;
+   if (!id) id = rr_gtk_find_block_dialog(audio_canvas, "Find Block — SrvRouting", store, page, &page);
    g_object_unref(store);
    if (id && owner == graph_editor_active && audio_loaded && audio_document) {
       GtkWidget *selector = g_object_get_data(G_OBJECT(audio_canvas), "rr-find-view-selector");
@@ -13417,7 +13419,8 @@ static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer u
         (event->keyval == GDK_KEY_f || event->keyval == GDK_KEY_F)) ||
        (event->keyval == GDK_KEY_F3 &&
         !(event->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)))) {
-      server_find_block_clicked(NULL,NULL);
+      server_find_block_clicked(NULL,
+         GINT_TO_POINTER(event->keyval == GDK_KEY_F3));
       return TRUE;
    }
    if (rr_gtk_block_placement_key(&audio_place, event)) {
