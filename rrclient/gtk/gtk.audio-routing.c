@@ -21667,8 +21667,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    GtkWidget *control = gtk_combo_box_text_new_with_entry();
    GtkWidget *output = gtk_combo_box_text_new();
    GtkWidget *rate = gtk_combo_box_text_new();
-   if (kind == 'R') {
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "auto", "Automatic (HQ sink clock)");
+   if (kind == 'R' || kind == 'F') {
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "auto",
+         kind == 'F' ? "Auto (follow input PCM clock)" : "Automatic (HQ sink clock)");
    } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
               (RR_AG_RATE_441K | RR_AG_RATE_48K)) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "source",
@@ -21808,7 +21809,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    unsigned row = 0;
    if (clocked) {
       if (!existing) {
-         if (kind == 'R') {
+         if (kind == 'R' || kind == 'F') {
             gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "auto");
          } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
                     (RR_AG_RATE_441K | RR_AG_RATE_48K)) {
@@ -21817,9 +21818,14 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       }
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'R' ? "Output sample rate:" : mixer ? "Mixer sample rate:" : "Processor PCM rate:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), rate, 1, row++, 1, 1);
-      gtk_widget_set_sensitive(rate, !existing);
+      /* Beep Buster can stage a new native-rate module and migrate its
+       * output stream without deleting the node or its saved wires. */
+      gtk_widget_set_sensitive(rate, !existing || kind == 'F');
       GtkWidget *rate_note = gtk_label_new(
          kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
+         : kind == 'F' ? "Auto follows the incoming PCM clock (16/44.1/48 kHz). "
+                          "Changing an existing block preserves its pins and wires; "
+                          "the new DSP and stream clock are staged before publication."
          : mixer ? "Connect and remove individual inputs on the canvas."
                  : "Native FX use their selected clock; incompatible inputs receive a prepared automatic SRC.");
       gtk_label_set_line_wrap(GTK_LABEL(rate_note), TRUE);
@@ -21930,7 +21936,10 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          0, row++, 2, 1);
    }
    GtkWidget *note =
-      gtk_label_new(clocked ? "PCM clock is selected at creation. No implicit TX or PTT." : "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
+      gtk_label_new(kind == 'F' ?
+         "Beep Buster accepts native HQ mono PCM; Auto tracks its wired source. No implicit TX or PTT." :
+         clocked ? "PCM clock is selected at creation. No implicit TX or PTT." :
+                   "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
    gtk_grid_attach(GTK_GRID(grid), note, 0, row, 2, 1);
    gtk_widget_show_all(body);
    gboolean ok = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT;
@@ -21959,7 +21968,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                         strcmp(rate_choice, "auto") ?
                         (float)g_ascii_strtod(rate_choice, NULL) : 0.f
             };
-            if (rate_choice && !strcmp(rate_choice, "source"))
+            if (rate_choice &&
+                (!strcmp(rate_choice, "source") ||
+                 (kind == 'F' && !strcmp(rate_choice, "auto"))))
                g_strlcpy(add.source,
                   gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(source)))),
                   sizeof(add.source));
@@ -21969,6 +21980,23 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             char node_id[64];
             g_snprintf(node_id, sizeof(node_id), "proc.utility.%u", slot);
             routing_block_assign_page(node_id, rr_logic_canvas_get_page());
+         }
+         if(existing && kind=='F') {
+            const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
+            rr_audio_utility_info_t old={0};
+            if(choice && rr_audio_utility_get(existing,&old)) {
+               const gboolean automatic=!strcmp(choice,"auto");
+               const unsigned selected_rate=automatic ? old.rate_hz :
+                  (unsigned)g_ascii_strtoull(choice,NULL,10);
+               if((automatic!=old.rate_auto) ||
+                  (!automatic && selected_rate!=old.rate_hz)) {
+                  rr_audio_utility_request_t edit={
+                     .action='P',.slot=slot,.value=automatic ? 0.f : (float)selected_rate
+                  };
+                  g_strlcpy(edit.property,"rate_hz",sizeof(edit.property));
+                  rr_audio_utility_request(&edit);
+               }
+            }
          }
          GtkWidget *w = gtk_bin_get_child(GTK_BIN(source));
          const char *a = gtk_entry_get_text(GTK_ENTRY(w));
