@@ -8712,17 +8712,34 @@ static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
       y=100.+(trial/4u)*230.;
    }
    server_audio_view_clear(&occupied);
+   rr_audio_route_document_t *before=g_memdup2(audio_document,sizeof(*audio_document));
+   const gboolean was_dirty=audio_dirty;
+   if(!before)return;
    audio_history_capture();
    if(!rr_audio_route_compound_instance_add(audio_document,definition,
       audio_active_page,x,y,id,sizeof(id),reason,sizeof(reason))) {
       audio_status_set(*reason?reason:"Could not create IC instance.");
+      g_free(before);
       return;
    }
    audio_dirty=TRUE;
    audio_history_capture();
    audio_size_canvas();
+   server_audio_view_t inserted={0};
+   server_audio_view_build(&inserted);
+   gboolean armed=FALSE;
+   for(guint n=0;n<inserted.count;n++) {
+      if(!strcmp(inserted.nodes[n].id,id)) {
+         audio_place_begin(n,before,was_dirty);
+         armed=audio_place_active;
+         break;
+      }
+   }
+   server_audio_view_clear(&inserted);
+   g_free(before);
    char *message=g_strdup_printf(
-      "IC %s (%s) staged; Apply prepares its independent backend. External pins inactive.",
+      armed?"IC %s (%s): click to place; Esc cancels this new instance.":
+            "IC %s (%s) staged; Apply prepares its independent backend. External pins inactive.",
       id,definition);
    audio_status_set(message);
    g_free(message);
