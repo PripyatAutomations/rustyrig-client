@@ -19002,10 +19002,12 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       if (graph_missing_since[i]) {
          /* Persisted offline block: never confuse an absent implementation
           * with an instruction to delete the graph node or its wires. */
-         const char *provider = n->plugin_id[0] ? n->plugin_id :
-                                "(not reported by the runtime)";
-         /* The rig/callsign field is NOT a module ID. Never claim a
-          * station identity is the missing software provider. */
+         /* The PCM snapshot does not yet carry a provider ID; only LV2
+          * nodes publish their native plugin identity in rig. Do not
+          * mislabel the user's station/rig identity as a module. */
+         const char *provider =
+            g_str_has_prefix(n->id,"proc.lv2.") && n->rig[0] ?
+            n->rig : "(not reported by the runtime)";
          gchar *details = g_strdup_printf(
             "MISSING — saved block and wiring retained\\n"
             "Block: %s\\nRequired provider: %s\\n"
