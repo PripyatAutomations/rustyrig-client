@@ -801,17 +801,23 @@ static bool pb_process_speech(unsigned slot,const float *in,float *out,
    return processed;
 }
 static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
-                                   size_t frames,float control,
-                                   bool comfort,double level_db) {
+                                   size_t frames,float control,bool is_cng,
+                                   double level_db,double threshold,
+                                   bool adaptive,double offset_db,bool comfort) {
    bool processed=false;
    if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
-      !frames || (comfort && !isfinite(level_db)))return false;
+      !frames || !isfinite(threshold) || !isfinite(offset_db) ||
+      (is_cng && !isfinite(level_db)))return false;
    g_mutex_lock(&pb_mutex);
    const rrpb_live_block *p=&pb_slots[slot-1];
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-      if(api && (!comfort || (api->set_number &&
-         api->set_number(p->instance,"level_db",level_db))) &&
+      if(api && api->set_number &&
+         (is_cng || api->set_number(p->instance,"squelch_threshold",threshold)) &&
+         (!is_cng || api->set_number(p->instance,"level_db",level_db)) &&
+         api->set_number(p->instance,"adaptive",adaptive?1.:0.) &&
+         api->set_number(p->instance,"offset_db",offset_db) &&
+         api->set_number(p->instance,"comfort",comfort?1.:0.) &&
          api->process(p->instance,in,out,frames,control))
          processed=true;
    }
@@ -2830,7 +2836,9 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
 #ifdef RR_HAVE_RRPB
             if(u->info.kind=='S' || u->info.kind=='C') {
                if(!pb_process_audio_gate((unsigned)(u-utilities)+1u,
-                     samples,out,n,control,u->info.kind=='C',level))
+                     samples,out,n,control,u->info.kind=='C',level,
+                     u->info.threshold,u->info.adaptive,u->info.offset,
+                     u->info.comfort))
                   memset(out,0,n*sizeof(float));
                break;
             }
