@@ -2208,14 +2208,17 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
 static char *routing_page_background_key(uint32_t page) {
    return g_strdup_printf("audio.graph.page.%u.background", page);
 }
+static gboolean routing_photo_export;
+static double routing_photo_scale;
+static int routing_photo_width, routing_photo_height;
 static void routing_page_background_draw(cairo_t *cr) {
    char *key = routing_page_background_key(rr_logic_canvas_get_page());
    char *value = rrclient_database_setting_get(key);
    /* The page color is rendered in device pixels, before graph scaling.
     * The graphical style and validation live in librustyui. */
    if (graph_canvas) {
-      const int w=gtk_widget_get_allocated_width(graph_canvas);
-      const int h=gtk_widget_get_allocated_height(graph_canvas);
+      const int w=routing_photo_export ? routing_photo_width : gtk_widget_get_allocated_width(graph_canvas);
+      const int h=routing_photo_export ? routing_photo_height : gtk_widget_get_allocated_height(graph_canvas);
       rrui_gtk_page_background_paint(cr,value,w,h);
       rr_gtk_typed_page_tint(cr,w,h,routing_page_domain(rr_logic_canvas_get_page()),FALSE);
    }
@@ -10331,12 +10334,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    if (!projection_only) {
    double natural_w, natural_h;
    routing_graph_bounds(&natural_w, &natural_h);
-   double available_w = MAX(1, gtk_widget_get_allocated_width(widget));
-   double available_h = MAX(1, gtk_widget_get_allocated_height(widget));
+   double available_w = routing_photo_export ? routing_photo_width : MAX(1, gtk_widget_get_allocated_width(widget));
+   double available_h = routing_photo_export ? routing_photo_height : MAX(1, gtk_widget_get_allocated_height(widget));
    double fit = MIN(available_w / natural_w, available_h / natural_h);
 
    /* Keep pointer coordinates stable throughout a block drag; changes to layout bounds must not rescale the canvas mid-gesture. */
-   if (!group_dragging && !routing_trunk_drag[0] && graph_node_drag < 0 && routing_control_drag_index < 0) {
+   if (routing_photo_export) {
+      graph_scale=routing_photo_scale;
+      graph_offset_x=graph_offset_y=0.;
+   } else if (!group_dragging && !routing_trunk_drag[0] && graph_node_drag < 0 && routing_control_drag_index < 0) {
       graph_scale = MAX(0.01, MAX(.80 * gtk_ui_geometry_scale(), fit) * graph_zoom * graph_wheel_zoom);
       /* After a zoom, delete, or page change, do not leave the viewport
        * parked in empty space beyond the current content. */
@@ -11082,6 +11088,43 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
 static gboolean routing_graph_draw(GtkWidget *widget,cairo_t *cr,gpointer unused) {
    return routing_graph_render(widget,cr,unused,FALSE);
 }
+static GdkPixbuf *routing_graph_photo(GtkWidget *canvas) {
+   if (!graph_snapshot || !GTK_IS_WIDGET(canvas)) return NULL;
+   double width=0.,height=0.;
+   routing_graph_bounds(&width,&height);
+   if (!isfinite(width) || !isfinite(height) || width<=0. || height<=0.)return NULL;
+   /* Bound output memory while preserving the entire page and its aspect
+    * ratio. Never modify the zoom/pan seen by the operator. */
+   const double photo_scale=MIN(1.,MIN(8192./MAX(width,height),
+      sqrt(36000000./(width*height))));
+   const int w=MAX(1,(int)ceil(width*photo_scale));
+   const int h=MAX(1,(int)ceil(height*photo_scale));
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+   if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
+      cairo_surface_destroy(surface);
+      return NULL;
+   }
+   cairo_t *cr=cairo_create(surface);
+   const double old_scale=graph_scale, old_offset_x=graph_offset_x,
+      old_offset_y=graph_offset_y, old_pan_x=graph_pan_x, old_pan_y=graph_pan_y;
+   routing_photo_export=TRUE;
+   routing_photo_scale=photo_scale;
+   routing_photo_width=w;
+   routing_photo_height=h;
+   (void)routing_graph_render(canvas,cr,NULL,FALSE);
+   routing_photo_export=FALSE;
+   graph_scale=old_scale;
+   graph_offset_x=old_offset_x;
+   graph_offset_y=old_offset_y;
+   graph_pan_x=old_pan_x;
+   graph_pan_y=old_pan_y;
+   routing_photo_width=routing_photo_height=0;
+   cairo_destroy(cr);
+   GdkPixbuf *pixbuf=gdk_pixbuf_get_from_surface(surface,0,0,w,h);
+   cairo_surface_destroy(surface);
+   return pixbuf;
+}
+
 
 /* Mode/parameter/pin metadata is shared with the client core and TUI. */
 /* Native high-rate decoders must see real 48 kHz PCM; do not offer a
@@ -27960,7 +28003,7 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
       g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
       
-      GtkWidget *photo_button = rr_gtk_graph_photo_button_new();
+      GtkWidget *photo_button = rr_gtk_graph_photo_button_new(routing_graph_photo);
       GtkWidget *refresh_button = rr_icon_button("rotate-cw");
       gtk_widget_set_tooltip_text(refresh_button, "Reload routing from live core and immediately prune deleted or stale graph blocks");
       g_signal_connect(refresh_button, "clicked", G_CALLBACK(routing_refresh_clicked), NULL);
