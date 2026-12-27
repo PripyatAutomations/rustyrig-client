@@ -150,18 +150,38 @@ bool rr_logic_module_reload(char **error) {
       return false;
    }
    logic_module_bind(rr_logic_model);
-   if(!logic_module_registry || !logic_module_lease) {
-      if(error)*error=g_strdup("No active loadable logic module to replace");
+   if(!logic_module_registry) {
+      if(error)*error=g_strdup("Unable to initialize the patchbay module registry");
       return false;
    }
    unsigned rejected=0;
-   const unsigned loaded=rrpb_registry_scan(logic_module_registry,
-                                              RRPB_MODULE_DIR,&rejected);
+   rrpb_registry_scan(logic_module_registry,RRPB_MODULE_DIR,&rejected);
    if(rejected) {
       if(error)*error=g_strdup_printf("%u candidate patchbay modules rejected",rejected);
       return false;
    }
-   if(!loaded)return true; /* No new generations: no callbacks interrupted. */
+   if(!logic_module_lease) {
+      /* A module can be installed after startup. Move from the fail-closed
+       * unavailable state to an actual leased provider without restarting. */
+      rrpb_lease *new_lease=rrpb_registry_acquire(logic_module_registry,
+                                                    "gate:AND");
+      const rrpb_control_api_v1 *api=new_lease ?
+         rrpb_lease_control(new_lease) : NULL;
+      if(!api || !api->evaluate) {
+         if(new_lease)rrpb_lease_release(new_lease);
+         if(error)*error=g_strdup("Executable patchbay logic module unavailable");
+         return false;
+      }
+      rrclient_ptt_reload_inhibit(true);
+      G_LOCK(logic_runtime);
+      logic_module_lease=new_lease;
+      logic_module_api=api;
+      G_UNLOCK(logic_runtime);
+      rrclient_ptt_reload_inhibit(false);
+      g_message("Patchbay logic: activated installed generation %llu",
+        (unsigned long long)rrpb_lease_module(new_lease)->generation);
+      return true;
+   }
    rrpb_live_control live={.type_id="gate:AND",.lease=logic_module_lease};
    logic_reload_context_t context={.node=&live};
    const rrpb_graph_barrier barrier={
