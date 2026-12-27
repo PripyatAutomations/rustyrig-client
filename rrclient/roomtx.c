@@ -110,6 +110,14 @@ static volatile gint roomtx_any_granted;
 static GSource *roomtx_source;
 static gpointer roomtx_encoder_worker(gpointer data);
 
+bool rr_roomtx_any_ptt_asserted(void) {
+   bool active=false;
+   G_LOCK(roomtx_registry);
+   for(roomtx_t *r=roomtx_rooms;r;r=r->next)
+      if(g_atomic_int_get(&r->ptt_asserted)) { active=true; break; }
+   G_UNLOCK(roomtx_registry);
+   return active;
+}
 static roomtx_t *roomtx_find(const char *rx_uuid) {
    if (!rx_uuid) return NULL;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next)
@@ -381,7 +389,7 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
          if (!r->ptt_source[lane][0] || strcmp(r->ptt_source[lane], signal->source)) {
             continue;
          }
-         if (signal->raised) {
+         if (signal->raised && rrclient_ptt_allowed()) {
             current |= 1 << lane;
          } else {
             current &= ~(1 << lane);
@@ -1540,7 +1548,7 @@ static void roomtx_poll_derived_ptt(roomtx_t *r) {
       } else if (!high) {
          current &= ~bit;
          r->derived_ptt_armed |= bit;
-      } else if (r->derived_ptt_armed & bit) {
+      } else if ((r->derived_ptt_armed & bit) && rrclient_ptt_allowed()) {
          current |= bit;
          r->derived_ptt_armed &= ~bit;
       }
