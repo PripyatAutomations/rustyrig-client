@@ -4347,6 +4347,19 @@ unsigned audio_modem_capture_source_rate(const char *source) {
    if (!source || !*source) {
       return 0;
    }
+   /* A switch SPARE is an already registered, stable mono PCM outlet,
+    * even when no frames have arrived. Do not require the generic stream
+    * inspector to observe audio before letting a modem patch its input.
+    * Only active Z switches with valid outlet identities are providers. */
+   unsigned switch_slot = 0, switch_output = 0;
+   char trailing = 0;
+   rr_audio_utility_info_t switch_info = {0};
+   if (sscanf(source, "proc.utility.%u.N%u%c",
+              &switch_slot, &switch_output, &trailing) == 2 &&
+       switch_output >= 1 && switch_output <= RR_AUDIO_SWITCH_OUTPUT_MAX &&
+       rr_audio_utility_get(switch_slot, &switch_info) &&
+       switch_info.kind == 'Z')
+      return switch_info.rate_hz;
    /* Two mono A/B switches can tap the separate channels of the HQ
     * stereo mixer without resampling or collapsing L/R together. */
    if (!strcmp(source, "local.mix.rx.hq.L") ||
