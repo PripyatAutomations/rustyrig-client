@@ -2062,19 +2062,41 @@ static gboolean routing_keyboard_move_mode;
 
 static GtkWidget *routing_zoom_slider, *routing_connection_status;
 static gboolean routing_zoom_sync;
-/* Connection diagnostics belong in both the log and the routing footer.
- * Include the actual endpoint and constraint rather than silently dropping. */
+/* The operator knows which two pins they just touched. Keep the footer
+ * about the cause only; exact endpoints, rates and recovery advice belong
+ * in the log, where they won't be truncated by the editor width. */
+static const char *routing_connection_short_reason(const char *reason) {
+   if(!reason || !*reason)return "Unsupported connection";
+   if(g_strrstr(reason,"snap tolerance") || g_strrstr(reason,"drop position"))
+      return "No input pin at drop";
+   if(g_strrstr(reason,"itself"))return "Cannot connect a block to itself";
+   if(g_strrstr(reason,"OUT and one IN") || g_strrstr(reason,"direction"))
+      return "Wrong pin direction";
+   if(g_strrstr(reason,"wire limit") || g_strrstr(reason,"slot"))
+      return "No free routing slots";
+   if(g_strrstr(reason,"resampler") || g_strrstr(reason,"sample rate") ||
+      g_strrstr(reason,"Hz") || g_strrstr(reason,"clock"))
+      return "Incompatible sample rates";
+   if(g_strrstr(reason,"same page") || g_strrstr(reason,"cross-page"))
+      return "Use a trunk between pages";
+   if(g_strrstr(reason,"no registered") || g_strrstr(reason,"missing") ||
+      g_strrstr(reason,"not active"))
+      return "Source unavailable";
+   if(g_strrstr(reason,"type") || g_strrstr(reason,"signal") ||
+      g_strrstr(reason,"numeric"))
+      return "Incompatible pin types";
+   return "Unsupported connection";
+}
 static void routing_connection_refused(const char *source, const char *target,
                                        const char *reason) {
-   char message[384];
-   g_snprintf(message, sizeof(message),
-              "Connection refused: %.85s -> %.85s: %.175s",
-              source ? source : "(unknown)", target ? target : "(no pin)",
-              reason ? reason : "no compatible executable route");
-   Log(LOG_WARN, "gtk.routing", "%s", message);
+   Log(LOG_WARN, "gtk.routing",
+       "Connection refused: %s -> %s: %s",
+       source ? source : "(unknown)", target ? target : "(no pin)",
+       reason ? reason : "no compatible executable route");
    if (GTK_IS_LABEL(routing_connection_status)) {
-      gtk_label_set_text(GTK_LABEL(routing_connection_status), message);
-      gtk_widget_set_tooltip_text(routing_connection_status, message);
+      const char *brief=routing_connection_short_reason(reason);
+      gtk_label_set_text(GTK_LABEL(routing_connection_status), brief);
+      gtk_widget_set_tooltip_text(routing_connection_status, brief);
    }
 }
 
@@ -29064,8 +29086,9 @@ static void routing_route_refused_event(const rr_event_message_t *message, void 
       return;
    const char *reason = message->payload;
    if (GTK_IS_LABEL(routing_connection_status)) {
-      gtk_label_set_text(GTK_LABEL(routing_connection_status), reason);
-      gtk_widget_set_tooltip_text(routing_connection_status, reason);
+      const char *brief=routing_connection_short_reason(reason);
+      gtk_label_set_text(GTK_LABEL(routing_connection_status), brief);
+      gtk_widget_set_tooltip_text(routing_connection_status, brief);
    }
 }
 static void routing_utility_deleted(const rr_event_message_t *message, void *unused) {
