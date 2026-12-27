@@ -770,6 +770,7 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
                     kind=='V' ? "rr-core:dsp/speech-detector" :
                     kind=='S' ? "rr-core:audio/squelch" :
                     kind=='G' ? "rr-core:audio/noise-gate" :
+                    kind=='L' ? "rr-core:audio/limiter" :
                     kind=='C' ? "rr-core:audio/cng" :
                     kind=='l' ? "rr-core:filter/low-pass" :
                     kind=='b' ? "rr-core:filter/band-pass" :
@@ -901,6 +902,24 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
    g_mutex_unlock(&pb_mutex);
    if(!done)util_notch_clear_telemetry(info);
    return done;
+}
+static bool pb_process_limiter(unsigned slot,const float *in,float *out,
+                               size_t frames,unsigned mode,double ceiling_db) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out || !frames ||
+      mode>2 || !isfinite(ceiling_db))return false;
+   bool processed=false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && api->set_number &&
+         api->set_number(p->instance,"limiter_mode",(double)mode) &&
+         api->set_number(p->instance,"ceiling_db",ceiling_db) &&
+         api->process(p->instance,in,out,frames,0.f))
+         processed=true;
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
 }
 static bool pb_process_filter(unsigned slot,const float *in,float *out,
                               size_t frames,double hz,double q,bool reset) {
@@ -2929,7 +2948,13 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             break;
          }
          case 'L':
-            rr_audio_limiter_process(&u->limiter, samples, out, n);
+#ifdef RR_HAVE_RRPB
+            if(!pb_process_limiter((unsigned)(u-utilities)+1u,
+                 samples,out,n,u->info.limiter_mode,u->info.threshold))
+               memset(out,0,n*sizeof(float));
+#else
+            rr_audio_limiter_process(&u->limiter,samples,out,n);
+#endif
             break;
          case 'F': {
             const float db = u->info.control[0] ? control : u->info.reduction_db;
