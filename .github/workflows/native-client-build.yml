@@ -2,6 +2,18 @@ name: Debian client integration (PR/manual)
 # Release policy: one central nightly RRPK workflow at 01:00 America/New_York.
 # Ad-hoc verification is explicit; ordinary main commits never launch builds.
 on:
+  push:
+    branches: [v1.2.1-pre]
+    paths:
+      - 'rrclient/audio.blocks.c'
+      - 'rrclient/main.c'
+      - 'rrclient/roomtx.c'
+      - 'rrclient/gtk/gtk.audio-routing.c'
+      - 'rrclient/gtk/gtk.plugin-scan.h'
+      - 'inc/rrclient/audio.h'
+      - 'inc/rrclient/roomtx.h'
+      - 'inc/rrclient/audio.blocks.h'
+      - '.github/workflows/native-client-build.yml'
   workflow_dispatch:
 
 permissions:
