@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - name: Fetch rrpk build orchestration
         run: |
-          git clone --depth 1 --branch v1.2.1-pre https://github.com/PripyatAutomations/rrpk.git rrpk
+          git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
           cd rrpk
           ./scripts/fetch-all.sh --collection v1.2.1-pre --with-client -j2
           rm -rf src/rustyrig-client
