@@ -914,6 +914,8 @@ static bool pb_process_output_switch(unsigned slot,const float *in,float *out,
 /* The Input Switch's mixer is a per-source clock/SRC boundary. Feed
  * its already-selected mono PCM into the module's matching numbered input,
  * and publish the module's output only when its live bit is asserted. */
+/* Shared finite-safe clamp is defined below the module adapters. */
+static float constrain(float x, float lo, float hi);
 static bool pb_process_input_switch(unsigned slot,const int16_t *in,
                                      int16_t *out,size_t frames,
                                      unsigned selected) {
