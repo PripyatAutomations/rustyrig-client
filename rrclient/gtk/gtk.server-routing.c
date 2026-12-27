@@ -16127,6 +16127,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *find=gtk_button_new_with_label("Find Block");
    gtk_widget_set_tooltip_text(find,"Browse blocks on this page or all pages; double-click to zoom and select");
    remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
+   GtkWidget *photo=rr_gtk_graph_photo_button_new();
    GtkWidget *refresh=rr_icon_button("rotate-cw");
    gtk_widget_set_tooltip_text(refresh,"Reload the authoritative server graph");
    remote_host_action_connect(refresh,"clicked",h,REMOTE_ACTION_REFRESH);
@@ -16158,7 +16159,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    rr_gtk_graph_toolbar_items_t items={
       .files=folder,.splices=splices,.auto_layout=auto_layout,
       .settings=settings,.apply=apply,.lock=lock,.history=history_button,
-      .add=add,.find=find,.refresh=refresh,.view=view,
+      .add=add,.find=find,.photo=photo,.refresh=refresh,.view=view,
       .pages=pages,.page_menu=pages_button,
       .undo_clicked=G_CALLBACK(remote_host_history_clicked),
       .redo_clicked=G_CALLBACK(remote_host_history_clicked),
@@ -16175,6 +16176,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_vexpand(scroll,TRUE);
    g_signal_connect(scroll,"size-allocate",G_CALLBACK(audio_scroller_resized),NULL);
    GtkWidget *canvas=gtk_drawing_area_new();
+   g_object_set_data(G_OBJECT(photo), "rr-graph-photo-canvas", canvas);
    g_object_set_data(G_OBJECT(canvas), "rr-find-view-selector", view);
    gtk_widget_set_can_focus(canvas,TRUE);
    gtk_widget_set_has_tooltip(canvas,TRUE);
