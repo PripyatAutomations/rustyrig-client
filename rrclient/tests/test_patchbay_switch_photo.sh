@@ -10,6 +10,18 @@ grep -Fq 'gtk_style_context_get(style, gtk_style_context_get_state(style),' "$sr
 grep -Fq 'routing_page_background_draw(cr);' "$src"
 grep -Fq 'routing_multiway_face_draw(cr);' "$src"
 grep -Fq 'routing_switch_outlet_row(slot, output, NULL, NULL)' "$src"
+# The PCM switch may save a cable from an inactive SDR at a supported
+# native rate, without inventing an implicit downstream converter.
+grep -Fq 'info.kind == '\''Z'\'' && other->type == RR_AG_SOURCE' "$src"
+grep -Fq 'g_str_has_prefix(other->id, "local.sdr.")' "$src"
+grep -Fq 'mixer || af_view || recorder || info.kind == '\''Z'\''' "$src"
+# Label, selector and sockets must occupy distinct rows.
+grep -Fq 'nodes[i].label_tape = NULL;' "$src"
+grep -Fq 'pango_layout_set_text(layout, user_label, -1);' "$src"
+grep -Fq 'routing_node_y(node) + 88.' "$src"
+grep -Fq '.y = 146.' "$src"
+grep -Fq '.y = 190.' "$src"
+grep -Fq 'utility.kind == '\''Z'\'' || utility.kind == '\''J'\''' "$src"
 # No utility switch is allowed to enable trunk-wide port painting.
 if grep -A 10 "if (info.kind == 'Z') {" "$src" | grep -Eq '(face|nodes\[i\])\.trunk_rows[[:space:]]*='; then
     echo 'FAIL: Output Switch uses trunk faceplate bands' >&2
