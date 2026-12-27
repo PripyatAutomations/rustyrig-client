@@ -77,6 +77,14 @@ rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
 # Linux recording codecs are an optional module, not a core dependency.
 # Windows retains the existing builtin codec path until DLL staging is updated.
 USE_RECORDING_CODECS ?= true
+# Patchbay native runtime is mandatory for all client frontends (GTK/TUI).
+# A missing SDK is a build error, never a silent fallback to old DSP code.
+ifeq ($(shell pkg-config --exists librustyrig-patchbay && echo yes),)
+$(error librustyrig-patchbay development SDK is required; install/build it before rustyrig-client)
+endif
+CFLAGS_RRCLI += -DRR_HAVE_RRPB=1 $(shell pkg-config --cflags librustyrig-patchbay)
+CFLAGS_RRCLI += -DRRPB_MODULE_DIR='"$(shell pkg-config --variable=moduledir librustyrig-patchbay)"'
+LDFLAGS_RRCLI += $(shell pkg-config --libs librustyrig-patchbay)
 recording_codec_pkgs := flac vorbisenc vorbisfile vorbis ogg
 ifneq ($(filter DARWIN WIN64,$(OS)),)
 rrclient_objs += recordings.codec.o
@@ -86,14 +94,6 @@ else
 rrclient_objs += recordings.codec.loader.o
 CFLAGS_RRCLI += $(shell pkg-config --cflags gmodule-2.0)
 LDFLAGS_RRCLI += $(shell pkg-config --libs gmodule-2.0)
-# Patchbay native runtime is mandatory for all client frontends (GTK/TUI).
-# A missing SDK is a build error, never a silent fallback to old DSP code.
-ifeq ($(shell pkg-config --exists librustyrig-patchbay && echo yes),)
-$(error librustyrig-patchbay development SDK is required; install/build it before rustyrig-client)
-endif
-CFLAGS_RRCLI += -DRR_HAVE_RRPB=1 $(shell pkg-config --cflags librustyrig-patchbay)
-CFLAGS_RRCLI += -DRRPB_MODULE_DIR='"$(shell pkg-config --variable=moduledir librustyrig-patchbay)"'
-LDFLAGS_RRCLI += $(shell pkg-config --libs librustyrig-patchbay)
 RECORDING_CODECS_BUILD := $(USE_RECORDING_CODECS)
 ifeq ($(USE_RECORDING_CODECS),true)
 bins += bin/rrclient-recording-codecs.so
