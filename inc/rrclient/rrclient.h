@@ -10,6 +10,12 @@
 
 /* Core scheduler context: dedicated for GTK, default for TUI. */
 GMainContext *rrclient_core_context(void);
+/* Temporary, ref-counted module handoff TX inhibit. Never overrides
+ * the operator's persistent TX policy; dekey is always allowed.
+ * One acquire/release pair per successful graph freeze. */
+void rrclient_ptt_reload_inhibit(bool inhibit);
+bool rrclient_ptt_reload_inhibited(void);
+bool rrclient_ptt_allowed(void);
 /* Only use for IDs returned by g_source_attach(..., rrclient_core_context()).
  * g_source_remove() searches the process-default context, which is the GTK context in threaded clients and cannot see these core-owned sources. Clear stale
  * IDs, and never destroy an unrelated source in another context. */
