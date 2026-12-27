@@ -12350,23 +12350,31 @@ static void routing_multiway_face_draw(cairo_t *cr) {
       char *label_key = g_strdup_printf("audio.graph.block-label.%s", node->id);
       char *user_label = rrclient_database_setting_get(label_key);
       g_free(label_key);
-      if (user_label && *user_label) {
-         cairo_rectangle(cr, x, y - 30., w, 23.);
+      const gboolean custom_label = user_label && *user_label;
+      /* A blank switch label must still reserve its own visible tape
+       * lane. Never let the dropdown or the first PCM input occupy it. */
+      cairo_rectangle(cr, x, y - 30., w, 23.);
+      if (custom_label)
          cairo_set_source_rgba(cr, .82, .76, .51, .94);
-         cairo_fill(cr);
-         PangoLayout *layout = pango_cairo_create_layout(cr);
-         PangoFontDescription *font = pango_font_description_from_string("Sans Bold 10");
-         pango_layout_set_font_description(layout, font);
-         pango_layout_set_width(layout, (int)((w - 18.) * PANGO_SCALE));
-         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-         pango_layout_set_single_paragraph_mode(layout, TRUE);
-         pango_layout_set_text(layout, user_label, -1);
+      else
+         cairo_set_source_rgba(cr, .32, .34, .36, .84);
+      cairo_fill(cr);
+      PangoLayout *layout = pango_cairo_create_layout(cr);
+      PangoFontDescription *font = pango_font_description_from_string(
+         custom_label ? "Sans Bold 10" : "Sans 9");
+      pango_layout_set_font_description(layout, font);
+      pango_layout_set_width(layout, (int)((w - 18.) * PANGO_SCALE));
+      pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+      pango_layout_set_single_paragraph_mode(layout, TRUE);
+      pango_layout_set_text(layout, custom_label ? user_label : "Double-click to label", -1);
+      if (custom_label)
          cairo_set_source_rgb(cr, .12, .13, .16);
-         cairo_move_to(cr, x + 9., y - 26.);
-         pango_cairo_show_layout(cr, layout);
-         pango_font_description_free(font);
-         g_object_unref(layout);
-      }
+      else
+         cairo_set_source_rgb(cr, .76, .78, .81);
+      cairo_move_to(cr, x + 9., y - 26.);
+      pango_cairo_show_layout(cr, layout);
+      pango_font_description_free(font);
+      g_object_unref(layout);
       g_free(user_label);
       cairo_rectangle(cr, x, y, w, 28.);
       cairo_set_source_rgba(cr, .08, .15, .19, .96);
