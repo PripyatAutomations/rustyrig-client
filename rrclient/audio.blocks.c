@@ -637,6 +637,7 @@ static bool pb_tx_ongoing(void) {
           rr_roomtx_any_ptt_asserted() || rrclient_roomvoice_ptt_requested();
 }
 bool rr_audio_utility_reload_tx_busy(void) { return pb_tx_ongoing(); }
+static void pb_init_slot(unsigned slot,char kind,unsigned rate);
 static gboolean pb_deferred_tick(gpointer unused);
 static void pb_schedule_deferred(void) {
    pb_deferred_reload=true;
@@ -719,6 +720,32 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
              added,rejected,n);
    }
    g_free(error);
+   /* Installing a previously missing package must wake existing
+    * fail-closed graph nodes, without asking the operator to recreate
+    * their blocks or losing their saved wiring. */
+   if(n>=0 && !pb_tx_ongoing()) {
+      rrclient_ptt_reload_inhibit(true);
+      if(!pb_tx_ongoing()) {
+         unsigned activated=0;
+         for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
+            const rr_audio_utility_info_t *info=&utilities[i].info;
+            if(!info->active || pb_slots[i].lease)continue;
+            const char kind=info->kind;
+            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||
+               kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
+               pb_init_slot(i+1,kind,info->rate_hz);
+               if(pb_slots[i].lease)++activated;
+            }
+         }
+         if(activated)
+            Log(LOG_INFO,"audio.plugins",
+                "Activated %u previously unavailable graph module instances",
+                activated);
+      } else {
+         pb_schedule_deferred();
+      }
+      rrclient_ptt_reload_inhibit(false);
+   }
    /* Old code is retired only after its callbacks are drained and no
     * graph-owned lease remains. */
    if(n > 0) rrpb_registry_collect(pb_registry);
