@@ -9990,7 +9990,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
                                                                                        : "Audio source",
-                               .detail = graph_missing_since[i] ? "Missing runtime block — saved routing retained"
+                               .detail = graph_missing_since[i] ? "MISSING — runtime provider unavailable; saved routing retained"
                                          : (!strcmp(n->id, "local.transport.tx.lq") ||
                                             !strcmp(n->id, "local.transport.tx.hq")) ?
                                              (n->health == RR_AG_HEALTHY ? "IDLE — TX ready, awaiting PTT"
@@ -18998,6 +18998,21 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
 
       if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + routing_pcm_height(n)) {
          continue;
+      }
+      if (graph_missing_since[i]) {
+         /* Persisted offline block: never confuse an absent implementation
+          * with an instruction to delete the graph node or its wires. */
+         const char *provider = n->plugin_id[0] ? n->plugin_id :
+                                (n->rig[0] ? n->rig : "(provider not reported)");
+         gchar *details = g_strdup_printf(
+            "MISSING — saved block and wiring retained\\n"
+            "Block: %s\\nRequired provider: %s\\n"
+            "The implementation is unavailable; this node is not running. "
+            "Reinstall or reload its provider to reactivate the saved graph.",
+            n->id, provider);
+         gtk_tooltip_set_text(tooltip, details);
+         g_free(details);
+         return TRUE;
       }
       /* Socket inspection precedes block inspection, so hovering a pin
        * always reveals its role rather than only generic node statistics. */
