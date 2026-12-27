@@ -7348,6 +7348,10 @@ static unsigned graph_drag_utility_pcm_channel;
 static unsigned graph_drag_utility_pcm_src_rate, graph_drag_utility_pcm_dst_rate;
 static gint graph_drag_utility_pcm_destination = -1;
 static double graph_drag_start_x, graph_drag_start_y, graph_drag_x, graph_drag_y;
+/* All PCM cable gestures resolve the same typed socket descriptors as the
+ * painter and hit tester; no per-block guessed pin positions. */
+static const rr_gtk_graph_port_t *routing_face_ports(
+   const rr_ag_view_node_t *node, guint *count);
 /* Locate a valid port on the opposite end of a patch cord. Use the same hit/clock-domain rules for live preview and final connection. */
 static gboolean routing_modem_slot(const rr_ag_view_node_t *n, unsigned *slot) {
    unsigned value = 0;
