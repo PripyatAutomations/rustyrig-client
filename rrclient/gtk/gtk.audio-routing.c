@@ -21240,7 +21240,11 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    if (existing && kind == 'P') {
       return routing_selector_dialog(existing);
    }
-   if (!kind || !strchr("GSLVNWCDMTREPFYlbhZJ", kind)) {
+   /* The legacy 64-input automatic selector is retired. No new
+    * instances are allowed; the old readback path is kept temporarily
+    * for diagnostics and safe migration of any unexpected saved state. */
+   if ((!existing && kind == 'P') ||
+       !kind || !strchr("GSLVNWCDMTREPFYlbhZJ", kind)) {
       return FALSE;
    }
    GtkWidget *parent = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
@@ -22441,13 +22445,6 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(mixers, "Mono Mixer", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
-   GtkWidget *automatic_sources =
-      routing_add_subitem(audio_routing,
-         "Automatic Source Selector (up to 64 → 1)", "utility:P");
-   gtk_widget_set_tooltip_text(automatic_sources,
-      "Picks one from up to 64 registered PCM sources, with optional "
-      "auto-follow. It is not a 64-socket manual switch. "
-      "For manual patching use Audio Switch (8 → 1) and its SPARE input.");
     routing_add_subitem(audio_routing, "Audio Switch (1 → 8)", "utility:Z");
     routing_add_subitem(audio_routing, "Audio Switch (8 → 1)", "utility:J");
    routing_add_subitem(resamplers, "Resampler", "utility:R");
