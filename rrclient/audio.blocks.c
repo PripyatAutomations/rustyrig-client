@@ -76,6 +76,7 @@ typedef struct {
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
 static rr_event_token_t utility_token;
+static rr_event_token_t utility_reload_token;
 static GSource *noise_timer;
 /* Recursive graph dispatch must be counted per producer thread, not
  * globally across independent SDR, audio and DSP ingress threads. */
@@ -103,6 +104,10 @@ static void utility_module_changed(unsigned added, unsigned rejected,
    Log(rejected ? LOG_WARN : LOG_INFO, "audio.patchbay",
        "External patchbay catalog: %u new generations, %u rejected",
        added, rejected);
+   if (added)
+      event_emit_message(&(rr_event_message_t){
+         .name = "client.audio.patchbay.reload", .payload = NULL, .length = 0
+      });
 }
 static rrpb_registry *utility_modules(void) {
    if (!utility_module_registry)
@@ -2461,6 +2466,41 @@ static void util_request_core(const rr_event_message_t *msg, void *unused) {
       util_apply(msg->payload);
    }
 }
+/* File monitor notifications arrive on GLib's main context. Transfer
+ * active-instance replacement onto the core graph owner instead of
+ * mutating the graph from a GTK callback or filesystem monitor thread. */
+static void utility_module_reload_core(const rr_event_message_t *msg, void *unused) {
+   (void)msg;
+   (void)unused;
+   if (!utility_module_registry ||
+       !g_main_context_is_owner(rrclient_core_context()))
+      return;
+   for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; ++i) {
+      utility_t *u = &utilities[i];
+      if (!u->info.active || !u->external_only || !u->external) continue;
+      /* Never interrupt a wired TX path without owning TX/PTT policy. */
+      if (u->info.tx_mask || u->info.generator_mic_src) continue;
+      if (g_atomic_int_get(&u->external_stopping)) continue;
+      rrpb_instance *instance = g_atomic_pointer_get((gpointer *)&u->external);
+      if (!instance) continue;
+      uint64_t previous = rrpb_instance_generation(instance);
+      char *error = NULL;
+      if (rrpb_instance_replace_live(instance, utility_module_registry, 2000,
+                                     &error)) {
+         uint64_t current = rrpb_instance_generation(instance);
+         if (current != previous) {
+            Log(LOG_INFO, "audio.patchbay",
+                "Hot-reloaded utility slot %u generation %" G_GUINT64_FORMAT
+                " -> %" G_GUINT64_FORMAT, i + 1, previous, current);
+         }
+      } else {
+         Log(LOG_WARN, "audio.patchbay",
+             "Utility slot %u kept its old module: %s",
+             i + 1, error ? error : "replacement rejected");
+      }
+      g_free(error);
+   }
+}
 void rr_audio_utility_request(const rr_audio_utility_request_t *r) {
    if (!r) {
       return;
@@ -3534,6 +3574,9 @@ void rr_audio_utility_init(void) {
    if (!utility_token) {
       utility_token = event_on_message_domain_token(RR_AUDIO_UTILITY_EVENT, util_request_core, NULL, "core");
    }
+   if (!utility_reload_token)
+      utility_reload_token = event_on_message_domain_token(
+         "client.audio.patchbay.reload", utility_module_reload_core, NULL, "core");
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       char key[96];
       util_key(key, sizeof(key), slot, "kind");
