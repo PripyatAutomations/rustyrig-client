@@ -1302,7 +1302,10 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
    }
    g_mutex_unlock(&u->input_src_lock);
    const char *source=input ? u->info.source_b : u->info.source_a;
-   const bool deferred=util_sdr_hq_deferred(source,source_rate,u->info.rate_hz);
+   /* Native Beep Buster does not implicitly convert its input clock.
+    * Incompatible saved wires stay visible but inactive. */
+   const bool deferred=u->info.kind=='F' ||
+      util_sdr_hq_deferred(source,source_rate,u->info.rate_hz);
    rr_ag_rate_transition_t *next=deferred ? NULL : util_input_src_prepare(u,source_rate);
    if (source_rate && source_rate != u->info.rate_hz && !next && !deferred) return false;
    util_rate_publish_t ctx = {.block = u, .input = input};
@@ -1356,6 +1359,7 @@ rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
       utility_t *u = &utilities[i];
       if (!u->info.active || u->mixer || u->info.kind == 'N' ||
           (u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)) continue;
+      if(u->info.kind=='F')continue; /* No implicit notch SRC. */
       for (unsigned input = 0; input < 2; input++) {
          const char *wanted = input ? u->info.source_b : u->info.source_a;
          if (strcmp(source, wanted)) continue;
@@ -1818,27 +1822,12 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    }
 #endif
    const unsigned old_rate=u->info.rate_hz;
-   const unsigned source_rate=recorder_source_rate(u->info.source_a);
-   rr_ag_rate_transition_t *prepared=NULL;
+   /* Source clock mismatches remain inactive cables; no hidden resampler.
+    * The stream and module clocks change inside the PCM epoch barrier. */
    u->info.rate_hz=rate;
-   if(source_rate && source_rate!=rate)
-      prepared=util_input_src_prepare(u,source_rate);
-   if(source_rate && source_rate!=rate && !prepared) {
-      u->info.rate_hz=old_rate;
-#ifdef RR_HAVE_RRPB
-      rrpb_lease_runtime(new_lease)->destroy(new_instance);
-      rrpb_lease_release(new_lease);
-      pb_resume(NULL);
-#endif
-      audio_pcm_source_epoch_end();
-      Log(LOG_WARN,"audio.graph.rate",
-          "%s could not prepare source SRC %u -> %u Hz",id,source_rate,rate);
-      return false;
-   }
    const rr_pcm_stream_format_t fmt={rate,1,RR_PCM_S16LE};
    if(!audio_local_rx_start_format(id,&fmt)) {
       u->info.rate_hz=old_rate;
-      rr_audio_graph_rate_transition_free(prepared);
 #ifdef RR_HAVE_RRPB
       rrpb_lease_runtime(new_lease)->destroy(new_instance);
       rrpb_lease_release(new_lease);
@@ -1851,8 +1840,8 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    }
    g_mutex_lock(&u->input_src_lock);
    rr_ag_rate_transition_t *old_converter=u->input_src[0];
-   u->input_src[0]=prepared;
-   u->input_src_rate[0]=prepared ? source_rate : 0;
+   u->input_src[0]=NULL;
+   u->input_src_rate[0]=0;
    g_mutex_unlock(&u->input_src_lock);
    rr_audio_graph_rate_transition_free(old_converter);
 #ifdef RR_HAVE_RRPB
@@ -3763,6 +3752,10 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
             continue;
          }
          const bool needs_src = u->info.rate_hz != format->sample_rate_hz;
+         if(u->info.kind=='F' && needs_src) {
+            /* Clock-invalid wire is visually retained but must not execute. */
+            continue;
+         }
          /* Lifetime and FIR history are serialized with connection edits.
           * Never allocate a new converter while dispatching PCM. */
          for (size_t offset = 0; offset < frames; offset += 320) {
