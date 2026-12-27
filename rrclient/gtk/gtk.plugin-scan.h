@@ -5,6 +5,7 @@
  * native module inventory; it never loads, unloads or restarts DSP. */
 #include <gtk/gtk.h>
 #include <librustyrig/block.plugin.discovery.h>
+#include <rrclient/audio.blocks.h>
 static void rr_gtk_plugin_scan_label(GtkWidget *label) {
    if(!GTK_IS_LABEL(label))return;
    guint count=rr_block_plugin_catalog_count();
@@ -17,6 +18,15 @@ static void rr_gtk_plugin_scan_clicked(GtkButton *button,gpointer user) {
    (void)button;
    rr_block_plugin_catalog_rescan();
    rr_gtk_plugin_scan_label(GTK_WIDGET(user));
+}
+static void rr_gtk_plugin_reload_clicked(GtkButton *button, gpointer user) {
+   (void)button;
+   rr_audio_utility_plugins_reload();
+   GtkWidget *label=GTK_WIDGET(user);
+   if(GTK_IS_LABEL(label))
+      gtk_label_set_text(GTK_LABEL(label),
+         "Native module reload requested on this client. Running processor "
+         "instances change only after a safe callback drain.");
 }
 static GtkWidget *rr_gtk_plugin_scan_controls(gboolean remote_graph) {
    GtkWidget *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
@@ -34,6 +44,13 @@ static GtkWidget *rr_gtk_plugin_scan_controls(gboolean remote_graph) {
    rr_gtk_plugin_scan_label(status);
    g_signal_connect(button,"clicked",G_CALLBACK(rr_gtk_plugin_scan_clicked),status);
    gtk_box_pack_start(GTK_BOX(box),button,FALSE,FALSE,0);
+   GtkWidget *reload=gtk_button_new_with_label("Reload Native Modules (This Client)");
+   gtk_widget_set_tooltip_text(reload,
+      "Reload compatible patchbay processors without restarting the client. "
+      "The core suspends affected module callbacks and preserves graph wiring. "
+      "Remote servers must reload their own modules.");
+   g_signal_connect(reload,"clicked",G_CALLBACK(rr_gtk_plugin_reload_clicked),status);
+   gtk_box_pack_start(GTK_BOX(box),reload,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(box),status,FALSE,FALSE,0);
    return box;
 }
