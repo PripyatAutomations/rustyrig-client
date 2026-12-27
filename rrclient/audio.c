@@ -2500,6 +2500,10 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
     * first PCM. Never allocate FIR history from an audio callback. */
    rr_audio_utility_rate_plan_commit(rate_plan);
    rr_audio_utility_rate_plan_free(rate_plan);
+   /* A source that changes clock (e.g. SDR mode/bandwidth) invalidates
+    * only consumers with incompatible PCM links. Auto-clock processors
+    * retune via a core-thread request; other destinations remain live. */
+   rr_audio_utility_source_format_changed(id,format);
    return true;
 failed:
    rr_audio_utility_rate_plan_free(rate_plan);
