@@ -147,6 +147,9 @@ typedef struct graph_editor_state {
    rr_audio_route_document_t *place_backup;
    gboolean place_was_dirty;
    char place_rig_uuid[64];
+   /* Server GPIO creation arrives via an asynchronous inventory update. */
+   char place_gpio_pending[128], placing_gpio_id[128];
+   double placing_gpio_x, placing_gpio_y;
    gboolean add_at_cursor;
    double add_x, add_y;
    rrui_patch_history_t history;
@@ -2098,6 +2101,7 @@ static void audio_add_controls_update(void) {
       gtk_widget_set_sensitive(audio_edit_page_button, enabled);
 }
 
+static void audio_place_new_gpio_if_ready(void);
 #include "gtk.server-gpio.inc"
 #include "gtk.server-midi.inc"
 static rr_audio_route_document_t *audio_applied_devices;
@@ -2231,6 +2235,24 @@ static rr_audio_route_document_t *audio_automatic_document(void) {
 #define audio_place_active (rr_gtk_block_placement_active(&audio_place))
 static void audio_place_finish_cb(gpointer unused, gboolean cancel) {
    (void)unused;
+   if (graph_editor_active->placing_gpio_id[0] && srvgpio_model.blocks) {
+      for (guint i=0;i<srvgpio_model.blocks->len;i++) {
+         srvgpio_block_t *gpio=g_ptr_array_index(srvgpio_model.blocks,i);
+         if (strcmp(gpio->id,graph_editor_active->placing_gpio_id))continue;
+         if(cancel) {
+            gpio->x=graph_editor_active->placing_gpio_x;
+            gpio->y=graph_editor_active->placing_gpio_y;
+            gpio->moved=FALSE;
+         } else {
+            srvgpio_flush_positions();
+         }
+         break;
+      }
+      graph_editor_active->placing_gpio_id[0]=0;
+      audio_status_set(cancel ?
+         "GPIO position restored; server GPIO configuration remains active." :
+         "GPIO positioned; server update requested.");
+   }
    audio_drag_node = -1;
    server_audio_motion_clear();
    g_clear_pointer(&audio_group_controller, rrui_patch_group_free);
@@ -2255,6 +2277,35 @@ static void audio_place_begin(guint node, const rr_audio_route_document_t *befor
    audio_selected_nodes[node] = TRUE;
    rr_gtk_block_placement_begin(&audio_place, audio_canvas, NULL, NULL, audio_place_finish_cb);
    audio_status_set("Move the new block, click to place, or press Escape to cancel.");
+}
+static void audio_place_new_gpio_if_ready(void) {
+   if (!graph_editor_active->place_gpio_pending[0] ||
+       !audio_document || !audio_loaded || !GTK_IS_WIDGET(audio_canvas) ||
+       !srvgpio_model.blocks || audio_place_active) return;
+   const guint base=audio_trunk_base()+audio_document->trunk_count*2u;
+   for (guint i=0;i<srvgpio_model.blocks->len;i++) {
+      srvgpio_block_t *gpio=g_ptr_array_index(srvgpio_model.blocks,i);
+      if (strcmp(gpio->id,graph_editor_active->place_gpio_pending))continue;
+      const guint node=base+i;
+      if(node>=AUDIO_SELECTION_CAPACITY) {
+         audio_status_set("New GPIO added, but graph selection capacity prevents placement.");
+         graph_editor_active->place_gpio_pending[0]=0;
+         return;
+      }
+      graph_editor_active->placing_gpio_x=gpio->x;
+      graph_editor_active->placing_gpio_y=gpio->y;
+      g_strlcpy(graph_editor_active->placing_gpio_id,gpio->id,
+                sizeof(graph_editor_active->placing_gpio_id));
+      graph_editor_active->place_gpio_pending[0]=0;
+      audio_place_begin(node,audio_document,audio_dirty);
+      if(audio_place_active) {
+         /* The GPIO is already configured on rrserver: Escape restores its
+          * original layout instead of silently mutating hardware state. */
+         audio_place.layout_only=TRUE;
+         audio_status_set("Move new GPIO and click to place; Esc restores its original position.");
+      }
+      return;
+   }
 }
 static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
    if (!uuid || !*audio_place_rig_uuid || strcmp(uuid, audio_place_rig_uuid) ||
