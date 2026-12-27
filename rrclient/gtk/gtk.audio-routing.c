@@ -19009,8 +19009,8 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
             g_str_has_prefix(n->id,"proc.lv2.") && n->rig[0] ?
             n->rig : "(not reported by the runtime)";
          gchar *details = g_strdup_printf(
-            "MISSING — saved block and wiring retained\\n"
-            "Block: %s\\nRequired provider: %s\\n"
+            "MISSING — saved block and wiring retained\n"
+            "Block: %s\nRequired provider: %s\n"
             "The implementation is unavailable; this node is not running. "
             "Reinstall or reload its provider to reactivate the saved graph.",
             n->id, provider);
