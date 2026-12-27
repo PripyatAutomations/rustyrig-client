@@ -3015,17 +3015,29 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
       float control = util_control(u);
       switch (u->info.kind) {
          case 'Z': {
-            /* Only the active outlet receives frames; inactive branches
-             * do not run their downstream modem/DSP consumers. */
-            unsigned selected = (unsigned)constrain(roundf(control), 0.f,
-                                                     RR_AUDIO_SWITCH_OUTPUT_MAX);
-            if (selected && !u->info.muted_pcm) {
-               const unsigned slot = (unsigned)(u - utilities) + 1u;
+            /* The module selects one output; only the active socket clocks
+             * downstream graph consumers. No phantom silent branches. */
+            const unsigned selected=(unsigned)constrain(roundf(control),0.f,
+                                                         RR_AUDIO_SWITCH_OUTPUT_MAX);
+            if(selected && !u->info.muted_pcm) {
+               const unsigned slot=(unsigned)(u-utilities)+1u;
+#ifdef RR_HAVE_RRPB
+               uint32_t active=0;
+               if(!pb_process_output_switch(slot,samples,out,n,selected,&active) ||
+                  !(active&(UINT32_C(1)<<(selected-1))))
+                  continue; /* Fail closed; never run the built-in selector. */
+               int16_t pcm[320];
+               for(size_t k=0;k<n;k++)
+                  pcm[k]=(int16_t)lrintf(constrain(out[k],-1.f,
+                             32767.f/32768.f)*32768.f);
+               const int16_t *selected_pcm=pcm;
+#else
+               const int16_t *selected_pcm=in+offset;
+#endif
                char lane[64];
-               if (rr_audio_utility_switch_output_id(slot, selected, lane,
-                                                     sizeof(lane))) {
-                  audio_local_rx_push_pcm(lane, in + offset, n);
-               }
+               if(rr_audio_utility_switch_output_id(slot,selected,lane,
+                                                    sizeof(lane)))
+                  audio_local_rx_push_pcm(lane,selected_pcm,n);
             }
             continue;
          }
