@@ -79,8 +79,10 @@ rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
 USE_RECORDING_CODECS ?= true
 # Patchbay native runtime is mandatory for all client frontends (GTK/TUI).
 # A missing SDK is a build error, never a silent fallback to old DSP code.
+ifeq ($(filter clean distclean uninstall gmatrix-clean debclean,$(MAKECMDGOALS)),)
 ifeq ($(shell pkg-config --exists librustyrig-patchbay && echo yes),)
 $(error librustyrig-patchbay development SDK is required; install/build it before rustyrig-client)
+endif
 endif
 CFLAGS_RRCLI += -DRR_HAVE_RRPB=1 $(shell pkg-config --cflags librustyrig-patchbay)
 CFLAGS_RRCLI += -DRRPB_MODULE_DIR='"$(shell pkg-config --variable=moduledir librustyrig-patchbay)"'
