@@ -6393,6 +6393,8 @@ static void onair_panel_ensure(gboolean explicit_open) {
       rr_floating_panel_set_minimizable(onair_panel, TRUE);
       rr_floating_panel_set_closable(onair_panel, TRUE);
       rr_floating_panel_set_initial_position(onair_panel, 360, 120);
+      rr_floating_panel_set_graph_callback(onair_panel,
+           routing_panel_show_graph,"local.ui.onair",NULL);
       onair_panel_canvas = gtk_drawing_area_new();
       gtk_widget_set_size_request(onair_panel_canvas, 95, 42);
       /* Keep the indicator at its natural dimensions regardless of its dock. */
@@ -16526,6 +16528,10 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    rr_floating_panel_set_resizable(control->panel, FALSE);
    rr_floating_panel_set_minimizable(control->panel, FALSE);
    rr_floating_panel_set_properties_callback(control->panel, routing_widget_properties, control->uuid);
+   char control_graph_id[64];
+   g_snprintf(control_graph_id,sizeof(control_graph_id),"control.%s",control->uuid);
+   rr_floating_panel_set_graph_callback(control->panel,
+        routing_panel_show_graph,control_graph_id,NULL);
    GtkWidget *body = rr_floating_panel_body(control->panel);
    gtk_box_set_spacing(GTK_BOX(body), 0);
    GtkWidget *handle = gtk_event_box_new();
@@ -29182,6 +29188,8 @@ static void routing_text_faces_sync(void) {
          rr_floating_panel_set_content_sized(face->panel);
          rr_floating_panel_set_all_views(face->panel, TRUE);
          rr_floating_panel_set_properties_callback(face->panel, routing_widget_properties, face->id);
+         rr_floating_panel_set_graph_callback(face->panel,
+              routing_panel_show_graph,face->id,NULL);
          rr_floating_panel_set_initial_position(face->panel, 360 + (i % 3) * 115, 120 + (i / 3) * 65);
          face->canvas = gtk_drawing_area_new();
          gtk_widget_add_events(face->canvas, GDK_BUTTON_PRESS_MASK);
