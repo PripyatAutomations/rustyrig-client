@@ -680,122 +680,41 @@ static void pb_resume(void *user) {
    g_mutex_unlock(&pb_mutex);
    rrclient_ptt_reload_inhibit(false); /* Preserve other TX inhibits. */
 }
-/* Atomic multiport-generation handoff. The shared registry's v1
- * handoff covers single-PCM processors; these 1-to-8 instances have a
- * separate callback signature and must never be cast to that ABI. */
-typedef struct {
-   unsigned index;
-   rrpb_lease *lease;
-   void *instance;
-} pb_switch_staged;
+/* Multiport state migration belongs to librustyrig-patchbay core.
+ * The host supplies the same safe PTT/callback barrier as single-PCM
+ * processors, then retains its stable utility IDs and socket mappings. */
 static int pb_switch_handoff(void) {
    if(!pb_registry)return 0;
-   if(!pb_suspend(NULL)) {
-      if(pb_tx_ongoing() || pb_busy_on_suspend)pb_schedule_deferred();
-      return 0; /* Old generation stays pinned until a safe retry. */
-   }
-   pb_switch_staged staged[RR_AUDIO_UTILITY_MAX]={0};
-   unsigned count=0;
-   int result=0;
-   uint8_t *bytes=g_try_malloc(RR_BLOCK_PLUGIN_MAX_STATE_BYTES);
-   if(!bytes) {
-      Log(LOG_WARN,"audio.plugins","Unable to stage multiport switch state");
-      pb_resume(NULL);
-      return 0;
-   }
+   rrpb_live_multiport live[RR_AUDIO_UTILITY_MAX]={0};
    for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
-      rrpb_lease *old=pb_switch_lease[i];
-      if(!old || !pb_switch_instance[i])continue;
-      const rrpb_module_descriptor *current=rrpb_lease_module(old);
-      const char *type=utilities[i].info.kind=='J' ?
+      if(!pb_switch_lease[i] || !pb_switch_instance[i])continue;
+      live[i].type_id=utilities[i].info.kind=='J' ?
          "rr-core:audio/input-switch-8x1" :
          "rr-core:audio/output-switch-1x8";
-      rrpb_lease *next=rrpb_registry_acquire(pb_registry,type);
-      if(!next)continue;
-      const rrpb_module_descriptor *candidate=rrpb_lease_module(next);
-      if(!current || !candidate ||
-         candidate->generation<=current->generation) {
-         rrpb_lease_release(next);
-         continue;
-      }
-      const rrpb_pcm_multiport_api_v1_t *old_api=rrpb_lease_multiport(old);
-      const rrpb_pcm_multiport_api_v1_t *new_api=rrpb_lease_multiport(next);
-      if(!old_api || !new_api || !new_api->classes ||
-         old_api->class_count!=new_api->class_count) {
-         rrpb_lease_release(next);
-         result=-1;
-         break;
-      }
-      /* A replacement must expose the same typed socket identities,
-       * directions and rates. Never lose a persisted output wire. */
-      bool compatible=true;
-      for(uint32_t j=0;j<old_api->class_count && compatible;j++) {
-         const rrpb_pcm_multiport_class_v1_t *a=&old_api->classes[j];
-         const rrpb_pcm_multiport_class_v1_t *b=&new_api->classes[j];
-         if(g_strcmp0(a->type_id,b->type_id) ||
-            a->port_count!=b->port_count ||
-            a->pcm_inputs!=b->pcm_inputs || a->pcm_outputs!=b->pcm_outputs ||
-            utilities[i].info.rate_hz<b->rate_min ||
-            utilities[i].info.rate_hz>b->rate_max)compatible=false;
-         for(uint32_t k=0;compatible && k<a->port_count;k++)
-            if(g_strcmp0(a->ports[k].id,b->ports[k].id) ||
-               a->ports[k].signal!=b->ports[k].signal ||
-               a->ports[k].output!=b->ports[k].output ||
-               a->ports[k].channels!=b->ports[k].channels)
-               compatible=false;
-      }
-      if(!compatible) {
-         rrpb_lease_release(next);
-         result=-1;
-         break;
-      }
-      rr_block_plugin_state_v1_t state={
-         .bytes=bytes,.capacity=RR_BLOCK_PLUGIN_MAX_STATE_BYTES
+      live[i].config=(rr_block_plugin_instance_v1_t){
+         pb_ids[i],utilities[i].info.rate_hz,1
       };
-      if(!old_api->save_state(pb_switch_instance[i],&state)) {
-         rrpb_lease_release(next);
-         result=-1;
-         break;
-      }
-      char id[64];
-      util_id(i+1,id,sizeof(id));
-      rr_block_plugin_instance_v1_t cfg={
-         id,utilities[i].info.rate_hz,1
-      };
-      void *instance=new_api->create(type,&cfg);
-      if(!instance || !new_api->load_state(instance,&state)) {
-         if(instance)new_api->destroy(instance);
-         rrpb_lease_release(next);
-         result=-1;
-         break;
-      }
-      staged[count++]=(pb_switch_staged){i,next,instance};
+      live[i].lease=pb_switch_lease[i];
+      live[i].instance=pb_switch_instance[i];
    }
-   if(result==0) {
-      for(unsigned n=0;n<count;n++) {
-         const unsigned i=staged[n].index;
-         rrpb_lease *old=pb_switch_lease[i];
-         const rrpb_pcm_multiport_api_v1_t *api=rrpb_lease_multiport(old);
-         api->destroy(pb_switch_instance[i]);
-         rrpb_lease_release(old);
-         pb_switch_lease[i]=staged[n].lease;
-         pb_switch_instance[i]=staged[n].instance;
+   const rrpb_graph_barrier barrier={pb_suspend,pb_resume,NULL};
+   char *error=NULL;
+   const int swapped=rrpb_multiport_handoff(pb_registry,live,
+                                  RR_AUDIO_UTILITY_MAX,&barrier,&error);
+   if(swapped>=0) {
+      for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
+         if(!live[i].type_id)continue;
+         pb_switch_lease[i]=live[i].lease;
+         pb_switch_instance[i]=live[i].instance;
       }
-      result=(int)count;
+   } else if(pb_tx_ongoing() || pb_busy_on_suspend) {
+      pb_schedule_deferred();
    } else {
-      /* All-or-nothing. A failed restore does not alter any live switch. */
-      for(unsigned n=0;n<count;n++) {
-         const rrpb_pcm_multiport_api_v1_t *api=
-            rrpb_lease_multiport(staged[n].lease);
-         api->destroy(staged[n].instance);
-         rrpb_lease_release(staged[n].lease);
-      }
       Log(LOG_WARN,"audio.plugins",
-          "Multiport switch generation incompatible; retaining old instances");
+          "Multiport handoff declined: %s",error?error:"invalid state");
    }
-   g_free(bytes);
-   pb_resume(NULL);
-   return result;
+   g_free(error);
+   return swapped;
 }
 static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
