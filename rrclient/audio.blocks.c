@@ -1699,7 +1699,6 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       rr_comfort_noise_set(&u->gate.noise, -48.f, 80.f);
    }
    rr_audio_limiter_init(&u->limiter, rate, 1);
-   rr_audio_switch_init(&u->sw, rate, 1);
    rr_speech_detector_init(&u->vad, rate);
 #else
    /* The provider initializes its DSP state in pb_init_slot(); no shadow
@@ -1709,6 +1708,8 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       u->info.adaptive = false;
    }
 #endif
+   /* The A/B W/D switch is still a distinct host-owned family. */
+   rr_audio_switch_init(&u->sw, rate, 1);
    if (rr_audio_utility_filter(kind)) {
       u->info.filter_hz = 1000.f;
       u->info.filter_q = .70710678f;
