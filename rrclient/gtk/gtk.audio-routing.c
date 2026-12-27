@@ -3593,8 +3593,30 @@ static gboolean routing_auto_restore(gboolean redo) {
  * wire in the next. Keep its placement pending until the neighbor exists. */
 static GHashTable *graph_pending_connected;
 static void routing_delete_id(const char *id);
+typedef struct {
+   char *id;
+   double x,y;
+} routing_placing_member_t;
+static void routing_placing_member_free(gpointer data) {
+   routing_placing_member_t *m=data;
+   if(m) {g_free(m->id);g_free(m);}
+}
+static GPtrArray *routing_placing_group;
+static void routing_place_group_move(const char *id,double x,double y,gboolean save);
+static void routing_place_group_cancel(const char *id);
 static char *routing_placing_id;
 static void routing_place_preview(gpointer ignored, double x, double y) {
+   if(routing_placing_group && routing_placing_group->len) {
+      routing_placing_member_t *first=g_ptr_array_index(routing_placing_group,0);
+      const double dx=MAX(0.,x-RR_GTK_GRAPH_NODE_W*.5)-first->x;
+      const double dy=MAX(0.,y-RR_GTK_GRAPH_NODE_H*.5)-first->y;
+      for(guint i=0;i<routing_placing_group->len;i++) {
+         const routing_placing_member_t *m=g_ptr_array_index(routing_placing_group,i);
+         routing_place_group_move(m->id,MAX(0.,m->x+dx),MAX(0.,m->y+dy),FALSE);
+      }
+      gtk_widget_queue_draw(graph_canvas);
+      return;
+   }
    (void)ignored;
    if (!routing_placing_id) return;
    routing_position_t *pos = routing_position(routing_placing_id);
@@ -3608,6 +3630,7 @@ static void routing_place_complete(gpointer ignored, gboolean cancel) {
    (void)ignored;
    routing_place_finish(cancel);
 }
+static void routing_place_arm_new_group(GHashTable *prior);
 static void routing_place_arm(const char *id) {
    if (!id || !*id || !GTK_IS_WIDGET(graph_canvas)) return;
    rr_gtk_block_placement_end(&routing_place, TRUE);
@@ -3621,6 +3644,17 @@ static gboolean routing_place_finish_pending(void) {
    return rr_gtk_block_placement_active(&routing_place);
 }
 static void routing_place_finish(gboolean cancel) {
+   if(routing_placing_group) {
+      GPtrArray *members=g_steal_pointer(&routing_placing_group);
+      for(guint i=0;i<members->len;i++) {
+         const routing_placing_member_t *m=g_ptr_array_index(members,i);
+         if(cancel) routing_place_group_cancel(m->id);
+         else routing_place_group_move(m->id,m->x,m->y,TRUE);
+      }
+      g_ptr_array_unref(members);
+      graph_canvas_update_size();
+      return;
+   }
    if (!routing_placing_id) return;
    char *id = g_steal_pointer(&routing_placing_id);
    if (cancel) {
