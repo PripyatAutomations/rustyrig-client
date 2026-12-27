@@ -16,6 +16,7 @@
 #include <string.h>
 #if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
 #include <rrpb/loader.h>
+#include <rrpb/handoff.h>
 /* This generation remains leased for the lifetime of the host process.
  * Reload will move the lease only under an explicit graph callback barrier;
  * never release a module while a published copy can call into it. */
@@ -26,7 +27,10 @@ static bool logic_module_scan_attempted;
 static bool logic_module_eval(void *user, rr_gate_kind_t kind, unsigned pins,
    const rr_voltage_wire_t *wires, size_t wire_count, double threshold,
    size_t frames, float *scratch, rr_voltage_signal_t *out) {
-   const rrpb_control_api_v1 *api=user;
+   /* The graph points to stable host storage, not a generation's table.
+    * The reload barrier switches this pointer while graph readers drain. */
+   const rrpb_control_api_v1 *api =
+      user ? *(const rrpb_control_api_v1 *const *)user : NULL;
    static const char *const kinds[]={"gate:AND","gate:OR","gate:XOR",
       "gate:NOT","gate:NAND","gate:NOR","gate:XNOR"};
    if(!out)return false;
@@ -96,9 +100,11 @@ static void logic_module_bind(rr_control_graph_t *graph) {
          }
       }
    }
-   if(logic_module_api)
-      rr_control_graph_set_gate_processor(graph,logic_module_eval,
-                                          (void *)logic_module_api);
+   /* An SDK-enabled build must not silently execute a second, built-in
+    * control algorithm when the module is absent. A missing provider
+    * yields an invalid LOW signal, never a fabricated valid PTT request. */
+   rr_control_graph_set_gate_processor(graph,logic_module_eval,
+                                        (void *)&logic_module_api);
 }
 #else
 static void logic_module_bind(rr_control_graph_t *graph) {(void)graph;}
@@ -114,6 +120,71 @@ rr_control_graph_t *rr_logic_model;
  * live source changes and readers use only this protected runtime copy. */
 G_LOCK_DEFINE_STATIC(logic_runtime);
 static rr_control_graph_t *logic_runtime_graph;
+
+/* Called only from the owner/main thread. Published graph readers hold the
+ * logic_runtime mutex throughout evaluation; suspending takes that mutex,
+ * drains the current callback, and prevents any new one until resume.
+ * The host retains the old generation lease until the handoff commits. */
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+typedef struct {
+   rrpb_live_control *node;
+} logic_reload_context_t;
+static bool logic_reload_suspend(void *opaque) {
+   (void)opaque;
+   G_LOCK(logic_runtime);
+   return true;
+}
+static void logic_reload_resume(void *opaque) {
+   logic_reload_context_t *ctx=opaque;
+   logic_module_lease=ctx->node->lease;
+   logic_module_api=rrpb_lease_control(logic_module_lease);
+   G_UNLOCK(logic_runtime);
+}
+#endif
+bool rr_logic_module_reload(char **error) {
+   if(error)*error=NULL;
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+   /* Never initialize a module loader from a DSP/callback thread. */
+   if(!rr_logic_model) {
+      if(error)*error=g_strdup("Control graph has not been initialized");
+      return false;
+   }
+   logic_module_bind(rr_logic_model);
+   if(!logic_module_registry || !logic_module_lease) {
+      if(error)*error=g_strdup("No active loadable logic module to replace");
+      return false;
+   }
+   unsigned rejected=0;
+   const unsigned loaded=rrpb_registry_scan(logic_module_registry,
+                                              RRPB_MODULE_DIR,&rejected);
+   if(rejected) {
+      if(error)*error=g_strdup_printf("%u candidate patchbay modules rejected",rejected);
+      return false;
+   }
+   if(!loaded)return true; /* No new generations: no callbacks interrupted. */
+   rrpb_live_control live={.type_id="gate:AND",.lease=logic_module_lease};
+   logic_reload_context_t context={.node=&live};
+   const rrpb_graph_barrier barrier={
+      .suspend=logic_reload_suspend,
+      .resume=logic_reload_resume,
+      .user=&context
+   };
+   /* A physical PTT sink still enforces its independent TX interlock;
+    * hold temporary new-PTT inhibition only around the critical swap. */
+   rrclient_ptt_reload_inhibit(true);
+   int updated=rrpb_control_handoff(logic_module_registry,&live,1,
+                                     &barrier,error);
+   rrclient_ptt_reload_inhibit(false);
+   if(updated<0)return false;
+   if(updated)g_message("Patchbay logic: switched to module generation %llu",
+      (unsigned long long)rrpb_lease_module(logic_module_lease)->generation);
+   return true;
+#else
+   if(error)*error=g_strdup("Patchbay module SDK unavailable in this build");
+   return false;
+#endif
+}
+
 typedef struct {
    char name[RR_CONTROL_NAME_LEN];
    bool valid, high;
