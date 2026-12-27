@@ -6,6 +6,10 @@ on:
     branches: [v1.2.1-pre]
     paths:
       - 'rrclient/audio.blocks.c'
+      - 'rrclient/audio.c'
+      - 'rrclient/logic.model.c'
+      - 'inc/rrclient/logic.model.h'
+      - 'debian/control'
       - 'rrclient/main.c'
       - 'rrclient/roomvoice.c'
       - 'rrclient/main.c'
