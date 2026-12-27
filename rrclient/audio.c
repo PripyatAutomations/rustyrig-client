@@ -2506,6 +2506,12 @@ failed:
    return false;
 }
 
+void audio_pcm_source_epoch_begin(void) {
+   g_rec_mutex_lock(&rx_source_epoch_lock);
+}
+void audio_pcm_source_epoch_end(void) {
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
+}
 bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format) {
    const bool chat = id && g_str_has_prefix(id, "roomvoice.");
    g_rec_mutex_lock(&rx_source_epoch_lock);
