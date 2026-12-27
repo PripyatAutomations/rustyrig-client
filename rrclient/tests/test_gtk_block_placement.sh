@@ -13,5 +13,5 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ${CC:-cc} -std=gnu11 -Wall -Wextra -Werror -I. \
    $(pkg-config --cflags gtk+-3.0) rrclient/tests/gtk_block_placement.c \
-   $(pkg-config --libs gtk+-3.0) -o "$work/gtk_block_placement"
+   $(pkg-config --libs gtk+-3.0) -lm -o "$work/gtk_block_placement"
 "$work/gtk_block_placement"
