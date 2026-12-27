@@ -3577,6 +3577,9 @@ void rr_audio_utility_init(void) {
    if (!utility_reload_token)
       utility_reload_token = event_on_message_domain_token(
          "client.audio.patchbay.reload", utility_module_reload_core, NULL, "core");
+   /* Watch the module directory even when the saved graph has no utility
+    * instances; installing the first provider must require no restart. */
+   utility_modules();
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       char key[96];
       util_key(key, sizeof(key), slot, "kind");
