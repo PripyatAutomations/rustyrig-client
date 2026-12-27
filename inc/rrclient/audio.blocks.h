@@ -9,6 +9,11 @@
 #include <rrclient/audio.graph.h>
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.engine.h>
+/* Zero-copy native meter measurement when the optional module is leased.
+ * Returns false when unavailable; caller may retain compatibility behavior. */
+bool rr_audio_utility_meter_pcm_peak(const int16_t *samples, size_t frames,
+                                      unsigned channels, unsigned channel,
+                                      double *volts);
 #define RR_AUDIO_UTILITY_MAX 16
 #define RR_AUDIO_MIX_INPUT_MAX 64
 #define RR_AUDIO_SWITCH_OUTPUT_MAX 8 /* One-of-eight PCM destinations, plus Off. */
