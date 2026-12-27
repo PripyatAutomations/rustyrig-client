@@ -74,8 +74,18 @@ static void logic_module_bind(rr_control_graph_t *graph) {
       logic_module_registry=rrpb_registry_new(NULL);
       if(logic_module_registry) {
          unsigned rejected=0;
-         rrpb_registry_scan(logic_module_registry,RRPB_MODULE_DIR,&rejected);
+         const unsigned loaded=rrpb_registry_scan(
+            logic_module_registry,RRPB_MODULE_DIR,&rejected);
          logic_module_lease=rrpb_registry_acquire(logic_module_registry,"gate:AND");
+         if(rejected)
+            g_warning("Patchbay logic: %u invalid or incompatible module files in %s",
+                      rejected,RRPB_MODULE_DIR);
+         if(!logic_module_lease)
+            g_warning("Patchbay logic: no executable logic module in %s "
+                      "(legacy gate evaluator remains active)",RRPB_MODULE_DIR);
+         else
+            g_message("Patchbay logic: loaded %u module(s), generation pinned",
+                      loaded);
          if(logic_module_lease) {
             logic_module_api=rrpb_lease_control(logic_module_lease);
             if(!logic_module_api || !logic_module_api->evaluate) {
