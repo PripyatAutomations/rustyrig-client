@@ -2146,6 +2146,9 @@ static void modem_forget_slot(unsigned slot) {
 static gboolean modem_restore_saved(gpointer unused) {
    (void)unused;
    if (!initialized) return G_SOURCE_REMOVE;
+   /* Log transitions of a saved modem's restore blocker, not one warning
+    * on every timer retry while a provider or PCM source is absent. */
+   static unsigned blocked_reason[RR_LOCAL_MODEM_MAX] = {0};
    for (unsigned slot = 1; slot <= RR_LOCAL_MODEM_MAX; ++slot) {
       if (decoders[slot - 1].active) continue;
       char key[96];
@@ -2160,10 +2163,22 @@ static gboolean modem_restore_saved(gpointer unused) {
       char *value = rrclient_database_setting_get(key);
       /* The core can come up before playback, SDR aliases or worker
        * discovery. Leave the saved slot untouched until it can run. */
-      if (strlen(engine) < sizeof(((rr_local_modem_request_t *)0)->engine) &&
-          (!mode || strlen(mode) < sizeof(((rr_local_modem_request_t *)0)->option)) &&
-          (!source || strlen(source) < sizeof(((rr_local_modem_request_t *)0)->source)) &&
-          worker_path(engine) && (!source || !*source || source_present(source))) {
+      const gboolean valid = strlen(engine) < sizeof(((rr_local_modem_request_t *)0)->engine) &&
+         (!mode || strlen(mode) < sizeof(((rr_local_modem_request_t *)0)->option)) &&
+         (!source || strlen(source) < sizeof(((rr_local_modem_request_t *)0)->source));
+      const gboolean worker_ok = valid && rr_local_modem_worker_available(engine);
+      const gboolean source_ok = !source || !*source || source_present(source);
+      const unsigned reason = !valid ? 1u : !worker_ok ? 2u : !source_ok ? 3u : 0u;
+      if (reason != blocked_reason[slot - 1]) {
+         if (reason == 1u)
+            Log(LOG_WARN, "modem", "Saved modem slot %u (%s) has invalid configuration; retaining settings", slot, engine);
+         else if (reason == 2u)
+            Log(LOG_WARN, "modem", "Saved modem slot %u (%s) awaiting executable/dependency; install rustyrig-modems or check RR_MODEM_WORKER_DIR", slot, engine);
+         else if (reason == 3u)
+            Log(LOG_INFO, "modem", "Saved modem slot %u (%s) awaiting PCM source %s", slot, engine, source);
+         blocked_reason[slot - 1] = reason;
+      }
+      if (!reason) {
          rr_local_modem_request_t request = {
             .action = RR_LOCAL_MODEM_START, .slot = slot, .tx_enabled = false
          };
@@ -2177,10 +2192,16 @@ static gboolean modem_restore_saved(gpointer unused) {
                request.value = (unsigned)parsed;
          }
          if (start_one(&request)) {
+            blocked_reason[slot - 1] = 0;
             Log(LOG_INFO, "modem", "Restored receive-only modem slot %u (%s)",
                 slot, request.engine);
             publish_snapshot();
             event_emit("client.audio.route.changed", NULL, NULL);
+         } else if (blocked_reason[slot - 1] != 4u) {
+            Log(LOG_WARN, "modem",
+                "Saved modem slot %u (%s) failed to start: %s; retaining settings",
+                slot, engine, last_status);
+            blocked_reason[slot - 1] = 4u;
          }
       }
       g_free(engine); g_free(mode); g_free(source); g_free(value);
