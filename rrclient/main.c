@@ -106,9 +106,13 @@ void rrclient_ptt_reload_inhibit(bool inhibit) {
    if (inhibit)
       g_atomic_int_inc(&rrclient_ptt_reload_blocks);
    else {
-      gint before = g_atomic_int_get(&rrclient_ptt_reload_blocks);
-      if (before > 0)
-         g_atomic_int_add(&rrclient_ptt_reload_blocks, -1);
+      /* Do not clear another concurrent module reload's inhibit. */
+      gint before;
+      do {
+         before = g_atomic_int_get(&rrclient_ptt_reload_blocks);
+         if (before <= 0) return;
+      } while (!g_atomic_int_compare_and_exchange(
+                  &rrclient_ptt_reload_blocks, before, before - 1));
    }
 }
 bool rrclient_ptt_reload_inhibited(void) {
