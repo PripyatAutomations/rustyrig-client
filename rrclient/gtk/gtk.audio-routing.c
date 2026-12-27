@@ -11116,14 +11116,17 @@ static GdkPixbuf *routing_graph_photo(GtkWidget *canvas) {
    for (GtkWidget *theme_widget = canvas; theme_widget;
         theme_widget = gtk_widget_get_parent(theme_widget)) {
       GtkStyleContext *style = gtk_widget_get_style_context(theme_widget);
-      GdkRGBA color = {0};
-      gtk_style_context_get_background_color(style,
-         gtk_style_context_get_state(style), &color);
-      if (color.alpha > .001) {
-         backdrop = color;
+      /* Read GTK's computed CSS property, rather than using the
+       * deprecated get_background_color() helper. */
+      GdkRGBA *color = NULL;
+      gtk_style_context_get(style, gtk_style_context_get_state(style),
+                            "background-color", &color, NULL);
+      if (color && color->alpha > .001) {
+         backdrop = *color;
          have_backdrop = TRUE;
-         break;
       }
+      if (color) gdk_rgba_free(color);
+      if (have_backdrop) break;
    }
    if (!have_backdrop) {
       gboolean dark = FALSE;
