@@ -13413,6 +13413,13 @@ static void srvrouting_hotkeys_register(void) {
 static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
    if (!audio_canvas_is_active(widget)) return FALSE;
+   if (((event->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)) == GDK_CONTROL_MASK &&
+        (event->keyval == GDK_KEY_f || event->keyval == GDK_KEY_F)) ||
+       (event->keyval == GDK_KEY_F3 &&
+        !(event->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)))) {
+      server_find_block_clicked(NULL,NULL);
+      return TRUE;
+   }
    if (rr_gtk_block_placement_key(&audio_place, event)) {
       if (audio_place_active) {
          audio_status_set("Move the new block, click to place, or press Escape to cancel.");
