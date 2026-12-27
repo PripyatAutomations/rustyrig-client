@@ -2131,7 +2131,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                                      offered == 16000 ? RR_AG_RATE_16K : 0;
          if (rr_audio_utility_native_rate_mask(r->kind) & offered_mask)
             rate = offered;
-      } else if (strchr("GSLVCWDMTREPYlbh123456ZJ", r->kind) &&
+      } else if (strchr("FGSLVCWDMTREPYlbh123456ZJ", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -3592,8 +3592,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
       for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
          utility_t *u = &utilities[slot - 1];
          if (!u->info.active || u->mixer ||
-             u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER || u->info.kind == 'N' ||
-             (u->info.kind == 'F' && u->info.rate_hz != 16000)) continue;
+             u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER || u->info.kind == 'N') continue;
          gboolean primary = !strcmp(u->info.source_a, source);
          gboolean secondary = u->info.kind == 'W' && !strcmp(u->info.source_b, source);
          /* Stereo HQ bus -> two independent mono A/B Out switches.
