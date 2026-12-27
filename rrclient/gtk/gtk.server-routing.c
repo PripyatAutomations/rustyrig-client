@@ -964,6 +964,13 @@ static void audio_sdr_discover(GtkButton *button, gpointer user) {
    (void)user;
    audio_sdr_request(FALSE, TRUE);
 }
+static void audio_native_plugin_rescan(GtkButton *button,gpointer user) {
+   (void)button;(void)user;
+   if(!*audio_profile)return;
+   if(routing_admin_command_event(audio_status,audio_profile,
+                                 "block-plugins-rescan","",NULL,NULL))
+      audio_status_set("Requesting server plugin inventory rescan…");
+}
 static void audio_sdr_rescan(GtkButton *button, gpointer user) {
    (void)button;
    (void)user;
@@ -15903,6 +15910,7 @@ typedef enum {
    REMOTE_ACTION_LOCK,
    REMOTE_ACTION_RECOVER,
    REMOTE_ACTION_SDR_SCAN,
+   REMOTE_ACTION_PLUGIN_RESCAN,
    REMOTE_ACTION_SDR_STATUS,
    REMOTE_ACTION_VIEW_CHANGE,
    REMOTE_ACTION_PAGE_CHANGE,
@@ -15937,6 +15945,11 @@ static void remote_host_action(GtkWidget *widget, gpointer data) {
    case REMOTE_ACTION_LOCK: audio_lock_clicked(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_RECOVER: remote_host_recovery_clicked(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_SDR_SCAN: audio_sdr_rescan(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_PLUGIN_RESCAN:
+      if(routing_admin_command_event_owner(audio_status,h->profile,h->owner,
+            "block-plugins-rescan","",NULL,NULL))
+         audio_status_set("Requesting server plugin inventory rescan…");
+      break;
    case REMOTE_ACTION_SDR_STATUS: audio_sdr_status_request(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_VIEW_CHANGE: server_view_changed(GTK_COMBO_BOX(widget),NULL); break;
    case REMOTE_ACTION_PAGE_CHANGE: audio_page_changed(GTK_COMBO_BOX(widget),NULL); break;
@@ -16048,6 +16061,10 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
       "Confirm and save the complete staged server graph, including sound-device changes.");
    GtkWidget *scan=gtk_button_new_with_label("Rescan SDR Devices");
    GtkWidget *sdr_status=gtk_button_new_with_label("SDR Status");
+   GtkWidget *plugin_scan=gtk_button_new_with_label("Rescan Plugins (Server)");
+   gtk_widget_set_tooltip_text(plugin_scan,
+      "Ask this server to rescan installed native routing plug-ins. "
+      "Requires owner privilege; running DSP is not reloaded.");
    GtkWidget *copy_svg=gtk_button_new_with_label("Copy Schematic SVG");
    GtkWidget *export_svg=gtk_button_new_with_label("Export Schematic SVG…");
    gtk_widget_set_sensitive(apply,FALSE);
@@ -16055,9 +16072,11 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    remote_host_action_connect(apply,"clicked",h,REMOTE_ACTION_APPLY);
    remote_host_action_connect(scan,"clicked",h,REMOTE_ACTION_SDR_SCAN);
    remote_host_action_connect(sdr_status,"clicked",h,REMOTE_ACTION_SDR_STATUS);
+   remote_host_action_connect(plugin_scan,"clicked",h,REMOTE_ACTION_PLUGIN_RESCAN);
    gtk_box_pack_start(GTK_BOX(settings_box),advanced,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),scan,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),sdr_status,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(settings_box),plugin_scan,FALSE,FALSE,0);
    /* Remote graph plug-in inventory is server-owned; this local rescan
     * explicitly refreshes only this client's native module catalog. */
    gtk_box_pack_start(GTK_BOX(settings_box),
@@ -16770,6 +16789,13 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
    GtkWidget *colors_button=rr_gtk_routing_colors_button_new(TRUE);
    gtk_box_pack_start(GTK_BOX(settings_body),colors_button,FALSE,FALSE,0);
+   GtkWidget *server_plugin_scan=gtk_button_new_with_label("Rescan Plugins (Server)");
+   gtk_widget_set_tooltip_text(server_plugin_scan,
+      "Refresh this server's native module catalog; owner permission required. "
+      "This never reloads active DSP.");
+   g_signal_connect(server_plugin_scan,"clicked",
+                    G_CALLBACK(audio_native_plugin_rescan),NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body),server_plugin_scan,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_body),
       rr_gtk_plugin_scan_controls(TRUE),FALSE,FALSE,0);
    gtk_container_add(GTK_CONTAINER(settings_popover), settings_body);
@@ -17129,6 +17155,21 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
    if (!g_strcmp0(table, "server-midi")) return srvmidi_result(action,row,profile);
    if (!g_strcmp0(table, "audio-devices")) {
       return audio_devices_result(action, row, profile);
+   }
+   if (!g_strcmp0(table,"server-block-plugins")) {
+      /* Response already passed the selected transport/owner check above. */
+      if (!g_strcmp0(action,"end")) {
+         guint count=row?(guint)dict_get_uint(row,"count",0):0;
+         char *message=g_strdup_printf(
+            "Server native plugins: %u discovered module version%s (no running DSP changed)",
+            count,count==1?"":"s");
+         audio_status_set(message);
+         g_free(message);
+      } else if (!g_strcmp0(action,"error")) {
+         audio_status_set(row?dict_get(row,"message","Plugin rescan rejected"):
+                           "Plugin rescan rejected");
+      }
+      return TRUE;
    }
    if (!g_strcmp0(table, "server-audio-plugins")) {
       return audio_factory_catalog_result(action,row,profile);
