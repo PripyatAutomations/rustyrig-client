@@ -1874,18 +1874,53 @@ static gboolean routing_switch_outlet(const char *id, unsigned *slot,
    return TRUE;
 }
 
-/* All eight outlets are physical sockets on ONE visual switch face.
- * Keep each jack at a fixed row regardless of cable creation/removal.
- * This makes direct output-to-modem wiring and subsequent editing obvious,
- * and prevents connected cables jumping when another outlet is used. */
-static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
-                                          unsigned *row, gboolean *spare) {
-   if (!graph_snapshot || !slot || slot>RR_AUDIO_UTILITY_MAX ||
-       !output || output>RR_AUDIO_SWITCH_OUTPUT_MAX)
+/* Existing output jacks and ONE spare remain visible. Numbered sockets
+ * retain their identities if a cable is deleted; an unused jack is offered
+ * through the lowest free stable output. No eight-row blank faceplate. */
+static gboolean routing_switch_outlet_row(unsigned slot,unsigned output,
+                                          unsigned *row,gboolean *spare) {
+   if(!graph_snapshot || !slot || slot>RR_AUDIO_UTILITY_MAX ||
+      !output || output>RR_AUDIO_SWITCH_OUTPUT_MAX)return FALSE;
+   char lane[64];
+   if(!rr_audio_utility_switch_output_id(slot,output,lane,sizeof(lane)))
       return FALSE;
-   if (row) *row=output-1;
-   if (spare) *spare=FALSE;
-   return TRUE;
+   gboolean wired=FALSE;
+   for(guint i=0;i<graph_snapshot->link_count;i++) {
+      const rr_ag_view_link_t *wire=&graph_snapshot->links[i];
+      if(wire->kind!=RR_AG_NORMAL ||
+         wire->src>=graph_snapshot->node_count ||
+         wire->dst>=graph_snapshot->node_count)continue;
+      if(!strcmp(graph_snapshot->nodes[wire->src].id,lane)) {
+         wired=TRUE;
+         break;
+      }
+   }
+   unsigned index=0,first_free=0;
+   for(unsigned candidate=1;candidate<=RR_AUDIO_SWITCH_OUTPUT_MAX;candidate++) {
+      char source[64];
+      if(!rr_audio_utility_switch_output_id(slot,candidate,source,sizeof(source)))
+         continue;
+      gboolean connected=FALSE;
+      for(guint i=0;i<graph_snapshot->link_count;i++) {
+         const rr_ag_view_link_t *wire=&graph_snapshot->links[i];
+         if(wire->kind==RR_AG_NORMAL &&
+            wire->src<graph_snapshot->node_count &&
+            wire->dst<graph_snapshot->node_count &&
+            !strcmp(graph_snapshot->nodes[wire->src].id,source)) {
+            connected=TRUE;
+            break;
+         }
+      }
+      if(!connected && !first_free)first_free=candidate;
+      if(candidate==output) {
+         if(!wired && output!=first_free)return FALSE;
+         if(row)*row=index;
+         if(spare)*spare=!wired;
+         return TRUE;
+      }
+      if(connected)index++;
+   }
+   return FALSE;
 }
 static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    if (!node) {
@@ -12203,10 +12238,10 @@ static gboolean routing_multiway_switch_dialog(unsigned slot) {
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), current);
    gtk_box_pack_start(GTK_BOX(body), combo, FALSE, FALSE, 6);
    GtkWidget *help = gtk_label_new(
-      "Connect OUT1–OUT8 to modem AUDIO IN or other PCM destinations. "
-      "Only the selected output carries samples; unselected outputs stay wired "
-      "but silent. SELECT can be driven by the dropdown, scripts, or 0–10 V CV. "
-      "Paired trunks can carry these connections across graph pages.");
+      "Connect an OUT socket, then use the single SPARE jack to add another "
+      "destination (up to 8). Only the SELECTed output carries audio; "
+      "unselected outputs stay wired but silent. SELECT accepts CV, scripts "
+      "and the dropdown. Trunks can take cables across pages.");
    gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
    gtk_label_set_xalign(GTK_LABEL(help), 0.);
    gtk_box_pack_start(GTK_BOX(body), help, FALSE, FALSE, 6);
@@ -19096,10 +19131,11 @@ static const rr_gtk_graph_port_t *routing_switch_outlet_port(
    };
    rr_gtk_graph_port_t *port = &ports[slot - 1][output - 1];
    *port = (rr_gtk_graph_port_t){
-      .name = labels[output - 1],
+      .name = spare ? "SPARE" : labels[output - 1],
       .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
+      .unbound = spare, .socket_id = output,
       .x = RR_GTK_GRAPH_NODE_W * .91,
-      .y = 88. + 30. * row
+      .y = 93. + 30. * row
    };
    if (count) {
       *count = 1;
@@ -21111,7 +21147,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                       : kind == 'T' ? "Stereo Mixer"
                       : kind == 'R' ? "Explicit Resampler"
                       : kind == 'E' ? "Monitor Mixer"
-                      : kind == 'P' ? "Multi-input Selector"
+                      : kind == 'P' ? "Automatic Source Selector"
                       : kind == 'J' ? "Input Switch (8 → 1)"
                       : kind == 'Z' ? "Output Switch (1 → 8)"
                                     : "A/B In";
@@ -22280,7 +22316,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(mixers, "Mono Mixer", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
-   routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)", "utility:P");
+   routing_add_subitem(audio_routing, "Automatic Source Selector (up to 64 → 1)", "utility:P");
     routing_add_subitem(audio_routing, "Audio Switch (1 → 8)", "utility:Z");
     routing_add_subitem(audio_routing, "Audio Switch (8 → 1)", "utility:J");
    routing_add_subitem(resamplers, "Resampler", "utility:R");
