@@ -10,6 +10,17 @@ grep -Fq 'gtk_style_context_get(style, gtk_style_context_get_state(style),' "$sr
 grep -Fq 'routing_page_background_draw(cr);' "$src"
 grep -Fq 'routing_multiway_face_draw(cr);' "$src"
 grep -Fq 'routing_switch_outlet_row(slot, output, NULL, NULL)' "$src"
+# Output lane SOURCE aliases must never acquire the generic gain overlay.
+grep -Fq 'if (routing_switch_outlet(n->id, NULL, NULL))' "$src"
+# The label tape has a separate double-click hitbox and uses the normal
+# block-label editor; the selector only owns its row below the tape.
+grep -Fq 'routing_multiway_label_press(event, gx, gy)' "$src"
+grep -Fq 'routing_context_block_label(GTK_MENU_ITEM(item), NULL)' "$src"
+grep -Fq 'y < ny + 58. || y > ny + 81.' "$src"
+# Untouched SPARE ports remain rate-typed and routable without active frames.
+grep -Fq 'if (routing_switch_outlet_rate(n->id))' "$src"
+grep -Fq 'switch_info.kind == '\''Z'\''' rrclient/audio.c
+grep -Fq 'return switch_info.rate_hz;' rrclient/audio.c
 # Deleting a downstream cable must not move other outlet pins or
 # let a new cable reuse a different physical row.
 grep -Fq 'if (row) *row = output - 1;' "$src"
