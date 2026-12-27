@@ -1,6 +1,7 @@
 #include <rrclient/gtk.status-log.h>
 #include <rrclient/gtk/gtk.block-menu.h>
 #include "gtk.block-placement.h"
+#include "gtk.plugin-scan.h"
 #include <librustyrig/block.registry.h>
 #include "gtk.compound-editor.h"
 // SPDX-License-Identifier: GPL-2.0-only
@@ -16057,6 +16058,10 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_box_pack_start(GTK_BOX(settings_box),advanced,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),scan,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),sdr_status,FALSE,FALSE,0);
+   /* Remote graph plug-in inventory is server-owned; this local rescan
+    * explicitly refreshes only this client's native module catalog. */
+   gtk_box_pack_start(GTK_BOX(settings_box),
+      rr_gtk_plugin_scan_controls(TRUE),FALSE,FALSE,0);
    g_signal_connect(copy_svg,"clicked",G_CALLBACK(server_schematic_copy_inline),NULL);
    g_signal_connect(export_svg,"clicked",G_CALLBACK(server_schematic_export_inline),NULL);
    gtk_box_pack_start(GTK_BOX(settings_box),copy_svg,FALSE,FALSE,0);
@@ -16765,6 +16770,8 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
    GtkWidget *colors_button=rr_gtk_routing_colors_button_new(TRUE);
    gtk_box_pack_start(GTK_BOX(settings_body),colors_button,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(settings_body),
+      rr_gtk_plugin_scan_controls(TRUE),FALSE,FALSE,0);
    gtk_container_add(GTK_CONTAINER(settings_popover), settings_body);
    gtk_widget_show_all(settings_body);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(settings), settings_popover);
