@@ -12347,7 +12347,8 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
    for (gint i = (gint)graph_snapshot->node_count - 1; i >= 0; i--) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
 
-      if (!routing_pcm_node_visible(n)) {
+      if (!routing_pcm_node_visible(n) ||
+          routing_switch_outlet(n->id,NULL,NULL)) {
          continue;
       }
       double nx = routing_node_x(n), ny = routing_node_y(n);
@@ -14516,7 +14517,21 @@ static gboolean routing_delete_selected(void) {
       if (!strcmp(id, "local.ui.ptt")) {
          continue; /* Built-in manual PTT source. */
       }
-      if (routing_forget_inactive_block(id) || rr_logic_canvas_remove_block(id)) {
+      unsigned utility_slot=0, outlet=0;
+      char utility_tail=0;
+      /* Delete operates on the graph owner's actual utility instance.
+       * A split output is a wire endpoint, never a separately deletable
+       * block. Find Block selection must follow the same path as clicking. */
+      if (routing_switch_outlet(id,&utility_slot,&outlet)) {
+         continue;
+      }
+      if (sscanf(id,"proc.utility.%u%c",&utility_slot,&utility_tail)==1 &&
+          utility_slot>=1 && utility_slot<=RR_AUDIO_UTILITY_MAX) {
+         routing_mark_delete(id);
+         rr_audio_utility_request(&(rr_audio_utility_request_t){
+            .action='D',.slot=utility_slot});
+         removed=TRUE;
+      } else if (routing_forget_inactive_block(id) || rr_logic_canvas_remove_block(id)) {
          routing_forget_block_settings(id);
          removed = TRUE;
       } else if (!strcmp(id, "local.ui.onair")) {
@@ -14541,6 +14556,7 @@ static gboolean routing_delete_selected(void) {
    g_list_free(ids);
    if (removed) {
       routing_graph_clear_selection();
+      routing_queue();
       graph_canvas_update_size();
    }
    return removed;
@@ -22820,7 +22836,12 @@ static GPtrArray *group_collect(void) {
    if (graph_snapshot) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-         if ((!graph_missing_since[i] || routing_show_inactive_blocks) && routing_pcm_node_visible(n) && !(routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"))) {
+         /* Outlet lanes have sockets but no separate movable faceplate.
+          * Moving or selecting an outlet must never conceal its parent. */
+         if (!routing_switch_outlet(n->id,NULL,NULL) &&
+             (!graph_missing_since[i] || routing_show_inactive_blocks) &&
+             routing_pcm_node_visible(n) &&
+             !(routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"))) {
             group_add(list, n->id, GROUP_PCM, routing_node_x(n), routing_node_y(n), RR_GTK_GRAPH_NODE_W, routing_pcm_height(n));
          }
       }
@@ -24285,7 +24306,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       for (gint i = (gint)graph_snapshot->node_count - 1; i >= 0; i--) {
          const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
 
-         if (graph_missing_since[i] || !routing_pcm_node_visible(node)) {
+         if (graph_missing_since[i] || !routing_pcm_node_visible(node) ||
+             routing_switch_outlet(node->id,NULL,NULL)) {
             continue;
          }
          const double nx = routing_node_x(node), ny = routing_node_y(node);
@@ -24416,7 +24438,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-         if (graph_missing_since[i] || !routing_pcm_node_visible(n)) continue;
+         if (graph_missing_since[i] || !routing_pcm_node_visible(n) ||
+             routing_switch_outlet(n->id,NULL,NULL)) continue;
          double x = routing_node_x(n), y = routing_node_y(n);
          if (gx < x || gx > x + RR_GTK_GRAPH_NODE_W || gy < y || gy > y + routing_pcm_height(n)) continue;
          GtkWidget *item = gtk_menu_item_new();
@@ -24443,6 +24466,10 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
     * unexpectedly disconnecting audio. */
    for (gint i = (gint)graph_snapshot->node_count - 1; i >= 0; i--) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      /* Outlet nodes share the switch face solely for socket rendering.
+       * Only their parent is eligible for body selection/movement. */
+      if (!routing_pcm_node_visible(n) ||
+          routing_switch_outlet(n->id,NULL,NULL)) continue;
       double nx = routing_node_x(n), ny = routing_node_y(n);
 
       if (gx >= nx && gx <= nx + RR_GTK_GRAPH_NODE_W && gy >= ny && gy <= ny + routing_pcm_height(n)) {
