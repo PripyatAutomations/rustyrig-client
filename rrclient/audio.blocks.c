@@ -69,6 +69,7 @@ typedef struct {
    bool notch_input_stalled;
 #ifdef RR_HAVE_RRPB
    bool notch_module_bypass_synced;
+   bool notch_fast_bypass_active;
 #endif
    /* PCM producer cadence diagnostics; atomic so core's watchdog can
     * sample a live SDR/fwdsp producer without locking the audio callback. */
@@ -3522,7 +3523,10 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                if(!pb_process_notch((unsigned)(u-utilities)+1u,
                      samples,out,n,db,u->info.sensitivity,true,&u->info))
                   util_notch_clear_telemetry(&u->info);
-               else u->notch_module_bypass_synced=true;
+               else {
+                  u->notch_module_bypass_synced=true;
+                  u->notch_fast_bypass_active=true;
+               }
 #else
                util_notch_bypass_pcm(u);
 #endif
@@ -3532,8 +3536,9 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             /* A newer active module must not reuse detector state from
              * before the fast-bypass period. */
 #ifdef RR_HAVE_RRPB
-            if(!u->notch_module_bypass_synced)
+            if(u->notch_fast_bypass_active && !u->notch_module_bypass_synced)
                (void)pb_notch_fast_bypass((unsigned)(u-utilities)+1u);
+            u->notch_fast_bypass_active=false;
             u->notch_module_bypass_synced=false;
 #endif
             double sensitivity=u->info.sensitivity;
@@ -3949,6 +3954,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
              u->info.rate_hz == 16000 &&
              (util_bypass(u) || util_notch_reduction(u) <= 0.f)) {
 #ifdef RR_HAVE_RRPB
+            u->notch_fast_bypass_active=true;
             if(!u->notch_module_bypass_synced)
                u->notch_module_bypass_synced=pb_notch_fast_bypass(slot);
             util_notch_clear_telemetry(&u->info);
