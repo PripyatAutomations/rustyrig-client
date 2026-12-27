@@ -16,7 +16,6 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
 #include <rrpb/loader.h>
 #include <rrpb/handoff.h>
 /* This generation remains leased for the lifetime of the host process.
@@ -108,9 +107,6 @@ static void logic_module_bind(rr_control_graph_t *graph) {
    rr_control_graph_set_gate_processor(graph,logic_module_eval,
                                         (void *)&logic_module_api);
 }
-#else
-static void logic_module_bind(rr_control_graph_t *graph) {(void)graph;}
-#endif
 #define LOGIC_STORE "audio.graph.control.v2"
 gate_view_t rr_logic_blocks[MAX_UI_GATES];
 wire_view_t rr_logic_wires[MAX_UI_WIRES];
@@ -122,7 +118,6 @@ rr_control_graph_t *rr_logic_model;
  * live source changes and readers use only this protected runtime copy. */
 G_LOCK_DEFINE_STATIC(logic_runtime);
 static rr_control_graph_t *logic_runtime_graph;
-#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
 /* Headless timer module instances: graph IDs, scheduler sources, solar
  * calculations and displayed state remain host-owned. No GTK dependency. */
 static bool logic_reload_suspend(void *opaque);
@@ -229,13 +224,11 @@ static int timer_native_handoff(char **error) {
    g_free(targets);
    return swapped;
 }
-#endif
 
 /* Called only from the owner/main thread. Published graph readers hold the
  * logic_runtime mutex throughout evaluation; suspending takes that mutex,
  * drains the current callback, and prevents any new one until resume.
  * The host retains the old generation lease until the handoff commits. */
-#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
 typedef struct {
    rrpb_live_control *node;
 } logic_reload_context_t;
@@ -257,10 +250,8 @@ static void logic_reload_resume(void *opaque) {
    logic_module_api=rrpb_lease_control(logic_module_lease);
    G_UNLOCK(logic_runtime);
 }
-#endif
 bool rr_logic_module_reload(char **error) {
    if(error)*error=NULL;
-#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
    /* Never initialize a module loader from a DSP/callback thread. */
    if(!rr_logic_model) {
       if(error)*error=g_strdup("Control graph has not been initialized");
@@ -350,10 +341,6 @@ bool rr_logic_module_reload(char **error) {
       rrpb_registry_collect(logic_module_registry);
    }
    return true;
-#else
-   if(error)*error=g_strdup("Patchbay module SDK unavailable in this build");
-   return false;
-#endif
 }
 
 /* UI callers only queue work. The core owner retries while PTT is
@@ -564,7 +551,6 @@ static gboolean logic_timer_tick(gpointer user) {
    if (!block || !block->timer) {
       return G_SOURCE_REMOVE;
    }
-   #if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
    if (block->timer_mode <= 2) {
       bool fired=false;
       if (!timer_native_tick(id,block->timer_mode,&fired)) {
@@ -574,7 +560,6 @@ static gboolean logic_timer_tick(gpointer user) {
       }
       if (!fired) return G_SOURCE_CONTINUE;
    }
-   #endif
    if (block->timer_mode == 0) {
       block->timer_source = 0;
       logic_timer_signal(id, false);
@@ -622,9 +607,7 @@ gboolean rr_logic_timer_stop(const char *id) {
       return FALSE;
    }
    logic_timer_cancel_sources(b);
-#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
    if(timer_native_pending)g_hash_table_remove(timer_native_pending,id);
-#endif
    logic_timer_signal(b->id, false);
    if (b->timer_mode >= 4 && b->timer_mode <= 6) {
       char pin[RR_CONTROL_NAME_LEN];
@@ -641,7 +624,6 @@ gboolean rr_logic_timer_start(const char *id) {
       return FALSE;
    }
    rr_logic_timer_stop(id);
-#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
    /* No native provider: keep this saved source present but explicitly
     * invalid. A package rescan will rearm it without recreating the node. */
    if(!timer_native_get(id,b->timer_mode) ||
@@ -649,7 +631,6 @@ gboolean rr_logic_timer_start(const char *id) {
       logic_timer_source_set(id,false,false);
       return FALSE;
    }
-#endif
    b->timer_last_observed_unix = g_get_real_time() / G_USEC_PER_SEC;
    if (b->timer_mode >= 4 && b->timer_mode <= 6) {
       logic_solar_pair_publish(b, false);
@@ -1861,10 +1842,8 @@ gboolean rr_logic_remove(const char *id) {
    }
    if (b->timer) {
       logic_timer_cancel_sources(b);
-#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
       if(timer_native)g_hash_table_remove(timer_native,id);
       if(timer_native_pending)g_hash_table_remove(timer_native_pending,id);
-#endif
    }
    /* Disconnect both normal and pulse outputs before unregistering them.
     * The graph and its persisted wire list must not diverge. */
