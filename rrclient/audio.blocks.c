@@ -719,8 +719,9 @@ static int pb_switch_handoff(void) {
 }
 /* Meter callbacks are stateless. Swap their pinned provider while the
  * callback mutex is held; old code cannot be unmapped during execution. */
-static void pb_refresh_meter(void) {
-   if(!pb_registry || !g_mutex_trylock(&pb_mutex))return;
+static bool pb_refresh_meter(void) {
+   if(!pb_registry || !g_mutex_trylock(&pb_mutex))return false;
+   bool updated=false;
    rrpb_lease *fresh=rrpb_registry_acquire(pb_registry,"meter:voltage");
    if(fresh && rrpb_lease_meter(fresh) &&
       (!pb_meter_lease ||
@@ -730,9 +731,11 @@ static void pb_refresh_meter(void) {
       pb_meter_lease=fresh;
       fresh=NULL;
       rrpb_lease_release(old);
+      updated=true;
    }
    rrpb_lease_release(fresh);
    g_mutex_unlock(&pb_mutex);
+   return updated;
 }
 static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
@@ -776,7 +779,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    }
    g_free(error);
    const int switch_swaps=n>=0 ? pb_switch_handoff() : 0;
-   if(n>=0 && !pb_tx_ongoing())pb_refresh_meter();
+   const bool meter_swapped=n>=0 && !pb_tx_ongoing() && pb_refresh_meter();
    /* Installing a previously missing package must wake existing
     * fail-closed graph nodes, without asking the operator to recreate
     * their blocks or losing their saved wiring. */
@@ -805,7 +808,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    }
    /* Old code is retired only after its callbacks are drained and no
     * graph-owned lease remains. */
-   if(n > 0 || switch_swaps > 0) rrpb_registry_collect(pb_registry);
+   if(n > 0 || switch_swaps > 0 || meter_swapped) rrpb_registry_collect(pb_registry);
 }
 static gboolean pb_deferred_tick(gpointer unused) {
    (void)unused;
