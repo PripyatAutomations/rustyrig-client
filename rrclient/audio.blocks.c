@@ -720,22 +720,30 @@ static int pb_switch_handoff(void) {
 /* Meter callbacks are stateless. Swap their pinned provider while the
  * callback mutex is held; old code cannot be unmapped during execution. */
 static bool pb_refresh_meter(void) {
-   if(!pb_registry || !g_mutex_trylock(&pb_mutex))return false;
-   bool updated=false;
-   rrpb_lease *fresh=rrpb_registry_acquire(pb_registry,"meter:voltage");
-   if(fresh && rrpb_lease_meter(fresh) &&
-      (!pb_meter_lease ||
-       rrpb_lease_module(fresh)->generation >
-       rrpb_lease_module(pb_meter_lease)->generation)) {
-      rrpb_lease *old=pb_meter_lease;
-      pb_meter_lease=fresh;
-      fresh=NULL;
-      rrpb_lease_release(old);
-      updated=true;
+   if(!pb_registry)return false;
+   if(!pb_meter_lease) {
+      /* First activation is not a handoff. A missing module leaves the
+       * existing graph/source intact until a new generation is installed. */
+      if(!g_mutex_trylock(&pb_mutex))return false;
+      rrpb_lease *fresh=rrpb_registry_acquire(pb_registry,"meter:voltage");
+      if(fresh && rrpb_lease_meter(fresh))pb_meter_lease=fresh;
+      else rrpb_lease_release(fresh);
+      const bool activated=pb_meter_lease!=NULL;
+      g_mutex_unlock(&pb_mutex);
+      return activated;
    }
-   rrpb_lease_release(fresh);
-   g_mutex_unlock(&pb_mutex);
-   return updated;
+   rrpb_live_meter live={"meter:voltage",pb_meter_lease};
+   const rrpb_graph_barrier barrier={pb_suspend,pb_resume,NULL};
+   char *error=NULL;
+   const int swapped=rrpb_meter_handoff(pb_registry,&live,1,&barrier,&error);
+   if(swapped>0)pb_meter_lease=live.lease;
+   else if(swapped<0) {
+      if(pb_tx_ongoing() || pb_busy_on_suspend)pb_schedule_deferred();
+      else Log(LOG_WARN,"audio.plugins","Meter module handoff declined: %s",
+               error?error:"incompatible generation");
+   }
+   g_free(error);
+   return swapped>0;
 }
 static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
