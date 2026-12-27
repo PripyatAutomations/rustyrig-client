@@ -7373,14 +7373,13 @@ static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
    /* SOURCE is a display category, not a PCM capability. A generator,
     * filter, converter or other processor can publish the same PCM as
     * a physical mic. Validate its format rather than its block family. */
-   if (!n || (n->type != RR_AG_SOURCE && !rr_audio_graph_pcm_output(n))) {
-      return FALSE;
-   }
-   /* Switch lanes are genuine graph sources, even when the selected
-    * outlet has not emitted PCM yet. They have an independently registered
-    * stream identity and the same clock as their parent switch. */
+   if (!n) return FALSE;
+   /* The unconnected SPARE is a real, addressable PCM outlet even before
+    * the graph snapshot reports active frames/output capabilities. */
    if (routing_switch_outlet_rate(n->id))
       return TRUE;
+   if (n->type != RR_AG_SOURCE && !rr_audio_graph_pcm_output(n))
+      return FALSE;
    /* An SDR's receive stream is read-only to the patchbay and may arrive at
     * its native clock/format. The modem capture path does its own conversion;
     * read_only and the speaker-mixer's 16 kHz constraints do not apply. */
@@ -9178,6 +9177,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
 
 /* Some topology-locked nodes nevertheless have genuine mixer gain stages. */
 static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
+   if (!n) return FALSE;
+   /* Each OUT lane is a separate source node painted over the parent
+    * switch. It has no trim, even though the graph calls it a SOURCE. */
+   if (routing_switch_outlet(n->id, NULL, NULL))
+      return FALSE;
    unsigned slot = 0;
    char tail;
    rr_audio_utility_info_t utility = {0};
@@ -12413,6 +12417,38 @@ static void routing_multiway_menu_choice(GtkMenuItem *item, gpointer data) {
 
 /* A click in the painted combo surface opens actual GTK choices. Standard
  * port drags, block movement and modifier selection work outside it. */
+/* Reuse the context-menu label editor so labels remain view metadata,
+ * never a second selector property or a newly created block identity. */
+static void routing_context_block_label(GtkMenuItem *item, gpointer unused);
+static gboolean routing_multiway_label_press(GdkEventButton *event,
+                                             double x, double y) {
+   if (!graph_snapshot || !event || event->type != GDK_2BUTTON_PRESS ||
+       event->button != GDK_BUTTON_PRIMARY ||
+       (event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK)))
+      return FALSE;
+   for (gint i = (gint)graph_snapshot->node_count - 1; i >= 0; --i) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      unsigned slot = 0; char tail = 0;
+      rr_audio_utility_info_t info = {0};
+      if (sscanf(node->id, "proc.utility.%u%c", &slot, &tail) != 1 ||
+          !rr_audio_utility_get(slot, &info) ||
+          (info.kind != 'Z' && info.kind != 'J') ||
+          !routing_pcm_node_visible(node))
+         continue;
+      const double nx = routing_node_x(node), ny = routing_node_y(node);
+      /* Exact match to the tape drawn at selector_y - 30 .. -7. */
+      if (x < nx + 23. || x > nx + RR_GTK_GRAPH_NODE_W - 23. ||
+          y < ny + 58. || y > ny + 81.)
+         continue;
+      GtkWidget *item = gtk_menu_item_new();
+      g_object_set_data(G_OBJECT(item), "routing-property-id",
+                        (gpointer)node->id);
+      routing_context_block_label(GTK_MENU_ITEM(item), NULL);
+      gtk_widget_destroy(item);
+      return TRUE;
+   }
+   return FALSE;
+}
 static gboolean routing_multiway_face_press(GdkEventButton *event,
                                             double x, double y) {
    if (!graph_snapshot || !event || event->type != GDK_BUTTON_PRESS ||
@@ -24579,7 +24615,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
    if (!graph_pointer(event->x, event->y, &gx, &gy)) {
       return FALSE;
    }
-   if (routing_multiway_face_press(event, gx, gy)) {
+   if (routing_multiway_label_press(event, gx, gy) ||
+       routing_multiway_face_press(event, gx, gy)) {
       return TRUE;
    }
    if (event->type == GDK_2BUTTON_PRESS) {
