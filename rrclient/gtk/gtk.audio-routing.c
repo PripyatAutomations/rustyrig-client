@@ -10090,6 +10090,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
               (routing_saved_utility_kind(n->id) &&
                (info.kind = routing_saved_utility_kind(n->id), TRUE)))) {
             nodes[i].ports = routing_utility_ports(info.kind, slot, &nodes[i].port_count);
+            /* The switch's user label belongs immediately above its
+             * selector, not at the generic utility-block footer. */
+            if (info.kind == 'Z' || info.kind == 'J')
+               nodes[i].label_tape = NULL;
             if (info.kind == 'Z') {
                unsigned shown = 0;
                for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
@@ -12310,6 +12314,30 @@ static void routing_multiway_face_draw(cairo_t *cr) {
       const double y = routing_node_y(node) + 88.;
       const double w = RR_GTK_GRAPH_NODE_W - 46.;
       cairo_save(cr);
+      /* User labels are graph annotations, not the immutable module ID.
+       * The 26px lane above the selector is reserved for them; the input
+       * and SELECT sockets start well below this region. */
+      char *label_key = g_strdup_printf("audio.graph.block-label.%s", node->id);
+      char *user_label = rrclient_database_setting_get(label_key);
+      g_free(label_key);
+      if (user_label && *user_label) {
+         cairo_rectangle(cr, x, y - 30., w, 23.);
+         cairo_set_source_rgba(cr, .82, .76, .51, .94);
+         cairo_fill(cr);
+         PangoLayout *layout = pango_cairo_create_layout(cr);
+         PangoFontDescription *font = pango_font_description_from_string("Sans Bold 10");
+         pango_layout_set_font_description(layout, font);
+         pango_layout_set_width(layout, (int)((w - 18.) * PANGO_SCALE));
+         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+         pango_layout_set_single_paragraph_mode(layout, TRUE);
+         pango_layout_set_text(layout, user_label, -1);
+         cairo_set_source_rgb(cr, .12, .13, .16);
+         cairo_move_to(cr, x + 9., y - 26.);
+         pango_cairo_show_layout(cr, layout);
+         pango_font_description_free(font);
+         g_object_unref(layout);
+      }
+      g_free(user_label);
       cairo_rectangle(cr, x, y, w, 28.);
       cairo_set_source_rgba(cr, .08, .15, .19, .96);
       cairo_fill_preserve(cr);
