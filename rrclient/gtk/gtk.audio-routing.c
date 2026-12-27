@@ -13787,9 +13787,8 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons("Add LV2 Audio Block", GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                   "_Cancel", GTK_RESPONSE_CANCEL, "_Add Effect", GTK_RESPONSE_ACCEPT, NULL);
-   /* The plugin picker needs a stable, scrollable list viewport.  The
-    * generic MDI fit wrapper may collapse this large tree-based form to
-    * its action buttons while recomputing natural sizes. */
+   /* Preferred logical GTK size, not device pixels; the MDI wrapper
+    * constrains it to the available workspace at any display scale. */
    gtk_window_set_default_size(GTK_WINDOW(dialog), 650, 490);
    GtkWidget *grid = gtk_grid_new();
    gtk_widget_set_hexpand(grid, TRUE);
@@ -13845,7 +13844,9 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    gtk_tree_view_insert_column_with_attributes(picker.view, -1, "Plugin", renderer, "text", LV2_NAME, NULL);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_size_request(scroll, 490, 200);
+   /* Keep a readable plugin viewport without imposing a fixed width on
+    * HiDPI or small workspaces. The enclosing MDI viewport handles overflow. */
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 180);
    gtk_widget_set_hexpand(scroll, TRUE);
    gtk_widget_set_vexpand(scroll, TRUE);
    gtk_container_add(GTK_CONTAINER(scroll), GTK_WIDGET(picker.view));
@@ -13893,10 +13894,7 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    lv2_search(GTK_EDITABLE(picker.search), &picker);
    gtk_widget_grab_focus(picker.search);
 
-   /* Keep this inventory browser a normal GTK dialog until the MDI
-    * viewport can measure a live GtkTreeView without hiding its body.
-    * This affects presentation only, not plug-in creation or routing. */
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       GtkTreeModel *model = NULL;
       GtkTreeIter chosen;
       gchar *factory = NULL;
