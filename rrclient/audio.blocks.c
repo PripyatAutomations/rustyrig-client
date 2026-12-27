@@ -21,28 +21,15 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
-#ifdef RR_HAVE_RRPB
 #include <rrpb/handoff.h>
 #include <rrpb/watch.h>
-#endif
 
 typedef struct {
    rr_audio_utility_info_t info;
    /* Inline gate/limiter/VAD state exists only in SDK-less builds. */
-#ifndef RR_HAVE_RRPB
-   rr_audio_inline_gate_t gate;
-   rr_audio_limiter_t limiter;
-   rr_speech_detector_t vad;
-#endif
    /* Native builds keep no second Beep Buster DSP history. */
-#ifndef RR_HAVE_RRPB
-   rr_audio_autonotch_t notch;
-#endif
    rr_audio_switch_t sw;
    rr_audio_tone_detector_t tone;
-#ifndef RR_HAVE_RRPB
-   rr_audio_filter_t filter;
-#endif
    /* One prepared, clock-continuous FIR for each explicitly wired inline
     * input. Never construct or destroy a converter from PCM dispatch. */
    rr_ag_rate_transition_t *input_src[2];
@@ -51,12 +38,6 @@ typedef struct {
    gint64 filter_updated_us;
    gint64 tone_updated_us;
    /* Standalone noise source is module-owned when the SDK is present. */
-#ifndef RR_HAVE_RRPB
-   rr_comfort_noise_t noise;
-#endif
-#ifndef RR_HAVE_RRPB
-   rr_testgen_t generator;
-#endif
    rr_audio_engine_t *mixer;
    bool mixer_running;
    gint64 last_mix_input_us;
@@ -77,10 +58,8 @@ typedef struct {
    gint64 notch_pcm_status_us;
    gint64 notch_input_us;
    bool notch_input_stalled;
-#ifdef RR_HAVE_RRPB
    gint notch_module_bypass_synced; /* atomic: PCM ingress versus reload */
    gint notch_fast_bypass_active; /* atomic */
-#endif
    /* PCM producer cadence diagnostics; atomic so core's watchdog can
     * sample a live SDR/fwdsp producer without locking the audio callback. */
    gint notch_last_input_ms;
@@ -124,17 +103,6 @@ static void util_notch_clear_telemetry(rr_audio_utility_info_t *info) {
    info->notch_hz = info->notch_width_hz = 0.f;
    memset(info->notch_tracks, 0, sizeof(info->notch_tracks));
 }
-#ifndef RR_HAVE_RRPB
-static void util_notch_bypass_pcm(utility_t *u) {
-   util_notch_clear_telemetry(&u->info);
-   /* Discard stale detector/IIR history, but preserve prepared coefficients
-    * and all operator configuration. Reacquire from fresh PCM on release. */
-   memset(u->notch.tracks, 0, sizeof(u->notch.tracks));
-   u->notch.window_count = 0;
-   u->notch.active_count = u->notch.hold_frames = 0;
-   u->notch.frequency_hz = u->notch.candidate_hz = u->notch.steady_hz = u->notch.blend = 0.f;
-}
-#endif
 guint8 rr_audio_utility_native_rate_mask(char kind) {
    if (rr_audio_utility_testgen(kind)) {
       return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
@@ -635,7 +603,6 @@ static void util_save_num(unsigned slot, const char *name, float value) {
 static void util_id(unsigned slot, char *id, size_t size) {
    g_snprintf(id, size, "proc.utility.%u", slot);
 }
-#ifdef RR_HAVE_RRPB
 /* Plugin-owned VAD state. This lock is the quiescence barrier for ALL
  * native speech callbacks and instances; the rest of the routing graph and
  * its persisted wires remain untouched.
@@ -1365,17 +1332,12 @@ static void pb_stop(void) {
    g_mutex_unlock(&pb_mutex);
    if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
 }
-#endif
-#ifndef RR_HAVE_RRPB
-bool rr_audio_utility_reload_tx_busy(void) { return false; }
-#endif
 /* Meter callbacks run on the PCM capture thread. Never block that thread
  * behind a module upgrade; a generation lease pins executable code until the
  * graph shuts down. The legacy measurement remains for SDK-less builds. */
 bool rr_audio_utility_meter_pcm_peak(const int16_t *samples, size_t frames,
                                       unsigned channels, unsigned channel,
                                       double *volts) {
-#ifdef RR_HAVE_RRPB
    if(!volts || !samples || !frames || !channels || channel>=channels ||
       !g_mutex_trylock(&pb_mutex))return false;
    const rrpb_meter_api_v1 *api=rrpb_lease_meter(pb_meter_lease);
@@ -1386,13 +1348,8 @@ bool rr_audio_utility_meter_pcm_peak(const int16_t *samples, size_t frames,
    if(ok)*volts=result.volts;
    g_mutex_unlock(&pb_mutex);
    return ok;
-#else
-   (void)samples;(void)frames;(void)channels;(void)channel;(void)volts;
-   return false;
-#endif
 }
 bool rr_audio_utility_plugins_reload(void) {
-#ifdef RR_HAVE_RRPB
    /* Even a GTK caller must let the graph-owner context perform the swap. */
    GMainContext *context=rrclient_core_context();
    if(context && pb_registry) {
@@ -1402,7 +1359,6 @@ bool rr_audio_utility_plugins_reload(void) {
       rr_logic_module_reload_request();
       return true;
    }
-#endif
    return false;
 }
 /* One registered PCM producer per outlet. Selection affects delivery, never
@@ -1419,11 +1375,6 @@ bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
 static float constrain(float x, float lo, float hi) {
    return isfinite(x) ? CLAMP(x, lo, hi) : lo;
 }
-#ifndef RR_HAVE_RRPB
-static rr_audio_filter_kind_t util_filter_kind(char kind) {
-   return kind == 'l' ? RR_AUDIO_FILTER_LOW_PASS : kind == 'b' ? RR_AUDIO_FILTER_BAND_PASS : RR_AUDIO_FILTER_HIGH_PASS;
-}
-#endif
 static const char *const generator_binding_keys[] = {
    "generator_level_source", "generator_freq_source", "generator_second_source",
    "generator_end_source", "generator_duration_source"
@@ -1708,7 +1659,6 @@ static unsigned recorder_channel_choose(unsigned slot, unsigned preferred) {
    }
    return 0;
 }
-#ifdef RR_HAVE_RRPB
 /* Preserve the old host-side argument validation without keeping a second
  * oscillator instance alive. The leased module remains the only renderer. */
 static bool util_generator_params_valid(const double p[5],unsigned rate) {
@@ -1722,11 +1672,8 @@ static bool util_generator_params_valid(const double p[5],unsigned rate) {
          return false;
    return true;
 }
-#endif
 static void util_init_slot(unsigned slot, char kind, unsigned rate) {
-#ifdef RR_HAVE_RRPB
    pb_init_slot(slot,kind,rate);
-#endif
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
    g_mutex_init(&u->input_src_lock);
@@ -1734,7 +1681,6 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.kind = kind;
    u->info.rate_hz = rate;
    if (rr_audio_utility_testgen(kind)) {
-#ifdef RR_HAVE_RRPB
       /* The module creates its independent oscillator/noise history.
        * Host defaults mirror the public generator configuration contract. */
       const double defaults[] = {
@@ -1742,18 +1688,6 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       };
       memcpy(u->info.generator_params,defaults,sizeof(defaults));
       pb_gen_attach(slot);
-#else
-      if (rr_testgen_init(&u->generator,
-                          rr_audio_utility_testgen_kind(kind),rate,1)) {
-         const rr_testgen_t *g=&u->generator;
-         const double defaults[]={
-            g->level,g->frequency,g->secondary_frequency,
-            g->sweep_end,g->sweep_seconds
-         };
-         memcpy(u->info.generator_params,defaults,sizeof(defaults));
-         u->generator.random_state ^= slot * UINT32_C(2654435761);
-      }
-#endif
    }
    u->info.route = 'M';
    u->info.route_b = 'M';
@@ -1763,16 +1697,6 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.adaptive = true;
    u->info.reduction_db = 30.f;
    u->info.sensitivity = 5.f;
-#ifndef RR_HAVE_RRPB
-   (void)rr_audio_autonotch_init_rate(&u->notch,rate);
-   u->info.notch_hold_ms = u->notch.cw_tail_ms;
-   u->info.notch_cw_tail_ms = u->notch.cw_tail_ms;
-   u->info.notch_carrier_tail_ms = u->notch.carrier_tail_ms;
-   u->info.notch_cw_detect_ms = u->notch.cw_detect_ms;
-   u->info.notch_carrier_detect_ms = u->notch.carrier_detect_ms;
-   u->info.notch_max_cw = u->notch.max_cw;
-   u->info.notch_max_carriers = u->notch.max_carriers;
-#else
    /* Same published defaults as rrpb.dsp; module owns all filter memory. */
    u->info.notch_hold_ms = u->info.notch_cw_tail_ms = 8000.f;
    u->info.notch_carrier_tail_ms = 45000.f;
@@ -1780,40 +1704,20 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.notch_carrier_detect_ms = 400.f;
    u->info.notch_max_cw = 4;
    u->info.notch_max_carriers = 2;
-#endif
    u->info.notch_cw_enabled = true;
    u->info.notch_carrier_enabled = true;
    u->info.auto_follow = (kind == 'E');
-#ifndef RR_HAVE_RRPB
-   rr_audio_inline_gate_init(&u->gate, rate, 1, 0xbed00000u + slot * 109u);
-   if (kind == 'S') {
-      rr_audio_squelch_set(&u->gate.gate, .6f, .4f);
-   }
-   if (kind == 'C') {
-      u->info.comfort = true;
-      u->info.adaptive = false;
-      u->gate.comfort_enabled = true;
-      rr_audio_inline_gate_set_adaptive(&u->gate, false, 15.f);
-      rr_comfort_noise_set(&u->gate.noise, -48.f, 80.f);
-   }
-   rr_audio_limiter_init(&u->limiter, rate, 1);
-   rr_speech_detector_init(&u->vad, rate);
-#else
    /* The provider initializes its DSP state in pb_init_slot(); no shadow
     * gate, limiter or VAD is allocated by the host. */
    if (kind == 'C') {
       u->info.comfort = true;
       u->info.adaptive = false;
    }
-#endif
    /* The A/B W/D switch is still a distinct host-owned family. */
    rr_audio_switch_init(&u->sw, rate, 1);
    if (rr_audio_utility_filter(kind)) {
       u->info.filter_hz = 1000.f;
       u->info.filter_q = .70710678f;
-#ifndef RR_HAVE_RRPB
-      rr_audio_filter_set(&u->filter, util_filter_kind(kind), rate, 1, u->info.filter_hz, u->info.filter_q);
-#endif
    }
    if (kind == 'Y') {
       u->info.tone_hz = 2600.f;
@@ -1823,14 +1727,9 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
       u->info.tone_level_dbfs = -120.f;
       rr_audio_tone_detector_set(&u->tone, rate, 2600.f, 50.f, -40.f, .65f);
    }
-#ifndef RR_HAVE_RRPB
-   rr_comfort_noise_init(&u->noise, rate, 1, 0xface0000u + slot * 17u);
-#endif
 }
 static void util_tone_reset(utility_t *u, const char *id) {
-#ifdef RR_HAVE_RRPB
    pb_reset_tone((unsigned)(u-utilities)+1u);
-#endif
    rr_audio_tone_detector_reset(&u->tone);
    u->tone_updated_us = 0;
    u->info.tone_valid = u->info.tone_detected = false;
@@ -2059,7 +1958,6 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    char id[64];
    util_id(slot,id,sizeof(id));
    audio_pcm_source_epoch_begin();
-#ifdef RR_HAVE_RRPB
    if(!pb_suspend(NULL)) {
       audio_pcm_source_epoch_end();
       Log(LOG_WARN,"audio.graph.rate",
@@ -2082,7 +1980,6 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
           "%s cannot change to %u Hz: no compatible Beep Buster module",id,rate);
       return false;
    }
-#endif
    const unsigned old_rate=u->info.rate_hz;
    /* Source clock mismatches remain inactive cables; no hidden resampler.
     * The stream and module clocks change inside the PCM epoch barrier. */
@@ -2090,11 +1987,9 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    const rr_pcm_stream_format_t fmt={rate,1,RR_PCM_S16LE};
    if(!audio_local_rx_start_format(id,&fmt)) {
       u->info.rate_hz=old_rate;
-#ifdef RR_HAVE_RRPB
       rrpb_lease_runtime(new_lease)->destroy(new_instance);
       rrpb_lease_release(new_lease);
       pb_resume(NULL);
-#endif
       audio_pcm_source_epoch_end();
       Log(LOG_WARN,"audio.graph.rate",
           "%s could not publish %u Hz output; retaining original clock",id,rate);
@@ -2106,7 +2001,6 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    u->input_src_rate[0]=0;
    g_mutex_unlock(&u->input_src_lock);
    rr_audio_graph_rate_transition_free(old_converter);
-#ifdef RR_HAVE_RRPB
    rrpb_live_block *live=&pb_slots[slot-1];
    if(live->lease && live->instance) {
       const rr_block_plugin_api_v1_t *old=rrpb_lease_runtime(live->lease);
@@ -2116,10 +2010,6 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    live->lease=new_lease;
    live->instance=new_instance;
    pb_resume(NULL);
-#endif
-#ifndef RR_HAVE_RRPB
-   (void)rr_audio_autonotch_init_rate(&u->notch,rate);
-#endif
    util_notch_clear_telemetry(&u->info);
    u->notch_input_us=u->notch_updated_us=0;
    u->info.rate_auto=automatic;
@@ -2145,7 +2035,6 @@ static bool util_noise_rate_set(unsigned slot,float requested) {
    char id[64];
    util_id(slot,id,sizeof(id));
    audio_pcm_source_epoch_begin();
-#ifdef RR_HAVE_RRPB
    if(!pb_suspend(NULL)) {
       audio_pcm_source_epoch_end();
       Log(LOG_WARN,"audio.graph.rate",
@@ -2175,22 +2064,18 @@ static bool util_noise_rate_set(unsigned slot,float requested) {
           "%s CNG %u Hz not installed; retaining old clock",id,rate);
       return false;
    }
-#endif
    const rr_pcm_stream_format_t format={rate,1,RR_PCM_S16LE};
    if(!audio_local_rx_start_format(id,&format)) {
-#ifdef RR_HAVE_RRPB
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(replacement);
       if(api)api->destroy(instance);
       rrpb_lease_release(replacement);
       pb_resume(NULL);
-#endif
       audio_pcm_source_epoch_end();
       Log(LOG_WARN,"audio.graph.rate",
           "%s CNG output refused %u Hz; old clock retained",id,rate);
       return false;
    }
    const unsigned old=u->info.rate_hz;
-#ifdef RR_HAVE_RRPB
    rrpb_live_block *live=&pb_slots[slot-1];
    if(live->lease && live->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(live->lease);
@@ -2202,11 +2087,6 @@ static bool util_noise_rate_set(unsigned slot,float requested) {
    live->type_id="rr-core:audio/noise-source";
    live->config=(rr_block_plugin_instance_v1_t){pb_ids[slot-1],rate,1};
    pb_resume(NULL);
-#else
-   rr_comfort_noise_init(&u->noise,rate,1,
-                         UINT32_C(0xface0000)+slot*17u);
-   rr_comfort_noise_set(&u->noise,u->info.value,80.f);
-#endif
    u->info.rate_hz=rate;
    u->info.rate_auto=false;
    util_save_num(slot,"rate",(float)rate);
@@ -2497,9 +2377,6 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
          g_strlcpy(u->info.filter_sources[k], r->value == 1.f ? r->source : "", 64);
          util_save(slot, filter_binding_keys[k], u->info.filter_sources[k]);
-#ifndef RR_HAVE_RRPB
-         rr_audio_filter_reset(&u->filter);
-#endif
          if (!utility_restoring) {
             utility_confirmed_emit(r);
          }
@@ -2982,9 +2859,6 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       if (rr_audio_utility_filter(u->info.kind) && strcmp(dest, r->source)) {
-#ifndef RR_HAVE_RRPB
-         rr_audio_filter_reset(&u->filter);
-#endif
          u->filter_updated_us = 0;
       }
       if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
@@ -3182,12 +3056,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             return;
          }
          params[i] = i == 0 ? r->value / 100. : r->value;
-#ifdef RR_HAVE_RRPB
          if(!util_generator_params_valid(params,u->info.rate_hz))return;
-#else
-         if(!rr_testgen_configure(&u->generator,
-               params[0],params[1],params[2],params[3],params[4]))return;
-#endif
          memcpy(u->info.generator_params, params, sizeof(params));
          util_save_num(slot, r->property, r->value);
       } else if (rr_audio_utility_filter(u->info.kind) && g_str_has_prefix(r->property, "filter_")) {
@@ -3199,16 +3068,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          } else {
             return;
          }
-#ifdef RR_HAVE_RRPB
          /* Match the native biquad's input contract, but keep the DSP
           * coefficients/history exclusively in the leased module. */
          if(!isfinite(hz) || hz<10. || hz>.475*u->info.rate_hz ||
             !isfinite(q) || q<.1 || q>30.)return;
-#else
-         if (!rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, hz, q)) {
-            return;
-         }
-#endif
          u->info.filter_hz = (float)hz;
          u->info.filter_q = (float)q;
          util_save_num(slot, r->property, r->value);
@@ -3247,14 +3110,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             u->info.threshold = constrain(r->value, 0.f, 1.f);
          } else if (u->info.kind == 'S') {
             u->info.threshold = constrain(r->value, .05f, 1.f);
-#ifndef RR_HAVE_RRPB
-            rr_audio_squelch_set(&u->gate.gate, u->info.threshold, MAX(.00001f, u->info.threshold - .2f));
-#endif
          } else {
             u->info.threshold = constrain(r->value, -80.f, 0.f);
-#ifndef RR_HAVE_RRPB
-            rr_audio_gate_set(&u->gate.gate, u->info.threshold, u->info.threshold - 6.f, 5.f, 120.f, 150.f);
-#endif
          }
          util_save_num(slot, "threshold", u->info.threshold);
       } else if (!strcmp(r->property, "sensitivity") && u->info.kind == 'F') {
@@ -3266,90 +3123,45 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       } else if ((!strcmp(r->property, "notch_cw_tail_ms") || !strcmp(r->property, "notch_hold_ms")) && u->info.kind == 'F') {
          u->info.notch_cw_tail_ms = constrain(r->value, 100.f, 30000.f);
          u->info.notch_hold_ms = u->info.notch_cw_tail_ms;
-#ifndef RR_HAVE_RRPB
-         u->notch.hold_ms = u->notch.cw_tail_ms = u->info.notch_cw_tail_ms;
-#endif
          util_save_num(slot, "notch_cw_tail_ms", u->info.notch_cw_tail_ms);
       } else if (!strcmp(r->property, "notch_cw_detect_ms") && u->info.kind == 'F') {
          u->info.notch_cw_detect_ms = constrain(r->value, 40.f, 2000.f);
-#ifndef RR_HAVE_RRPB
-         u->notch.cw_detect_ms = u->info.notch_cw_detect_ms;
-#endif
          util_save_num(slot, "notch_cw_detect_ms", u->info.notch_cw_detect_ms);
       } else if (!strcmp(r->property, "notch_carrier_detect_ms") && u->info.kind == 'F') {
          u->info.notch_carrier_detect_ms = constrain(r->value, 100.f, 10000.f);
-#ifndef RR_HAVE_RRPB
-         u->notch.carrier_detect_ms = u->info.notch_carrier_detect_ms;
-#endif
          util_save_num(slot, "notch_carrier_detect_ms", u->info.notch_carrier_detect_ms);
       } else if (!strcmp(r->property, "notch_max_cw") && u->info.kind == 'F') {
          u->info.notch_max_cw = (unsigned)constrain(r->value, 0.f, 4.f);
-#ifndef RR_HAVE_RRPB
-         u->notch.max_cw = u->info.notch_max_cw;
-#endif
          util_save_num(slot, "notch_max_cw", u->info.notch_max_cw);
       } else if (!strcmp(r->property, "notch_max_carriers") && u->info.kind == 'F') {
          u->info.notch_max_carriers = (unsigned)constrain(r->value, 0.f, 2.f);
-#ifndef RR_HAVE_RRPB
-         u->notch.max_carriers = u->info.notch_max_carriers;
-#endif
          util_save_num(slot, "notch_max_carriers", u->info.notch_max_carriers);
       } else if (!strcmp(r->property, "notch_carrier_tail_ms") && u->info.kind == 'F') {
          u->info.notch_carrier_tail_ms = constrain(r->value, 1000.f, 120000.f);
-#ifndef RR_HAVE_RRPB
-         u->notch.carrier_tail_ms = u->info.notch_carrier_tail_ms;
-#endif
          util_save_num(slot, "notch_carrier_tail_ms", u->info.notch_carrier_tail_ms);
       } else if (!strcmp(r->property, "notch_cw_enabled") && u->info.kind == 'F') {
          u->info.notch_cw_enabled = r->value >= .5f;
-#ifndef RR_HAVE_RRPB
-         u->notch.cw_enabled = u->info.notch_cw_enabled;
-#endif
          util_save(slot, "notch_cw_enabled", u->info.notch_cw_enabled ? "1" : "0");
       } else if (!strcmp(r->property, "notch_carrier_enabled") && u->info.kind == 'F') {
          u->info.notch_carrier_enabled = r->value >= .5f;
-#ifndef RR_HAVE_RRPB
-         u->notch.carrier_enabled = u->info.notch_carrier_enabled;
-#endif
          util_save(slot, "notch_carrier_enabled", u->info.notch_carrier_enabled ? "1" : "0");
       } else if (!strcmp(r->property, "offset")) {
          u->info.offset = constrain(r->value, 3.f, 36.f);
-#ifndef RR_HAVE_RRPB
-         rr_audio_inline_gate_set_adaptive(&u->gate, u->info.adaptive, u->info.offset);
-#endif
          util_save_num(slot, "offset", u->info.offset);
       } else if (!strcmp(r->property, "level")) {
          u->info.value = constrain(r->value, -100.f, -18.f);
-#ifndef RR_HAVE_RRPB
-         rr_comfort_noise_set(&u->noise, u->info.value, 80.f);
-#endif
-#ifndef RR_HAVE_RRPB
-         rr_comfort_noise_set(&u->gate.noise, u->info.value, 80.f);
-#endif
          util_save_num(slot, "level", u->info.value);
       } else if (!strcmp(r->property, "ceiling")) {
          u->info.threshold = constrain(r->value, -40.f, 0.f);
-#ifndef RR_HAVE_RRPB
-         rr_audio_limiter_set(&u->limiter, (rr_audio_limit_mode_t)u->info.limiter_mode, u->info.threshold, 80.f);
-#endif
          util_save_num(slot, "ceiling", u->info.threshold);
       } else if (!strcmp(r->property, "mode")) {
          u->info.limiter_mode = (unsigned)constrain(r->value, 0.f, 2.f);
-#ifndef RR_HAVE_RRPB
-         rr_audio_limiter_set(&u->limiter, (rr_audio_limit_mode_t)u->info.limiter_mode, u->info.threshold, 80.f);
-#endif
          util_save_num(slot, "mode", (float)u->info.limiter_mode);
       } else if (!strcmp(r->property, "adaptive")) {
          u->info.adaptive = r->value >= .5f;
-#ifndef RR_HAVE_RRPB
-         rr_audio_inline_gate_set_adaptive(&u->gate, u->info.adaptive, u->info.offset);
-#endif
          util_save(slot, "adaptive", u->info.adaptive ? "1" : "0");
       } else if (!strcmp(r->property, "comfort")) {
          u->info.comfort = r->value >= .5f;
-#ifndef RR_HAVE_RRPB
-         u->gate.comfort_enabled = u->info.comfort;
-#endif
          util_save(slot, "comfort", u->info.comfort ? "1" : "0");
       } else if (!strcmp(r->property, "select")) {
          if (u->info.kind == 'Z' || u->info.kind == 'J') {
@@ -3620,7 +3432,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                                                          RR_AUDIO_SWITCH_OUTPUT_MAX);
             if(selected && !u->info.muted_pcm) {
                const unsigned slot=(unsigned)(u-utilities)+1u;
-#ifdef RR_HAVE_RRPB
                uint32_t active=0;
                if(!pb_process_output_switch(slot,samples,out,n,selected,&active) ||
                   !(active&(UINT32_C(1)<<(selected-1))))
@@ -3630,9 +3441,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                   pcm[k]=(int16_t)lrintf(constrain(out[k],-1.f,
                              32767.f/32768.f)*32768.f);
                const int16_t *selected_pcm=pcm;
-#else
-               const int16_t *selected_pcm=in+offset;
-#endif
                char lane[64];
                if(rr_audio_utility_switch_output_id(slot,selected,lane,
                                                     sizeof(lane)))
@@ -3655,7 +3463,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             const bool reset=!u->filter_updated_us ||
                now-u->filter_updated_us>100000;
             u->filter_updated_us=now;
-#ifdef RR_HAVE_RRPB
             if(!valid || !pb_process_filter(
                (unsigned)(u-utilities)+1u,samples,out,n,values[0],values[1],
                reset)) {
@@ -3663,16 +3470,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                 * legacy filter. PCM remains clocked but outputs silence. */
                memset(out,0,n*sizeof(float));
             }
-#else
-            if(reset)rr_audio_filter_reset(&u->filter);
-            if(!valid || !rr_audio_filter_set(
-                  &u->filter,util_filter_kind(u->info.kind),
-                  u->info.rate_hz,1,values[0],values[1]) ||
-               !rr_audio_filter_process(&u->filter,samples,out,n)) {
-               rr_audio_filter_reset(&u->filter);
-               memset(out,0,n*sizeof(float));
-            }
-#endif
             break;
          }
          case 'G':
@@ -3685,7 +3482,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                   level=-100.f+82.f*control;
                control=-1.f;
             }
-#ifdef RR_HAVE_RRPB
             /* All three families are now module-owned. Never execute the
              * old inline gate on a missing, failed or retired generation. */
             if(!pb_process_audio_gate((unsigned)(u-utilities)+1u,
@@ -3694,23 +3490,12 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                   u->info.threshold,u->info.adaptive,u->info.offset,
                   u->info.comfort))
                memset(out,0,n*sizeof(float));
-#else
-            /* SDK-less Windows/macOS compatibility until their module
-             * installer and loader parity have been validated. */
-            if(u->info.kind=='C')
-               rr_comfort_noise_set(&u->gate.noise,level,80.f);
-            rr_audio_inline_gate_process(&u->gate,samples,out,n,control);
-#endif
             break;
          }
          case 'L':
-#ifdef RR_HAVE_RRPB
             if(!pb_process_limiter((unsigned)(u-utilities)+1u,
                  samples,out,n,u->info.limiter_mode,u->info.threshold))
                memset(out,0,n*sizeof(float));
-#else
-            rr_audio_limiter_process(&u->limiter,samples,out,n);
-#endif
             break;
          case 'F': {
             const float db = u->info.control[0] ? control : u->info.reduction_db;
@@ -3719,7 +3504,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
              * notch detector or IIR history at all. */
             if (db <= 0.f || util_bypass(u)) {
                memcpy(out, samples, n * sizeof(*out));
-#ifdef RR_HAVE_RRPB
                /* The module owns its detector history; deliver a bypass
                 * frame to clear it before the next active window. */
                if(!pb_process_notch((unsigned)(u-utilities)+1u,
@@ -3729,26 +3513,20 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                   g_atomic_int_set(&u->notch_module_bypass_synced,1);
                   g_atomic_int_set(&u->notch_fast_bypass_active,1);
                }
-#else
-               util_notch_bypass_pcm(u);
-#endif
                rr_logic_signal(id, true, false);
                break;
             }
             /* A newer active module must not reuse detector state from
              * before the fast-bypass period. */
-#ifdef RR_HAVE_RRPB
             if(g_atomic_int_get(&u->notch_fast_bypass_active) &&
                !g_atomic_int_get(&u->notch_module_bypass_synced))
                (void)pb_notch_fast_bypass((unsigned)(u-utilities)+1u);
             g_atomic_int_set(&u->notch_fast_bypass_active,0);
             g_atomic_int_set(&u->notch_module_bypass_synced,0);
-#endif
             double sensitivity=u->info.sensitivity;
             if (u->info.sensitivity_source[0] &&
                 audio_numeric_source_value(u->info.sensitivity_source,&sensitivity) && isfinite(sensitivity))
                sensitivity=CLAMP(sensitivity,0.,10.);
-#ifdef RR_HAVE_RRPB
             if(!pb_process_notch((unsigned)(u-utilities)+1u,
                    samples,out,n,db,sensitivity,false,&u->info)) {
                memset(out,0,n*sizeof(float));
@@ -3758,29 +3536,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             u->notch_updated_us=g_get_monotonic_time();
             rr_logic_signal(id,true,u->info.notch_active);
             break;
-#else
-            u->notch.sensitivity=(float)sensitivity;
-            rr_audio_autonotch_process(&u->notch,samples,out,n,db);
-            u->info.notch_count = db > 0.f ? u->notch.active_count : 0;
-            for (unsigned i = 0; i < RR_AUDIO_AUTONOTCH_TRACKS; i++) {
-               const rr_audio_notch_track_t *t = &u->notch.tracks[i];
-               u->info.notch_tracks[i].hz = t->hz;
-               u->info.notch_tracks[i].width_hz = t->hz > 0.f ? t->hz / 45.f : 0.f;
-               u->info.notch_tracks[i].reduction_db = db;
-               u->info.notch_tracks[i].mode = t->mode;
-               u->info.notch_tracks[i].hold_ms =
-                  (unsigned)((double)t->hold_frames*1000./MAX(1u,u->info.rate_hz));
-               u->info.notch_tracks[i].observed = t->observed;
-               u->info.notch_tracks[i].active = db > 0.f && t->hold_frames && t->blend > .01f &&
-                  ((t->mode == 1 && u->notch.cw_enabled) || (t->mode == 2 && u->notch.carrier_enabled));
-            }
-            u->info.notch_active = u->info.notch_count > 0;
-            u->info.notch_hz = u->info.notch_active ? u->notch.frequency_hz : 0.f;
-            u->info.notch_width_hz = u->info.notch_active ? u->notch.frequency_hz / 45.f : 0.f;
-            u->notch_updated_us = g_get_monotonic_time();
-            rr_logic_signal(id, true, u->info.notch_active);
-            break;
-#endif
          }
          case 'Y': {
             if (!util_tone_controls(u, id)) {
@@ -3791,7 +3546,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             if (u->tone_updated_us && now - u->tone_updated_us > 100000) {
                util_tone_reset(u, id);
             }
-#ifdef RR_HAVE_RRPB
             if(!pb_process_tone((unsigned)(u-utilities)+1u,
                                 samples,out,n,&u->tone)) {
                u->tone_updated_us=now;
@@ -3801,9 +3555,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                rr_logic_signal(id,false,false);
                break;
             }
-#else
-            rr_audio_tone_detector_process(&u->tone, samples, n);
-#endif
             u->tone_updated_us = now;
             u->info.tone_valid = u->tone.valid;
             u->info.tone_detected = u->tone.detected;
@@ -3815,7 +3566,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             break;
          }
          case 'V': {
-#ifdef RR_HAVE_RRPB
             float plugin_score=0.f;
             const bool processed=pb_process_speech(
                (unsigned)(u-utilities)+1u,samples,out,n,&plugin_score);
@@ -3830,12 +3580,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             }
             u->info.speech_detected=processed && plugin_score>=control;
             rr_logic_signal(id,processed,u->info.speech_detected);
-#else
-            u->info.score=rr_speech_detector_process(&u->vad,samples,n);
-            memcpy(out,samples,n*sizeof(float));
-            u->info.speech_detected=u->info.score>=control;
-            rr_logic_signal(id,true,u->info.speech_detected);
-#endif
             u->speech_updated_us=g_get_monotonic_time();
             break;
          }
@@ -4156,15 +3900,11 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
              format->sample_rate_hz == 16000 && format->channels == 1 &&
              u->info.rate_hz == 16000 &&
              (util_bypass(u) || util_notch_reduction(u) <= 0.f)) {
-#ifdef RR_HAVE_RRPB
             g_atomic_int_set(&u->notch_fast_bypass_active,1);
             if(!g_atomic_int_get(&u->notch_module_bypass_synced) &&
                pb_notch_fast_bypass(slot))
                g_atomic_int_set(&u->notch_module_bypass_synced,1);
             util_notch_clear_telemetry(&u->info);
-#else
-            util_notch_bypass_pcm(u);
-#endif
             u->notch_input_us = g_get_monotonic_time();
             u->notch_updated_us = u->notch_input_us;
             if (u->notch_input_stalled) {
@@ -4309,9 +4049,6 @@ static gboolean noise_tick(gpointer unused) {
           (!u->notch_updated_us || g_get_monotonic_time() - u->notch_updated_us > 200000)) {
          u->info.notch_active = false;
          u->info.notch_hz = u->info.notch_width_hz = 0.f;
-#ifndef RR_HAVE_RRPB
-         u->notch.hold_frames = 0;
-#endif
          char id[64];
          util_id(s, id, sizeof(id));
          rr_logic_signal(id, true, false);
@@ -4348,7 +4085,6 @@ static gboolean noise_tick(gpointer unused) {
          if (ready && !u->info.muted_pcm) {
             char id[64];
             util_id(s, id, sizeof(id));
-#ifdef RR_HAVE_RRPB
             if(u->info.kind=='J') {
                const unsigned selected=(unsigned)constrain(
                   roundf(util_control(u)),0.f,RR_AUDIO_SWITCH_INPUT_MAX);
@@ -4357,7 +4093,6 @@ static gboolean noise_tick(gpointer unused) {
                   continue; /* Missing/Off/invalid multiport provider. */
                audio_local_rx_push_pcm(id,processed,frames);
             } else
-#endif
             audio_local_rx_push_pcm(id, pcm[0], frames);
             if (u->info.kind == 'T' || u->info.kind == 'E') {
                char second[64];
@@ -4384,27 +4119,13 @@ static gboolean noise_tick(gpointer unused) {
                params[k] = k == 0 ? value / 100. : value;
             }
             /* Invalid wired controls fail silent, not to a saved tone. */
-#ifndef RR_HAVE_RRPB
-            valid = valid && rr_testgen_configure(&u->generator, params[0], params[1], params[2], params[3], params[4]);
-            if (valid && u->generator.sweep_position >= u->generator.sweep_seconds * u->generator.rate) {
-               u->generator.sweep_position = 0.;
-            }
-#endif
             char id[64];
             int16_t pcm[960];
             const unsigned frames = u->info.rate_hz / 50u;
             util_id(s, id, sizeof(id));
             if (frames && frames <= G_N_ELEMENTS(pcm)) {
-#ifdef RR_HAVE_RRPB
                if (!valid || !pb_gen_render(s,params,pcm,frames))
                   memset(pcm,0,frames*sizeof(*pcm));
-#else
-               if (!valid) {
-                  memset(pcm, 0, frames * sizeof(*pcm));
-               } else if (!rr_testgen_render(&u->generator, pcm, frames)) {
-                  continue;
-               }
-#endif
                audio_local_rx_push_pcm(id, pcm, frames);
                if (u->info.generator_mic_src) {
                   audio_utility_mic_src_feed(id, pcm, frames, u->info.rate_hz);
@@ -4425,12 +4146,8 @@ static gboolean noise_tick(gpointer unused) {
       float out[960];
       int16_t pcm[960];
       bool enabled = !u->info.control[0] || util_control(u) >= .5f;
-#ifdef RR_HAVE_RRPB
       if(!pb_render_noise_source(s,out,frames,enabled,u->info.value))
          memset(out,0,frames*sizeof(*out)); /* Missing module: silence. */
-#else
-      rr_comfort_noise_process(&u->noise, out, frames, enabled);
-#endif
       for (unsigned i = 0; i < frames; i++) {
          pcm[i] = (int16_t)lrintf(constrain(out[i], -1.f, 32767.f / 32768.f) * 32768.f);
       }
@@ -4644,9 +4361,7 @@ static bool utility_property_resolve(const char *id,void *user,rr_block_property
    return true;
 }
 void rr_audio_utility_init(void) {
-#ifdef RR_HAVE_RRPB
    pb_start();
-#endif
    if(!utility_property_registration)
       utility_property_registration=rr_block_property_register(utility_property_resolve,NULL);
    utility_restoring = true;
@@ -4862,9 +4577,7 @@ void rr_audio_utility_init(void) {
    }
 }
 void rr_audio_utility_stop(void) {
-#ifdef RR_HAVE_RRPB
    pb_stop();
-#endif
    if (noise_timer) {
       g_source_destroy(noise_timer);
       g_source_unref(noise_timer);
