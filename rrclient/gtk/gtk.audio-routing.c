@@ -3786,7 +3786,10 @@ static void routing_graph_select(const char *id, gboolean selected) {
 static void routing_create_select_logic(void) {
    const char *id = rr_logic_canvas_last_created();
    if (id && *id) {
-      routing_graph_select(id, TRUE);
+      /* Newly created logic blocks, notes and timers must enter the same
+       * provisional click-to-place flow as PCM and serial blocks. Merely
+       * selecting them left their initial coordinates committed instantly. */
+      routing_place_append_id(id);
       graph_canvas_update_size();
    }
 }
