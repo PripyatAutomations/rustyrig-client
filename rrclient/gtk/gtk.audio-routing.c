@@ -7554,9 +7554,9 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
        * parent accepts only audio input and an external CV selector. */
       static const rr_gtk_graph_port_t pins[] = {
          {.name = "IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 87.},
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 115.},
          {.name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 125.}
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 153.}
       };
       if (count) {
          *count = G_N_ELEMENTS(pins);
