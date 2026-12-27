@@ -3,6 +3,7 @@
 #include <rrclient/audio.ids.h>
 #include <rrclient/gtk/gtk.block-menu.h>
 #include "gtk.block-placement.h"
+#include "gtk.plugin-scan.h"
 #include <librustyrig/block.registry.h>
 #include <librustyrig/midi.graph.h>
 #include "gtk.compound-editor.h"
@@ -27471,6 +27472,9 @@ void gtk_audio_graph_present(void) {
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(docking_button), docking_popover);
       gtk_box_pack_start(GTK_BOX(settings_box), docking_button, FALSE, FALSE, 0);
 
+      gtk_box_pack_start(GTK_BOX(settings_box),
+         rr_gtk_plugin_scan_controls(FALSE), FALSE, FALSE, 0);
+
       GtkWidget *check_routing = gtk_button_new_with_label("Check Routing…");
       gtk_widget_set_tooltip_text(check_routing,
          "Read-only check of playback, RX and TX graph connections; "
@@ -28202,6 +28206,9 @@ void gtk_audio_routing_init(void) {
    if (routing_window) {
       return;
    }
+   /* Initial native inventory discovery is metadata-only and does not
+    * activate DSP providers or modify graph instances. */
+   rr_block_plugin_catalog_rescan();
 
    if (!main_window || !GTK_IS_BIN(main_window)) {
       return;
