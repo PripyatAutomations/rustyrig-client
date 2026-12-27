@@ -173,20 +173,19 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
    {
       double x=0.,y=0.,nx=0.,ny=0.;
       rr_wire_label_sample(path,full,length*(near_end?.72:.50),&x,&y,&nx,&ny);
-      /* Offset perpendicular to the actual centerline, never over the wire. */
-      const double gap=9./f->scale+fabs(nx)*width*.5+fabs(ny)*height*.5;
-      /* Keep the side stable too; changing from right to left as the
-       * viewport moves is nearly as distracting as moving the anchor. */
-      for (int side=1;side>=1;side-=2) {
+      /* Intersect the perpendicular ray with the actual label rectangle.
+       * Summing projected half-extents made diagonal leaders much too long
+       * (particularly on wide, two-line endpoint labels). */
+      const double edge_distance=MIN(fabs(nx)>1e-6 ? width*.5/fabs(nx) : G_MAXDOUBLE,
+                                     fabs(ny)>1e-6 ? height*.5/fabs(ny) : G_MAXDOUBLE);
+      const double gap=edge_distance+12./f->scale;
+      /* Prefer the same side every frame; use the opposite only when the
+       * preferred location is obstructed. Never place text atop a cable. */
+      for (int side=1;side>=-1;side-=2) {
          double cx=x+side*gap*nx,cy=y+side*gap*ny;
          rr_wire_label_rect_t box={cx-width*.5,cy-height*.5,cx+width*.5,cy+height*.5};
          if (!rr_wire_label_clear(f,box)) continue;
-         /* Wire labels belong to the sampled painted path, not merely the
-          * nearest block. Connect the label edge to that exact path with a
-          * short, screen-space leader and a small terminal dot. The leader
-          * is drawn first so it cannot cross the label text. */
-         const double edge_distance=MIN(fabs(nx)>1e-6 ? width*.5/fabs(nx) : G_MAXDOUBLE,
-                                        fabs(ny)>1e-6 ? height*.5/fabs(ny) : G_MAXDOUBLE);
+         /* The leader touches the near edge and terminates on the cable. */
          const double edge_x=cx-side*nx*edge_distance;
          const double edge_y=cy-side*ny*edge_distance;
          cairo_save(cr);
