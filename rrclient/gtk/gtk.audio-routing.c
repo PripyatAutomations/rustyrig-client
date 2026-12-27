@@ -4624,10 +4624,10 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
             }
          }
          face.trunk_rows = 1;
-         face.compound_height = MAX(168., 106. + 30. * shown);
+         face.compound_height = MAX(282., 238. + 30. * shown);
       } else if (info.kind == 'J') {
          face.trunk_rows = 1;
-         face.compound_height = MAX(168., 108. + 30. *
+         face.compound_height = MAX(282., 238. + 30. *
                                     MAX(1u, count - 1));
       }
       face.shape=rr_audio_utility_radio_view(info.kind) ||
