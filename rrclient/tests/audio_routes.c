@@ -62,6 +62,43 @@ void rr_audio_utility_source_format_changed(const char *source,
    (void)source; (void)format;
 }
 bool rr_audio_utility_wants(const char *source) { (void)source; return false; }
+
+/* Model the utility owner's published inventory without linking the
+ * device/DSP executor. An absent or inactive slot is not a PCM provider. */
+static rr_audio_utility_info_t test_utilities[RR_AUDIO_UTILITY_MAX];
+bool rr_audio_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
+   if (!slot || slot > RR_AUDIO_UTILITY_MAX || !out ||
+       !test_utilities[slot - 1].active) {
+      return false;
+   }
+   *out = test_utilities[slot - 1];
+   return true;
+}
+
+static void test_switch_capture_rate(void) {
+   /* A registered Output Switch advertises all stable outlet clocks
+    * before any PCM stream has appeared (including the spare outlet).
+    * Selection Off does not erase the provider's registered sockets. */
+   test_utilities[1] = (rr_audio_utility_info_t){
+      .active = true, .kind = 'Z', .rate_hz = 48000, .value = 0
+   };
+   test_utilities[2] = (rr_audio_utility_info_t){
+      .active = true, .kind = 'J', .rate_hz = 48000
+   };
+   assert(audio_modem_capture_source_rate("proc.utility.2.N1") == 48000);
+   assert(audio_modem_capture_source_rate("proc.utility.2.N8") == 48000);
+   test_utilities[1].rate_hz = 44100;
+   assert(audio_modem_capture_source_rate("proc.utility.2.N8") == 44100);
+   assert(audio_modem_capture_source_rate("proc.utility.2.N0") == 0);
+   assert(audio_modem_capture_source_rate("proc.utility.2.N9") == 0);
+   assert(audio_modem_capture_source_rate("proc.utility.2.N1.extra") == 0);
+   assert(audio_modem_capture_source_rate("proc.utility.3.N1") == 0);
+   assert(audio_modem_capture_source_rate("proc.utility.4.N1") == 0);
+   test_utilities[1].active = false;
+   assert(audio_modem_capture_source_rate("proc.utility.2.N1") == 0);
+   memset(test_utilities, 0, sizeof(test_utilities));
+}
+
 bool rrclient_roomvoice_talking(void) { return false; }
 bool rrclient_roomvoice_hq_capture_needed(void) { return false; }
 void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
@@ -354,6 +391,7 @@ int main(void) {
     * The former audio_mix_block/ring-buffer fixture is intentionally gone. */
    rx_engine = rr_audio_engine_new(NULL, NULL);
    assert(rx_engine);
+   test_switch_capture_rate();
    audio_enabled = true;
    struct rrclient_rx_audio channels[] = {{"rig-a", "g722", "#a"}, {"rig-b", "opus", "#b"}};
    assert(!audio_set_room_route("first", "#a", 'X'));
