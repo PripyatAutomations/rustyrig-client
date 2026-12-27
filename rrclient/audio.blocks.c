@@ -34,7 +34,10 @@ typedef struct {
    rr_audio_limiter_t limiter;
    rr_speech_detector_t vad;
 #endif
+   /* Native builds keep no second Beep Buster DSP history. */
+#ifndef RR_HAVE_RRPB
    rr_audio_autonotch_t notch;
+#endif
    rr_audio_switch_t sw;
    rr_audio_tone_detector_t tone;
 #ifndef RR_HAVE_RRPB
@@ -1736,16 +1739,26 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.adaptive = true;
    u->info.reduction_db = 30.f;
    u->info.sensitivity = 5.f;
+#ifndef RR_HAVE_RRPB
    (void)rr_audio_autonotch_init_rate(&u->notch,rate);
    u->info.notch_hold_ms = u->notch.cw_tail_ms;
-   u->info.notch_cw_enabled = true;
-   u->info.notch_carrier_enabled = true;
    u->info.notch_cw_tail_ms = u->notch.cw_tail_ms;
    u->info.notch_carrier_tail_ms = u->notch.carrier_tail_ms;
    u->info.notch_cw_detect_ms = u->notch.cw_detect_ms;
    u->info.notch_carrier_detect_ms = u->notch.carrier_detect_ms;
    u->info.notch_max_cw = u->notch.max_cw;
    u->info.notch_max_carriers = u->notch.max_carriers;
+#else
+   /* Same published defaults as rrpb.dsp; module owns all filter memory. */
+   u->info.notch_hold_ms = u->info.notch_cw_tail_ms = 8000.f;
+   u->info.notch_carrier_tail_ms = 45000.f;
+   u->info.notch_cw_detect_ms = 60.f;
+   u->info.notch_carrier_detect_ms = 400.f;
+   u->info.notch_max_cw = 4;
+   u->info.notch_max_carriers = 2;
+#endif
+   u->info.notch_cw_enabled = true;
+   u->info.notch_carrier_enabled = true;
    u->info.auto_follow = (kind == 'E');
 #ifndef RR_HAVE_RRPB
    rr_audio_inline_gate_init(&u->gate, rate, 1, 0xbed00000u + slot * 109u);
@@ -2078,7 +2091,9 @@ static bool util_beep_rate_set(unsigned slot,float requested) {
    live->instance=new_instance;
    pb_resume(NULL);
 #endif
+#ifndef RR_HAVE_RRPB
    (void)rr_audio_autonotch_init_rate(&u->notch,rate);
+#endif
    util_notch_clear_telemetry(&u->info);
    u->notch_input_us=u->notch_updated_us=0;
    u->info.rate_auto=automatic;
@@ -3136,33 +3151,51 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       } else if ((!strcmp(r->property, "notch_cw_tail_ms") || !strcmp(r->property, "notch_hold_ms")) && u->info.kind == 'F') {
          u->info.notch_cw_tail_ms = constrain(r->value, 100.f, 30000.f);
          u->info.notch_hold_ms = u->info.notch_cw_tail_ms;
+#ifndef RR_HAVE_RRPB
          u->notch.hold_ms = u->notch.cw_tail_ms = u->info.notch_cw_tail_ms;
+#endif
          util_save_num(slot, "notch_cw_tail_ms", u->info.notch_cw_tail_ms);
       } else if (!strcmp(r->property, "notch_cw_detect_ms") && u->info.kind == 'F') {
          u->info.notch_cw_detect_ms = constrain(r->value, 40.f, 2000.f);
+#ifndef RR_HAVE_RRPB
          u->notch.cw_detect_ms = u->info.notch_cw_detect_ms;
+#endif
          util_save_num(slot, "notch_cw_detect_ms", u->info.notch_cw_detect_ms);
       } else if (!strcmp(r->property, "notch_carrier_detect_ms") && u->info.kind == 'F') {
          u->info.notch_carrier_detect_ms = constrain(r->value, 100.f, 10000.f);
+#ifndef RR_HAVE_RRPB
          u->notch.carrier_detect_ms = u->info.notch_carrier_detect_ms;
+#endif
          util_save_num(slot, "notch_carrier_detect_ms", u->info.notch_carrier_detect_ms);
       } else if (!strcmp(r->property, "notch_max_cw") && u->info.kind == 'F') {
-         u->notch.max_cw = u->info.notch_max_cw =
-             (unsigned)constrain(r->value, 0.f, 4.f);
+         u->info.notch_max_cw = (unsigned)constrain(r->value, 0.f, 4.f);
+#ifndef RR_HAVE_RRPB
+         u->notch.max_cw = u->info.notch_max_cw;
+#endif
          util_save_num(slot, "notch_max_cw", u->info.notch_max_cw);
       } else if (!strcmp(r->property, "notch_max_carriers") && u->info.kind == 'F') {
-         u->notch.max_carriers = u->info.notch_max_carriers =
-             (unsigned)constrain(r->value, 0.f, 2.f);
+         u->info.notch_max_carriers = (unsigned)constrain(r->value, 0.f, 2.f);
+#ifndef RR_HAVE_RRPB
+         u->notch.max_carriers = u->info.notch_max_carriers;
+#endif
          util_save_num(slot, "notch_max_carriers", u->info.notch_max_carriers);
       } else if (!strcmp(r->property, "notch_carrier_tail_ms") && u->info.kind == 'F') {
          u->info.notch_carrier_tail_ms = constrain(r->value, 1000.f, 120000.f);
+#ifndef RR_HAVE_RRPB
          u->notch.carrier_tail_ms = u->info.notch_carrier_tail_ms;
+#endif
          util_save_num(slot, "notch_carrier_tail_ms", u->info.notch_carrier_tail_ms);
       } else if (!strcmp(r->property, "notch_cw_enabled") && u->info.kind == 'F') {
-         u->notch.cw_enabled = u->info.notch_cw_enabled = r->value >= .5f;
+         u->info.notch_cw_enabled = r->value >= .5f;
+#ifndef RR_HAVE_RRPB
+         u->notch.cw_enabled = u->info.notch_cw_enabled;
+#endif
          util_save(slot, "notch_cw_enabled", u->info.notch_cw_enabled ? "1" : "0");
       } else if (!strcmp(r->property, "notch_carrier_enabled") && u->info.kind == 'F') {
-         u->notch.carrier_enabled = u->info.notch_carrier_enabled = r->value >= .5f;
+         u->info.notch_carrier_enabled = r->value >= .5f;
+#ifndef RR_HAVE_RRPB
+         u->notch.carrier_enabled = u->info.notch_carrier_enabled;
+#endif
          util_save(slot, "notch_carrier_enabled", u->info.notch_carrier_enabled ? "1" : "0");
       } else if (!strcmp(r->property, "offset")) {
          u->info.offset = constrain(r->value, 3.f, 36.f);
@@ -3750,7 +3783,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                 10. * log10((input_power + 1.) / (output_power + 1.)),
                 live && strchr("LRSM", status.route) ? status.route : '?',
                 u->info.muted_pcm ? "yes" : "no",
-                live ? "yes" : "no", u->notch.active_count);
+                live ? "yes" : "no", u->info.notch_count);
             u->notch_pcm_status_us = now;
          }
       }
@@ -4159,7 +4192,9 @@ static gboolean noise_tick(gpointer unused) {
           (!u->notch_updated_us || g_get_monotonic_time() - u->notch_updated_us > 200000)) {
          u->info.notch_active = false;
          u->info.notch_hz = u->info.notch_width_hz = 0.f;
+#ifndef RR_HAVE_RRPB
          u->notch.hold_frames = 0;
+#endif
          char id[64];
          util_id(s, id, sizeof(id));
          rr_logic_signal(id, true, false);
