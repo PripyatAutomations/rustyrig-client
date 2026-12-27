@@ -8871,8 +8871,15 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * in-line rate conversion. Accept any supported native capture
        * clock (including device-negotiated rates other than 44.1/48 kHz).
        * The AF viewer's rate-aware core tap handles the source format. */
-      const guint32 source_rate = other->downstream_rate_hz ?
+      /* A 1->8 socket is a separately registered producer, not the
+       * parent's selector port. Snapshot metadata for an inactive/SPARE
+       * outlet can lack a clock; the parent owns its exact LQ/HQ rate.
+       * Evaluate typed PCM compatibility against that published clock. */
+      const guint outlet_rate=routing_switch_outlet_rate(other->id);
+      const guint32 source_rate = outlet_rate ? outlet_rate :
+                                  other->downstream_rate_hz ?
                                   other->downstream_rate_hz : other->rate_hz;
+      const guint source_channels=outlet_rate ? 1u : other->channels;
       gboolean pcm = !utility_boolean &&
                      (graph_drag_mixer || routing_trunk_port_signal(origin, graph_drag_channel, FALSE, NULL) == RR_SIGNAL_PCM) &&
                      (rr_audio_graph_pcm_output(other) || af_bus_tap ||
@@ -8888,7 +8895,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                               : hq_switch_input ||
                                 (inline_pcm && source_rate == info.rate_hz) ||
                                 (!inline_pcm && source_rate == 16000)) &&
-                     (other->channels == 1 || ((flexible || inline_pcm) && other->channels == 2) ||
+                     (source_channels == 1 ||
+                      ((flexible || inline_pcm) && source_channels == 2) ||
                       g_str_has_prefix(other->id, "soundboard."));
       unsigned pin = graph_drag_mixer ? (unsigned)graph_drag_channel : 0;
       char action = 0;
