@@ -766,7 +766,8 @@ static void pb_clear_slot(unsigned slot) {
 }
 static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
-   const char *type=kind=='V' ? "rr-core:dsp/speech-detector" :
+   const char *type=kind=='F' ? "rr-core:dsp/beep-buster" :
+                    kind=='V' ? "rr-core:dsp/speech-detector" :
                     kind=='S' ? "rr-core:audio/squelch" :
                     kind=='C' ? "rr-core:audio/cng" :
                     kind=='l' ? "rr-core:filter/low-pass" :
@@ -823,6 +824,81 @@ static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
    }
    g_mutex_unlock(&pb_mutex);
    return processed;
+}
+/* Beep Buster's DSP and track history are exclusively module-owned.
+ * Read all six track rows under the same lease/callback mutex so the
+ * meter/inspector sees a coherent frame and no stale host-side detector. */
+static bool pb_process_notch(unsigned slot,const float *in,float *out,
+                             size_t frames,double reduction,
+                             double sensitivity,bool bypass,
+                             rr_audio_utility_info_t *info) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || !info || !isfinite(reduction) || !isfinite(sensitivity))
+      return false;
+   bool done=false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      void *instance=p->instance;
+      const struct {const char *key;double value;} props[]={
+         {"reduction_db",CLAMP(reduction,0.,120.)},
+         {"sensitivity",CLAMP(sensitivity,0.,10.)},
+         {"bypass",bypass?1.:0.},
+         {"cw_enabled",info->notch_cw_enabled?1.:0.},
+         {"carrier_enabled",info->notch_carrier_enabled?1.:0.},
+         {"cw_tail_ms",info->notch_cw_tail_ms},
+         {"carrier_tail_ms",info->notch_carrier_tail_ms},
+         {"cw_detect_ms",info->notch_cw_detect_ms},
+         {"carrier_detect_ms",info->notch_carrier_detect_ms},
+         {"max_cw",info->notch_max_cw},
+         {"max_carriers",info->notch_max_carriers}
+      };
+      bool valid=api && api->set_number && api->get_number;
+      for(guint k=0;valid && k<G_N_ELEMENTS(props);k++)
+         valid=api->set_number(instance,props[k].key,props[k].value);
+      if(valid && api->process(instance,in,out,frames,0.f)) {
+         double n=0.,hz=0.;
+         valid=api->get_number(instance,"notch_count",&n) &&
+               api->get_number(instance,"notch_hz",&hz) &&
+               isfinite(n) && isfinite(hz) &&
+               n>=0. && n<=RR_AUDIO_AUTONOTCH_TRACKS;
+         if(valid) {
+            info->notch_count=(unsigned)n;
+            info->notch_active=n>0.;
+            info->notch_hz=info->notch_active?(float)hz:0.f;
+            info->notch_width_hz=info->notch_active?(float)(hz/45.):0.f;
+         }
+         for(guint i=0;valid && i<RR_AUDIO_AUTONOTCH_TRACKS;i++) {
+            double hz_track=0.,blend=0.,hold=0.,mode=0.,seen=0.;
+            char key[64];
+#define PB_NOTCH_GET(field,value) do { \
+   g_snprintf(key,sizeof(key),"track.%u." field,i); \
+   valid=valid && api->get_number(instance,key,&(value)); \
+} while(0)
+            PB_NOTCH_GET("hz",hz_track);
+            PB_NOTCH_GET("blend",blend);
+            PB_NOTCH_GET("hold_frames",hold);
+            PB_NOTCH_GET("mode",mode);
+            PB_NOTCH_GET("observed",seen);
+#undef PB_NOTCH_GET
+            if(!valid)break;
+            info->notch_tracks[i].hz=(float)hz_track;
+            info->notch_tracks[i].width_hz=hz_track>0.?(float)(hz_track/45.):0.f;
+            info->notch_tracks[i].reduction_db=(float)reduction;
+            info->notch_tracks[i].mode=(unsigned)mode;
+            info->notch_tracks[i].hold_ms=(unsigned)hold/16;
+            info->notch_tracks[i].observed=seen!=0.;
+            info->notch_tracks[i].active=reduction>0. && hold>0. &&
+               blend>.01 && ((mode==1. && info->notch_cw_enabled) ||
+                             (mode==2. && info->notch_carrier_enabled));
+         }
+         done=valid;
+      }
+   }
+   g_mutex_unlock(&pb_mutex);
+   if(!done)util_notch_clear_telemetry(info);
+   return done;
 }
 static bool pb_process_filter(unsigned slot,const float *in,float *out,
                               size_t frames,double hz,double q,bool reset) {
