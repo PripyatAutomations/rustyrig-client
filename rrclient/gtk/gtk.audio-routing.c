@@ -245,7 +245,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
                     (node->channels == 2 ?
                         (port->output ? (row ? "R OUT" : "L OUT") :
                                         (row ? "R IN" : "L IN")) :
-                        (port->output ? "MONO OUT" : "MONO IN")) :
+                        (port->output ? "L OUT" : "L IN")) :
                  (port->label[0] ? port->label : routing_plugin_labels[index][slot]),
          .signal = routing_plugin_signal(port->signal_type),
          .output = port->output,
@@ -299,7 +299,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
       for (guint ch = 0; ch < channels && *count < ROUTING_PLUGIN_PORTS_PER_NODE; ch++) {
          const guint slot = (*count)++;
          routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
-            .name = channels == 1 ? "MONO OUT" : ch ? "R OUT" : "L OUT",
+            .name = channels == 1 ? "L OUT" : ch ? "R OUT" : "L OUT",
             .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
             .output = TRUE,
             .gain_slider = node->type == RR_AG_SOURCE && !node->read_only,
