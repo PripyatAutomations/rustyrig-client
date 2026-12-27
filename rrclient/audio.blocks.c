@@ -766,11 +766,15 @@ static void pb_clear_slot(unsigned slot) {
 }
 static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
-   if(!pb_registry || kind!='V')return;
+   const char *type=kind=='V' ? "rr-core:dsp/speech-detector" :
+                    kind=='l' ? "rr-core:filter/low-pass" :
+                    kind=='b' ? "rr-core:filter/band-pass" :
+                    kind=='h' ? "rr-core:filter/high-pass" : NULL;
+   if(!pb_registry || !type)return;
    g_mutex_lock(&pb_mutex);
    rrpb_live_block *p=&pb_slots[slot-1];
    util_id(slot,pb_ids[slot-1],sizeof(pb_ids[slot-1]));
-   p->type_id="rr-core:dsp/speech-detector";
+   p->type_id=type;
    p->config=(rr_block_plugin_instance_v1_t){pb_ids[slot-1],rate,1};
    p->lease=rrpb_registry_acquire(pb_registry,p->type_id);
    const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
@@ -790,6 +794,25 @@ static bool pb_process_speech(unsigned slot,const float *in,float *out,
       if(api && api->process(p->instance,in,out,frames,0.f) &&
          api->get_number && api->get_number(p->instance,"score",&value) &&
          isfinite(value)) {*score=(float)value;processed=true;}
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
+}
+static bool pb_process_filter(unsigned slot,const float *in,float *out,
+                              size_t frames,double hz,double q,bool reset) {
+   bool processed=false;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || !isfinite(hz) || !isfinite(q))return false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && api->set_number &&
+         (!reset || api->set_number(p->instance,"reset",1.)) &&
+         api->set_number(p->instance,"frequency_hz",hz) &&
+         api->set_number(p->instance,"q",q) &&
+         api->process(p->instance,in,out,frames,0.f))
+         processed=true;
    }
    g_mutex_unlock(&pb_mutex);
    return processed;
