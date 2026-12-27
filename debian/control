@@ -41,7 +41,7 @@ Build-Profiles: <!pkg.rustyrig.server-only>
 Architecture: any
 Pre-Depends: librustyrig1 (>= 1.1.3), adduser
 Depends: hamradio-files, rustyrig-common (>= 1.1.0), acl, debconf, libopus0, rustyrig-fwdsp (>= 1.1.0~split3), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
-Recommends: librustyrig-patchbay-dsp, librustyrig-patchbay-detectors, librustyaxe-http-curl, rustyrig-modems
+Recommends: librustyrig-patchbay-dsp, librustyrig-patchbay-detectors, librustyrig-patchbay-switches, librustyaxe-http-curl, rustyrig-modems
 Suggests: libasound2-plugins, rrclient-screensaver, rustyrig-testdata, librustyaxe-pulseaudio, librustyaxe-alsa, rustyrig-rrbridge, rustyrig-callsign-lookup, rustyrig-client-codecs
 Description: RustyRig client
  RustyRig client with TUI interface; the GTK interface ships separately
