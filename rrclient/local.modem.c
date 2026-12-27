@@ -1479,6 +1479,8 @@ static bool rtty_mode_supported(const char *mode) {
    return false;
 }
 
+static void modem_save_slot(unsigned slot);
+static void modem_forget_slot(unsigned slot);
 static bool start_one(const rr_local_modem_request_t *req) {
    if (!memchr(req->source, 0, sizeof(req->source)) || !memchr(req->engine, 0, sizeof(req->engine)) || !memchr(req->option, 0, sizeof(req->option)) ||
        (req->source[0] && !source_present(req->source))) {
@@ -1903,7 +1905,8 @@ static bool start_one(const rr_local_modem_request_t *req) {
    g_mutex_unlock(&decoder_lock);
    g_snprintf(last_status, sizeof(last_status), "Decoder %u started: %s / %s (%s)", index + 1, engine, req->source,
               d->tx_enabled ? "TX routing enabled, PTT still gated" : "RX-only");
-
+   /* Save the actual allocated slot, including CLI and auto-slot starts. */
+   modem_save_slot(index + 1);
    return true;
 }
 
@@ -2633,6 +2636,7 @@ bool cmd_local_modem(int argc, char **argv) {
          return true;
       }
       stop_one(id - 1);
+      modem_forget_slot(id);
 
       return false;
    }
