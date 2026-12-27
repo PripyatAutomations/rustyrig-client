@@ -2773,16 +2773,28 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                   valid = false;
                }
             }
-            const gint64 now = g_get_monotonic_time();
-            if (!u->filter_updated_us || now - u->filter_updated_us > 100000) {
-               rr_audio_filter_reset(&u->filter);
+            const gint64 now=g_get_monotonic_time();
+            const bool reset=!u->filter_updated_us ||
+               now-u->filter_updated_us>100000;
+            u->filter_updated_us=now;
+#ifdef RR_HAVE_RRPB
+            if(!valid || !pb_process_filter(
+               (unsigned)(u-utilities)+1u,samples,out,n,values[0],values[1],
+               reset)) {
+               /* A missing/invalid module must not silently execute the
+                * legacy filter. PCM remains clocked but outputs silence. */
+               memset(out,0,n*sizeof(float));
             }
-            u->filter_updated_us = now;
-            if (!valid || !rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, values[0], values[1]) ||
-                !rr_audio_filter_process(&u->filter, samples, out, n)) {
+#else
+            if(reset)rr_audio_filter_reset(&u->filter);
+            if(!valid || !rr_audio_filter_set(
+                  &u->filter,util_filter_kind(u->info.kind),
+                  u->info.rate_hz,1,values[0],values[1]) ||
+               !rr_audio_filter_process(&u->filter,samples,out,n)) {
                rr_audio_filter_reset(&u->filter);
-               memset(out, 0, n * sizeof(float));
+               memset(out,0,n*sizeof(float));
             }
+#endif
             break;
          }
          case 'G':
