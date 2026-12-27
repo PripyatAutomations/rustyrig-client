@@ -17150,7 +17150,10 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
       return audio_devices_result(action, row, profile);
    }
    if (!g_strcmp0(table,"server-block-plugins")) {
-      /* Response already passed the selected transport/owner check above. */
+      /* Multiple server profiles may share one transport. Never display a
+       * background host's inventory as the active graph's result. */
+      if(!profile || strcmp(profile,audio_profile) ||
+         strcmp(profile,selected()))return TRUE;
       if (!g_strcmp0(action,"end")) {
          guint count=row?(guint)dict_get_uint(row,"count",0):0;
          char *message=g_strdup_printf(
