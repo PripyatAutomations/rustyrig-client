@@ -9,6 +9,7 @@ static void rr_audio_routes_test_sink(const void *pcm, size_t bytes);
 #include <rrclient/audio.c>
 /* The standalone audio route harness intentionally does not link the
  * native utility/module owner. Exercise the existing compatibility path. */
+bool rr_audio_utility_meter_available(void) { return false; }
 bool rr_audio_utility_meter_pcm_peak(const int16_t *samples,size_t frames,
                                       unsigned channels,unsigned channel,
                                       double *volts) {
