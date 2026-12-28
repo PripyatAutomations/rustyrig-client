@@ -237,6 +237,29 @@ static void map_user_markers_save(void) {
    g_free(data);
    g_key_file_unref(key);
 }
+static void map_saved_marker_heard(const char *call,const char *grid,gint64 when) {
+   if(!map_view.user_markers || !call || !*call || when<=0) return;
+   gboolean changed=FALSE;
+   for(guint i=0;i<map_view.user_markers->len;i++) {
+      MapUserMarker *m=g_ptr_array_index(map_view.user_markers,i);
+      if((m->callsign[0] && !g_ascii_strcasecmp(m->callsign,call)) ||
+         (!m->callsign[0] && grid && *grid && m->grid[0] &&
+          !g_ascii_strcasecmp(m->grid,grid))) {
+         if(when>m->last_decoded_at) {
+            m->last_decoded_at=when;
+            changed=TRUE;
+         }
+      }
+   }
+   if(changed) map_user_markers_save();
+}
+static char *map_marker_time(gint64 when) {
+   if(when<=0) return g_strdup("Never / unknown");
+   GDateTime *dt=g_date_time_new_from_unix_utc(when);
+   char *text=dt?g_date_time_format(dt,"%Y-%m-%d %H:%M UTC"):g_strdup("Unknown");
+   if(dt)g_date_time_unref(dt);
+   return text;
+}
 static void map_user_markers_load(void) {
    MapView *v = &map_view;
    if (v->user_markers) {
@@ -267,7 +290,7 @@ static void map_user_markers_load(void) {
             g_strlcpy(m->note,note?note:"",sizeof(m->note));
             m->created_at=g_key_file_get_int64(key,groups[i],"created_at",NULL);
             m->last_decoded_at=g_key_file_get_int64(key,groups[i],"last_decoded_at",NULL);
-            g_strlcpy(m->name, name && *name ? name : grid, sizeof(m->name));
+            g_strlcpy(m->name,name && *name ? name : has_grid ? grid : "Saved marker",sizeof(m->name));
             m->lat = has_grid?bounds.lat:lat;
             m->lon = has_grid?bounds.lon:lon;
             if (!color || !gdk_rgba_parse(&m->color, color)) {
@@ -2220,6 +2243,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
             continue;
          }
          located = rr_map_spot_add(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp);
+         if(located) map_saved_marker_heard(tokens[i-1],tokens[i],timestamp);
          if (located && has_snr) {
             rr_map_spot_set_latest_snr(&map_view.store, snr);
          }
