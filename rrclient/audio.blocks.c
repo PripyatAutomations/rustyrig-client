@@ -879,10 +879,14 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
                pb_gen_attach(i+1);
                if(pb_gen_lease[i])activated++;
             }
-         if(activated)
+         if(activated) {
             Log(LOG_INFO,"audio.plugins",
                 "Activated %u previously unavailable graph module instances",
                 activated);
+            /* Missing nodes keep their IDs and saved wires. Publish the
+             * recovered health as soon as their modules become executable. */
+            event_emit("client.audio.route.changed",NULL,NULL);
+         }
       } else {
          pb_schedule_deferred();
       }
