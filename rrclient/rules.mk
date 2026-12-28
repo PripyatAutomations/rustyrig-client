@@ -137,6 +137,7 @@ rrclient_objs += cmd.tabs.o		# tab/window switching
 rrclient_objs += api.keys.o # Per-user API credentials, separate from exported settings
 rrclient_objs += database.o
 rrclient_objs += channel.presets.o # Shared channel library JSON and receiver-independent RX apply
+rrclient_objs += space.weather.o # Headless cached NOAA global Kp and X-ray feeds
 rrclient_objs += map.store.o # Separate local map/spot databases and Maidenhead positions
 rrclient_objs += backup.o
 rrclient_objs += config.layers.o
