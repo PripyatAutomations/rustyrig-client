@@ -304,6 +304,42 @@ HAMQSL SFI/K/A and day/night band conditions. Reuse that data for future map
 status legends rather than pretending a single global index is spatial data.
 Spatial overlays (aurora, D-RAP, ionospheric maps, grayline) remain map layers.
 
+### Additional active map layers
+
+**City & country labels** can now be reordered independently of coastline
+and land-fill basemaps, so labels can remain above auroral/absorption
+rasters. The Natural Earth places table prioritizes the world's largest
+cities, adds capitals and reveals more places as zoom increases. All
+labels remain offline and use the existing collision limits.
+
+**Grayline / twilight** is a solar-position calculation local to the client:
+no API key and no upstream requests. It distinguishes civil, nautical and
+astronomical twilight from full night, with the result cached as a small
+Cairo raster for one minute rather than recalculated on each redraw.
+
+**NOAA D-RAP HF absorption** reads the officially published
+`https://services.swpc.noaa.gov/text/drap_global_frequencies.txt` table
+and renders the 90×90 global grid. The number is the **highest HF
+frequency affected by 1 dB of absorption (MHz)**, not the absorption
+measured in dB. D-RAP is optional and retains last-good data at
+`$XDG_CACHE_HOME/rustyrig/maps/drap-global-frequencies.txt`.
+Its minimum refresh is configurable (5–1440 minutes, default 5), and
+the attempted-request time is persisted so restarting the client cannot
+cause rapid repeated requests. Missing or malformed data does not replace
+the last usable raster.
+
+The existing map legend now adds the global **SFI/K/A** summary from the
+persisted `/hf` panel cache. It does not trigger additional upstream
+requests, and a missing cache is displayed as unavailable rather than
+fabricating an index. Other non-spatial global indicators, including
+solar X-ray measurements and Kp, belong in status legends, not
+latitude/longitude heatmaps.
+
+The remaining catalog entries (foF2, MUF, lightning, WSPR paths,
+PSKReporter paths, repeaters, satellite footprints) are *disabled
+placeholders* pending validated source adapters; they are not silently
+represented by fake or old data.
+
 ### Server-cache contract (planned; not yet served)
 
 - A **headless** rrserver provider should own upstream fetches for its
