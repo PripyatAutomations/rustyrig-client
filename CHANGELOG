@@ -11,6 +11,11 @@ rustyrig-fw (1.2.0) testing; urgency=medium
   * Stage module-backed generator sample-rate changes under the PCM source
     epoch and TX-safe graph barrier while retaining block IDs and wiring.
   * Guard in-place generator rate swaps in the native utility regression check.
+  * Reclock the 1-to-8 output switch and all nine published PCM identities
+    atomically, including cross-mixer migration, with rollback on refusal.
+  * Expose persistent Auto follow-input mode and in-place rate edits for
+    the output switch, retaining outlet selection, IDs and authored wires.
+  * Retire stale input SRC state after successful native switch re-clocking.
 
  -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:16:39 +0000
 
