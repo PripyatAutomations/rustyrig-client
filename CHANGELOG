@@ -1,6 +1,8 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Render numbered switch spares as labeled directional sockets and clear
+    stale cable plans and abandoned drag previews.
   * Persist inactive PCM cables, including SDR to switch and modem RX.
   * Use one block Properties dispatcher and expose Auto clock editing for multiway switches.
   * Restore modem RX socket descriptors and bidirectional switch outlet patching.

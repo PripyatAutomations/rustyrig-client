@@ -4743,7 +4743,7 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
                last_row = MAX(last_row, row);
          }
          /* Space through the highest visible stable socket, including SPARE. */
-         face.compound_height = MAX(310., 270. + 30. * (last_row + 1));
+         face.compound_height = MAX(310., 200. + 30. * (last_row + 1));
       } else if (info.kind == 'J') {
          face.compound_height = MAX(282., 238. + 30. *
                                     MAX(1u, count - 2));
@@ -8359,10 +8359,54 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       return FALSE;
    }
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
+   /* Preview and release call this repeatedly, including different sink
+    * families. Never let a previous plan survive an early return. */
    routing_offline_target = -1;
+   routing_meter_pcm_slot = 0;
+   graph_drag_utility_pcm_slot = 0;
+   graph_drag_utility_pcm_action = 0;
+   graph_drag_utility_pcm_channel = 0;
+   graph_drag_utility_pcm_src_rate = graph_drag_utility_pcm_dst_rate = 0;
+   graph_drag_utility_pcm_destination = -1;
+   routing_chat_capture_target = -1;
+   routing_room_tx_target = -1;
+   routing_roomtx_target = -1;
+   routing_roomtx_ptt_target = -1;
+   routing_roomtx_ptt_source[0] = 0;
+   routing_mic_call_capture_target = -1;
+   routing_mic_rate_target = -1;
+   routing_tx_transport_target = -1;
+   routing_tx_hq_mic_target = -1;
+   routing_tx_transport_hq = FALSE;
+   routing_tx_transport_channel = 0;
+   routing_device_rate_target[0] = '\0';
+   routing_chat_ptt_target = -1;
+   routing_mute_target = -1;
+   routing_mute_controller[0] = 0;
+   routing_voltage_pcm_target = -1;
+   routing_voltage_pcm_channel = 'L';
+   graph_drag_modem_target = -1;
+   graph_drag_modem_source_pin = 0;
+   graph_drag_tx_mix = FALSE;
+   graph_drag_tx_mix_channel = 0;
+   graph_drag_dest_channel = 0;
+   graph_drag_rig_target = -1;
+   graph_drag_lv2_target = -1;
+   graph_drag_lv2_output = graph_drag_lv2_tx = FALSE;
+   graph_drag_lv2_dest_channel = 0;
+   graph_drag_lv2_source_channel = 0;
+   graph_drag_osc_bus[0] = 0;
+   graph_drag_board_bus[0] = 0;
+   graph_drag_board_port = 0;
+   graph_drag_device_mixer[0] = 0;
+   graph_drag_numeric_target = -1;
+   graph_drag_utility_slot = 0;
+   graph_drag_utility_action = 0;
+   graph_drag_utility_port = 0;
+   graph_drag_utility_route = 0;
+
    if (routing_offline_pin_target(x, y, origin, source_index, snap_x, snap_y))
       return TRUE;
-   routing_meter_pcm_slot = 0;
    /* The meter does not impose a sample rate or a conversion on its source. */
    if (graph_drag_channel >= 0 && graph_drag_channel <= 1) {
       gint hit = -1, pin = -1;
@@ -8393,28 +8437,6 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   graph_drag_utility_pcm_slot = 0;
-   graph_drag_utility_pcm_action = 0;
-   graph_drag_utility_pcm_channel = 0;
-   graph_drag_utility_pcm_src_rate = graph_drag_utility_pcm_dst_rate = 0;
-   graph_drag_utility_pcm_destination = -1;
-   routing_chat_capture_target = -1;
-   routing_room_tx_target = -1;
-   routing_roomtx_target = -1;
-   routing_roomtx_ptt_target = -1;
-   routing_roomtx_ptt_source[0] = 0;
-   routing_mic_call_capture_target = -1;
-   routing_mic_rate_target = -1;
-   routing_tx_transport_target = -1;
-   routing_tx_hq_mic_target = -1;
-   routing_tx_transport_hq = FALSE;
-   routing_tx_transport_channel = 0;
-   routing_device_rate_target[0] = '\0';
-   routing_chat_ptt_target = -1;
-   routing_mute_target = -1;
-   routing_mute_controller[0] = 0;
-   routing_voltage_pcm_target = -1;
-   routing_voltage_pcm_channel = 'L';
    /* Typed Boolean PTT input is separate from actual server grant and
     * from TALKING output. Disconnecting it cannot key any radio rig. */
    if ((!graph_drag_mixer && graph_drag_channel == 0 &&
@@ -8906,26 +8928,6 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       (graph_touch_pointer ? CLAMP(30. / MAX(.01, graph_scale), 24., 48.) : CLAMP(18. / MAX(.01, graph_scale), 14., 34.)) * graph_connection_looseness;
    double best = limit;
    gboolean found = FALSE;
-   graph_drag_modem_target = -1;
-   graph_drag_modem_source_pin = 0;
-   graph_drag_tx_mix = FALSE;
-   graph_drag_tx_mix_channel = 0;
-   graph_drag_dest_channel = 0;
-   graph_drag_rig_target = -1;
-   graph_drag_lv2_target = -1;
-   graph_drag_lv2_output = graph_drag_lv2_tx = FALSE;
-   graph_drag_lv2_dest_channel = 0;
-   graph_drag_lv2_source_channel = 0;
-   graph_drag_osc_bus[0] = 0;
-   graph_drag_board_bus[0] = 0;
-   graph_drag_board_port = 0;
-   graph_drag_device_mixer[0] = 0;
-   graph_drag_numeric_target = -1;
-   graph_drag_utility_slot = 0;
-   graph_drag_utility_action = 0;
-   graph_drag_utility_port = 0;
-   graph_drag_utility_route = 0;
-
    /* Resolve a modem drop by the actual pair of PCM sockets before the
     * legacy family-specific proximity planners. A numbered switch outlet
     * is a separate source identity, even when SELECT is Off. */
@@ -10467,7 +10469,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                      last_row = MAX(last_row, row);
                }
                /* Space through the highest visible stable socket, including SPARE. */
-               nodes[i].compound_height = MAX(310., 270. + 30. * (last_row + 1));
+               nodes[i].compound_height = MAX(310., 200. + 30. * (last_row + 1));
             } else if (info.kind == 'J') {
                nodes[i].compound_height = MAX(282., 238. + 30. *
                                              MAX(1u, nodes[i].port_count - 2));
@@ -11367,7 +11369,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
     * Only text labels are raised; section fills remain behind nodes. */
    rr_marks_draw_labels(routing_marks, cr);
    /* The preview always ends in a filled arrowhead. As it approaches a valid receiving ring the endpoint snaps to that exact pin. */
-   if (graph_drag_channel >= 0) {
+   if (graph_drag_channel >= 0 && graph_drag_moved &&
+       !routing_photo_export && !routing_trunk_resolving) {
       const gint idx = graph_drag_mixer ? -graph_drag_source - 1 : graph_drag_source;
 
       if (idx >= 0 && (guint)idx < g->node_count) {
@@ -11394,6 +11397,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                break;
             }
          }
+         if (!drag_port && nodes[idx].ports) {
+            /* An explicit port inventory must never fall back to an
+             * invented block-wall anchor. The socket is gone/hidden. */
+            cairo_restore(cr);
+            return FALSE;
+         }
          if (!drag_port) {
             if (!graph_drag_mixer && g_str_has_prefix(n->id, "control.")) {
                oy = routing_node_y(n) + RR_GTK_GRAPH_PIN_MONO_Y;
@@ -11409,6 +11418,17 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          gint source_index = -1;
          double snap_x = graph_drag_x, snap_y = graph_drag_y;
          gboolean snap = routing_drag_target(graph_drag_x, graph_drag_y, &source_index, &snap_x, &snap_y);
+         if (!snap || !isfinite(snap_x) || !isfinite(snap_y)) {
+            snap = FALSE;
+            snap_x = graph_drag_x;
+            snap_y = graph_drag_y;
+         }
+         if (!isfinite(ox) || !isfinite(oy) ||
+             !isfinite(snap_x) || !isfinite(snap_y)) {
+            cairo_restore(cr);
+            return FALSE;
+         }
+         cairo_new_path(cr);
          double sx = graph_drag_mixer ? snap_x : ox;
          double sy = graph_drag_mixer ? snap_y : oy;
          double ex = graph_drag_mixer ? ox : snap_x;
@@ -20183,9 +20203,9 @@ static const rr_gtk_graph_port_t *routing_switch_outlet_port(
    *port = (rr_gtk_graph_port_t){
       .name = spare ? "SPARE" : labels[output - 1],
       .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
-      .unbound = spare, .socket_id = output,
-      .x = RR_GTK_GRAPH_NODE_W * .91,
-      .y = 230. + 30. * row
+      .socket_id = output,
+      .x = RR_GTK_GRAPH_NODE_W,
+      .y = 146. + 30. * row
    };
    if (count) {
       *count = 1;
@@ -25570,6 +25590,26 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          return TRUE;
       }
    }
+   /* A numbered switch output belongs to the parent face but is an
+    * independent graph socket. Claim it before generic group/logic
+    * handlers, which can otherwise consume the spare's press. */
+   if (event->type == GDK_BUTTON_PRESS &&
+       event->button == GDK_BUTTON_PRIMARY &&
+       !(event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK))) {
+      gint hit = -1, ordinal = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(gx, gy, &hit, &ordinal, &input) && !input &&
+          hit >= 0 && (guint)hit < graph_snapshot->node_count &&
+          routing_switch_outlet(graph_snapshot->nodes[hit].id, NULL, NULL)) {
+         graph_drag_source = hit;
+         graph_drag_channel = ordinal;
+         graph_drag_mixer = FALSE;
+         graph_drag_start_x = graph_drag_x = gx;
+         graph_drag_start_y = graph_drag_y = gy;
+         graph_drag_moved = FALSE;
+         return TRUE;
+      }
+   }
    /* Corner grips resize notes rather than starting a generic group
     * move. This must precede group_begin(). */
    if (event->type == GDK_BUTTON_PRESS && routing_logic_visible && rr_logic_canvas_note_grip_at(gx, gy) && rr_logic_canvas_press(gx, gy, event)) {
@@ -25889,6 +25929,11 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
    routing_autopan_pointer(event->x, event->y, event->state);
 
    if (!(event->state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK))) {
+      if (graph_drag_channel >= 0) {
+         graph_drag_source = graph_drag_channel = -1;
+         graph_drag_mixer = graph_drag_moved = FALSE;
+         graph_canvas_update_size();
+      }
       if (graph_pan_dragging) {
          rrui_patch_cancel(&routing_patch_drag);
          graph_pan_dragging = FALSE;

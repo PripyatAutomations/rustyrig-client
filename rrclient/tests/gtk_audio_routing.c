@@ -351,15 +351,27 @@ int main(int argc, char **argv) {
       fixture_switch_rate = pcm_rates[i];
       guint count = 0;
       const rr_gtk_graph_port_t *out = routing_face_ports(&mv->nodes[0], &count);
-      assert(out && count == 1 && out->unbound);
+      assert(out && count == 1 && !out->unbound && out->output);
+      assert(!strcmp(out->name, "SPARE") && out->socket_id == 1);
+      assert(out->x == RR_GTK_GRAPH_NODE_W);
       double ox = routing_node_x(&mv->nodes[0]) + out->x;
       double oy = routing_node_y(&mv->nodes[0]) + out->y;
       const rr_gtk_graph_port_t *in = routing_face_ports(&mv->nodes[1], &count);
       assert(in && count == 1 && in->signal == RR_GTK_GRAPH_SIGNAL_AUDIO);
       double ix = routing_node_x(&mv->nodes[1]) + in->x;
       double iy = routing_node_y(&mv->nodes[1]) + in->y;
+      gint picked = -1, ordinal = -1;
+      gboolean input = TRUE;
+      assert(graph_port_at(ox, oy, &picked, &ordinal, &input));
+      assert(picked == 0 && ordinal == 0 && !input);
       graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+      routing_meter_pcm_slot = 1;
+      graph_drag_utility_pcm_action = 'i';
+      graph_drag_utility_slot = 3;
+      routing_roomtx_target = 0;
       assert(routing_drag_target(ix, iy, &resolved, &sx, &sy));
+      assert(!routing_meter_pcm_slot && !graph_drag_utility_pcm_action &&
+             !graph_drag_utility_slot && routing_roomtx_target == -1);
       assert(resolved == 0 && graph_drag_modem_target == 1 && graph_drag_modem_source_pin == 0);
       graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
       assert(routing_drag_target(ox, oy, &resolved, &sx, &sy));
