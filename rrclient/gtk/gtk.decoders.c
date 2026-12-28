@@ -231,8 +231,8 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
       g_strlcpy(tab->tab_engine, "SSTV", sizeof(tab->tab_engine));
    else
       g_strlcpy(tab->tab_engine, d->engine, sizeof(tab->tab_engine));
-   if (tab->tab_engine[0])
-      tab->tab_engine[0] = g_ascii_toupper(tab->tab_engine[0]);
+   for (char *letter = tab->tab_engine; *letter; letter++)
+      *letter = g_ascii_toupper(*letter);
    g_strlcpy(tab->tab_source, d->source, sizeof(tab->tab_source));
 
    if (!g_ascii_strcasecmp(d->engine, "ft8") || !g_ascii_strcasecmp(d->engine, "ft4") || !g_ascii_strcasecmp(d->engine, "wspr")) {
