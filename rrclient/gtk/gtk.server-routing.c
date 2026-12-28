@@ -9469,12 +9469,14 @@ static GtkWidget *audio_add_menu_items(void) {
    gtk_menu_shell_append(GTK_MENU_SHELL(external), placeholder);
    
    rr_gtk_graph_menu_item(external, "MIDI Controller…", G_CALLBACK(srvmidi_dialog), NULL);
-   rr_gtk_graph_menu_item(external, "GPIO Line", G_CALLBACK(srvgpio_add_menu), (gpointer) "gpio");
-   rr_gtk_graph_menu_item(external, "Relay", G_CALLBACK(srvgpio_add_menu), (gpointer) "relay");
-   rr_gtk_graph_menu_item(external, "LED", G_CALLBACK(srvgpio_add_menu), (gpointer) "led");
-   rr_gtk_graph_menu_item(external, "Transistor", G_CALLBACK(srvgpio_add_menu), (gpointer) "transistor");
-   rr_gtk_graph_menu_item(external, "MOSFET", G_CALLBACK(srvgpio_add_menu), (gpointer) "mosfet");
-   rr_gtk_graph_menu_item(external, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
+   GtkWidget *io=rr_gtk_graph_menu_category(menu,"IO");
+   GtkWidget *gpio=rr_gtk_graph_menu_category(io,"GPIO");
+   rr_gtk_graph_menu_item(gpio,"GPIO Controller…",G_CALLBACK(srvgpio_add_menu),(gpointer)"gpio");
+   rr_gtk_graph_menu_item(gpio, "Relay", G_CALLBACK(srvgpio_add_menu), (gpointer) "relay");
+   rr_gtk_graph_menu_item(gpio, "LED", G_CALLBACK(srvgpio_add_menu), (gpointer) "led");
+   rr_gtk_graph_menu_item(gpio, "Transistor", G_CALLBACK(srvgpio_add_menu), (gpointer) "transistor");
+   rr_gtk_graph_menu_item(gpio, "MOSFET", G_CALLBACK(srvgpio_add_menu), (gpointer) "mosfet");
+   rr_gtk_graph_menu_item(gpio, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Remote Trunk Pair (MESSAGE)…",
       G_CALLBACK(audio_add_message),GUINT_TO_POINTER(5u));
