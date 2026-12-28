@@ -45,6 +45,7 @@ void srvgpio_model_apply(const char *action, dict *row) {
       g_strlcpy(item->source,dict_get(row,"source",""),sizeof(item->source));
       g_strlcpy(item->owner,dict_get(row,"owner",""),sizeof(item->owner));
       item->offset=(unsigned)g_ascii_strtoull(dict_get(row,"offset","0"),NULL,10);
+      item->bias=(unsigned)g_ascii_strtoull(dict_get(row,"bias","0"),NULL,10);
       item->x=g_ascii_strtod(dict_get(row,"x","120"),NULL);
       item->y=g_ascii_strtod(dict_get(row,"y","200"),NULL);
       if (!isfinite(item->x) || !isfinite(item->y)) {
