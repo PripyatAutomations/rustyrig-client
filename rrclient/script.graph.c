@@ -344,7 +344,7 @@ rrs_value_t *native_pcm_provenance(rrs_vm_t *vm,int argc,
    }
    if(destination==G_MAXUINT) {
       g_free(snap);
-      return op?rrs_null():rrs_null();
+      return rrs_null();
    }
    const size_t max_edges=(size_t)snap->link_count+snap->node_count;
    rrpb_provenance_edge *edges=g_new0(rrpb_provenance_edge,MAX(max_edges,1));
