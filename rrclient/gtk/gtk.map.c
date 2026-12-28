@@ -1033,6 +1033,11 @@ static void map_aurora_received(GObject *source,GAsyncResult *result,gpointer un
 }
 static gboolean map_aurora_refresh(gpointer unused) {
    (void)unused;
+   /* Poll only when requested, and don't refetch a fresh local cache on
+    * every startup. This also bounds WAN requests from offline clients. */
+   if(!map_view.layer_visible[MAP_AURORA])return G_SOURCE_CONTINUE;
+   if(map_view.aurora_updated>0 && (gint64)time(NULL)-map_view.aurora_updated<900)
+      return G_SOURCE_CONTINUE;
    if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
    GError *error=NULL;
    const char *const argv[]={"curl","--fail","--silent","--show-error",
@@ -3332,8 +3337,11 @@ static void map_layers_rebuild(MapView *v);
 static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
    if(id>=MAP_LAYER_COUNT)return;
+   gboolean previous=map_view.layer_visible[id];
    map_view.layer_visible[id]=gtk_toggle_button_get_active(button);
    map_layers_apply(&map_view);
+   if(id==MAP_AURORA && !previous && map_view.layer_visible[id])
+      (void)map_aurora_refresh(NULL);
 }
 static void map_layer_opacity_changed(GtkRange *scale,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
@@ -3747,31 +3755,6 @@ void rr_gtk_map_show(void) {
    gtk_box_pack_start(GTK_BOX(filters_box), font_slider, FALSE, FALSE, 0);
    GtkWidget *divider1 = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
    gtk_box_pack_start(GTK_BOX(filters_box), divider1, FALSE, FALSE, 3);
-   GtkWidget *aprs = gtk_check_button_new_with_label("APRS positions");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(aprs), v->aprs_positions);
-   gtk_widget_set_tooltip_text(aprs, "Plot APRS packet coordinates as stars colored by RF band");
-   g_signal_connect(aprs, "toggled", G_CALLBACK(aprs_toggled), NULL);
-   gtk_box_pack_start(GTK_BOX(filters_box), aprs, FALSE, FALSE, 0);
-   GtkWidget *modem = gtk_check_button_new_with_label("Modem Decodes");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(modem), v->modem_decodes);
-   gtk_widget_set_tooltip_text(modem, "Show decoded modem station markers; APRS positions have their own toggle");
-   g_signal_connect(modem, "toggled", G_CALLBACK(map_modem_decodes_toggled), NULL);
-   gtk_box_pack_start(GTK_BOX(filters_box), modem, FALSE, FALSE, 0);
-   GtkWidget *saved=gtk_check_button_new_with_label("Saved markers");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(saved),v->saved_markers);
-   gtk_widget_set_tooltip_text(saved,"Persistent operator markers, independent of modem decodes and Clear Decodes");
-   g_signal_connect(saved,"toggled",G_CALLBACK(map_saved_markers_toggled),NULL);
-   gtk_box_pack_start(GTK_BOX(filters_box),saved,FALSE,FALSE,0);
-   GtkWidget *sdr = gtk_check_button_new_with_label("SDR receivers");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sdr), v->sdr_receivers);
-   gtk_widget_set_tooltip_text(sdr, "Show SDR receivers at approximate Maidenhead grid centers");
-   g_signal_connect(sdr, "toggled", G_CALLBACK(map_receiver_toggled), NULL);
-   gtk_box_pack_start(GTK_BOX(filters_box), sdr, FALSE, FALSE, 0);
-   GtkWidget *trails = gtk_check_button_new_with_label("APRS trails");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(trails), v->aprs_trails);
-   gtk_widget_set_tooltip_text(trails, "Connect recent APRS positions from the same station");
-   g_signal_connect(trails, "toggled", G_CALLBACK(aprs_trails_toggled), NULL);
-   gtk_box_pack_start(GTK_BOX(filters_box), trails, FALSE, FALSE, 0);
    GtkWidget *divider2 = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
    gtk_box_pack_start(GTK_BOX(filters_box), divider2, FALSE, FALSE, 3);
    GtkWidget *cq = gtk_check_button_new_with_label("CQ Only");
