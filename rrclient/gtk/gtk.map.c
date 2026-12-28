@@ -2215,7 +2215,13 @@ static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
 static void map_decoded_save_action(GtkMenuItem *item,gpointer user) {
    (void)item;
    MapDecodedContext *ctx=user;
-   if(ctx) (void)map_saved_marker_edit(&ctx->marker,TRUE);
+   if(ctx) {
+      /* A nested modal editor can dispatch selection-done on the parent
+       * GTK menu and free its attached context. Work on an independent
+       * snapshot rather than borrowing menu-owned memory. */
+      MapUserMarker copy=ctx->marker;
+      (void)map_saved_marker_edit(&copy,TRUE);
+   }
 }
 static void map_decoded_lookup_action(GtkMenuItem *item,gpointer user) {
    (void)item;
@@ -2226,11 +2232,15 @@ static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
    (void)item;
    MapDecodedContext *ctx=user;
    if(!ctx || !map_view.store.spots)return;
+   char callsign[sizeof(ctx->marker.callsign)];
+   char grid[sizeof(ctx->marker.grid)];
+   g_strlcpy(callsign,ctx->marker.callsign,sizeof(callsign));
+   g_strlcpy(grid,ctx->marker.grid,sizeof(grid));
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
    GtkWidget *confirm=gtk_message_dialog_new(
       GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,GTK_DIALOG_MODAL,
       GTK_MESSAGE_QUESTION,GTK_BUTTONS_NONE,
-      "Clear plotted decodes for %s at this position?",ctx->marker.callsign);
+      "Clear plotted decodes for %s at this position?",callsign);
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
       "Saved markers and the Recent Decodes feed are unaffected.");
    gtk_dialog_add_buttons(GTK_DIALOG(confirm),"_Cancel",GTK_RESPONSE_CANCEL,
@@ -2241,8 +2251,8 @@ static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
    sqlite3_stmt *stmt=NULL;
    const char *sql="DELETE FROM spots WHERE callsign=?1 AND grid=?2";
    if(sqlite3_prepare_v2(map_view.store.spots,sql,-1,&stmt,NULL)==SQLITE_OK) {
-      sqlite3_bind_text(stmt,1,ctx->marker.callsign,-1,SQLITE_TRANSIENT);
-      sqlite3_bind_text(stmt,2,ctx->marker.grid,-1,SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt,1,callsign,-1,SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt,2,grid,-1,SQLITE_TRANSIENT);
       (void)sqlite3_step(stmt);
    }
    sqlite3_finalize(stmt);
