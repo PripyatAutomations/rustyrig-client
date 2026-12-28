@@ -1416,32 +1416,6 @@ static void map_receiver_sources_changed(const rr_event_message_t *msg, void *un
       gtk_widget_queue_draw(map_view.canvas);
    }
 }
-static void map_saved_markers_toggled(GtkToggleButton *toggle,gpointer unused) {
-   (void)unused;
-   MapView *v=&map_view;
-   v->saved_markers=gtk_toggle_button_get_active(toggle);
-   (void)rrclient_database_setting_set(MAP_SAVED_MARKERS_LAYER_KEY,
-                                      v->saved_markers?"1":"0");
-   if(v->canvas)gtk_widget_queue_draw(v->canvas);
-}
-static void map_modem_decodes_toggled(GtkToggleButton *toggle, gpointer unused) {
-   (void)unused;
-   map_view.modem_decodes = gtk_toggle_button_get_active(toggle);
-   if (map_view.canvas) {
-      gtk_widget_queue_draw(map_view.canvas);
-   }
-}
-static void map_receiver_toggled(GtkToggleButton *toggle, gpointer unused) {
-   (void)unused;
-   map_view.sdr_receivers = gtk_toggle_button_get_active(toggle);
-   if (map_view.sdr_receivers) {
-      map_receiver_request();
-   }
-   if (map_view.canvas) {
-      gtk_widget_queue_draw(map_view.canvas);
-   }
-}
-
 /* Normalize translation instead of allowing indefinite horizontal drift.
  * At zoom >= 1 a single world is at least one viewport wide; at most
  * two adjacent copies can be visible at any instant. */
@@ -1986,20 +1960,6 @@ static gboolean age_redraw(gpointer unused) {
    }
    return G_SOURCE_CONTINUE;
 }
-static void aprs_trails_toggled(GtkToggleButton *button, gpointer unused) {
-   (void)unused;
-   map_view.aprs_trails = gtk_toggle_button_get_active(button);
-   if (map_view.canvas) {
-      gtk_widget_queue_draw(map_view.canvas);
-   }
-}
-static void aprs_toggled(GtkToggleButton *button, gpointer unused) {
-   (void)unused;
-   map_view.aprs_positions = gtk_toggle_button_get_active(button);
-   if (map_view.canvas) {
-      gtk_widget_queue_draw(map_view.canvas);
-   }
-}
 static void cq_toggled(GtkToggleButton *button, gpointer unused) {
    (void)unused;
    map_view.cq_only = gtk_toggle_button_get_active(button);
@@ -2016,15 +1976,6 @@ static void hide_unlocated_toggled(GtkToggleButton *button, gpointer unused) {
 static void log_toggled(GtkToggleButton *button, gpointer unused) {
    (void)unused;
    rr_map_set_log_all_decodes(&map_view.store, gtk_toggle_button_get_active(button));
-}
-static void toggled(GtkToggleButton *button, gpointer data) {
-   unsigned which = GPOINTER_TO_UINT(data);
-   if (which < 2) {
-      map_view.enabled[which] = gtk_toggle_button_get_active(button);
-   } else {
-      map_view.grid = gtk_toggle_button_get_active(button);
-   }
-   gtk_widget_queue_draw(map_view.canvas);
 }
 static gboolean map_zoom_at(GtkWidget *widget, double x, double y, double factor) {
    MapView *v = &map_view;
@@ -3330,6 +3281,8 @@ static void map_layers_apply(MapView *v) {
    v->aprs_trails=v->layer_visible[MAP_APRS_TRAILS];
    v->modem_decodes=v->layer_visible[MAP_DECODES];
    v->sdr_receivers=v->layer_visible[MAP_SDR];
+   (void)rrclient_database_setting_set(MAP_SAVED_MARKERS_LAYER_KEY,
+                                       v->saved_markers?"1":"0");
    map_layers_save(v);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
