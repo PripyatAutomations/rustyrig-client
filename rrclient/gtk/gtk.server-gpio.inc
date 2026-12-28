@@ -325,25 +325,29 @@ static void srvgpio_flush_positions(void) {
    }
 }
 static gboolean srvgpio_link_edit(guint from,unsigned from_pin,guint to,unsigned to_pin,
-                                    gboolean enable) {
+                                     gboolean enable) {
    const guint base=audio_trunk_base()+
          (audio_document ? audio_document->trunk_count*2u : 0u);
-   if (!srvgpio_model.blocks || from<base || to<base ||
-       from>=base+srvgpio_model.blocks->len || to>=base+srvgpio_model.blocks->len ||
-       to_pin!=0 || (from_pin!=1 && from_pin!=3 && from_pin!=4))
+   const guint count=srvgpio_controller_count();
+   if (from<base || to<base || from>=base+count || to>=base+count)
       return FALSE;
-   const srvgpio_block_t *a=g_ptr_array_index(srvgpio_model.blocks,from-base);
-   const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,to-base);
-   if (!b->output || !strcmp(a->id,b->id) ||
-       (from_pin>=3 && strcmp(a->klass,"relay"))) return FALSE;
+   const srvgpio_block_t *a=NULL,*b=NULL;
+   guint source_pin=G_MAXUINT,target_pin=G_MAXUINT;
+   if(!srvgpio_controller_port_decode(from-base,from_pin,&a,&source_pin) ||
+      !srvgpio_controller_port_decode(to-base,to_pin,&b,&target_pin) ||
+      !a || !b || target_pin!=0 || !b->output ||
+      !strcmp(a->id,b->id) ||
+      (source_pin!=1 && source_pin!=3 && source_pin!=4) ||
+      (source_pin>=3 && strcmp(a->klass,"relay")))
+      return FALSE;
    dict *data=dict_new();
    dict_add(data,"source",a->id);
    dict_add(data,"target",b->id);
-   dict_add_int(data,"source_pin",from_pin);
+   dict_add_int(data,"source_pin",source_pin);
    char *json=dict2json(data);
    gboolean queued=srvgpio_send(enable?"gpio-connect":"gpio-disconnect",json);
    free(json);dict_free(data);
-   if (queued) audio_status_set("GPIO control connection requested; server confirmation pending.");
+   if(queued) audio_status_set("GPIO control wire requested; server confirmation pending.");
    return queued;
 }
 static void srvgpio_block_menu(GdkEventButton *event,guint index) {
