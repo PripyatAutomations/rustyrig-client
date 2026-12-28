@@ -30,7 +30,7 @@
 #include <time.h>
 
 typedef struct {
-   char uuid[40], grid[9], name[128];
+   char uuid[40], grid[9], name[128], callsign[32], note[1024];
    double lat, lon;
    GdkRGBA color;
 } MapUserMarker;
@@ -47,7 +47,7 @@ typedef struct {
    char dataset_progress[256];
    sqlite3 *data[2];
    gboolean enabled[2], grid, cq_only, hide_unlocated, aprs_positions, aprs_trails;
-   gboolean sdr_receivers, modem_decodes;
+   gboolean sdr_receivers, modem_decodes, saved_markers;
    gboolean legend_visible;
    guint legend_corner;     /* 0=TL, 1=TR, 2=BL, 3=BR */
    GPtrArray *user_markers; /* Persisted in client.db, never session spot DB. */
@@ -182,6 +182,7 @@ static void map_watch_event(const char *event,const char *data,
 }
 
 #define MAP_USER_MARKERS_KEY "map.user-markers.v1"
+#define MAP_SAVED_MARKERS_LAYER_KEY "map.saved-markers.visible"
 #define MAP_LEGEND_SETTINGS_KEY "map.legend.v1"
 #define MAP_LABEL_SIZE_KEY "map.labels.size-percent"
 #define MAP_LABEL_MIN 75
@@ -218,6 +219,8 @@ static void map_user_markers_save(void) {
       const MapUserMarker *m = g_ptr_array_index(v->user_markers, i);
       g_key_file_set_string(key, m->uuid, "grid", m->grid);
       g_key_file_set_string(key, m->uuid, "name", m->name);
+       g_key_file_set_string(key, m->uuid, "callsign", m->callsign);
+       g_key_file_set_string(key, m->uuid, "note", m->note);
       g_key_file_set_double(key, m->uuid, "lat", m->lat);
       g_key_file_set_double(key, m->uuid, "lon", m->lon);
       char *color = gdk_rgba_to_string(&m->color);
@@ -247,13 +250,21 @@ static void map_user_markers_load(void) {
          char *grid = g_key_file_get_string(key, groups[i], "grid", NULL);
          char *name = g_key_file_get_string(key, groups[i], "name", NULL);
          char *color = g_key_file_get_string(key, groups[i], "color", NULL);
+         char *call = g_key_file_get_string(key, groups[i], "callsign", NULL);
+         char *note = g_key_file_get_string(key, groups[i], "note", NULL);
          rr_map_bounds_t bounds;
-         if (grid && strlen(grid) < sizeof(m->grid) && rr_map_grid_bounds(grid, &bounds) && g_uuid_string_is_valid(groups[i])) {
+         const gboolean has_grid=grid && strlen(grid)<sizeof(m->grid) && rr_map_grid_bounds(grid,&bounds);
+         const double lat=g_key_file_get_double(key,groups[i],"lat",NULL);
+         const double lon=g_key_file_get_double(key,groups[i],"lon",NULL);
+         const gboolean valid_coords=isfinite(lat) && isfinite(lon) && lat>=-90. && lat<=90. && lon>=-180. && lon<=180.;
+         if ((has_grid || valid_coords) && g_uuid_string_is_valid(groups[i])) {
             g_strlcpy(m->uuid, groups[i], sizeof(m->uuid));
-            g_strlcpy(m->grid, grid, sizeof(m->grid));
+            g_strlcpy(m->grid,has_grid?grid:"",sizeof(m->grid));
+            g_strlcpy(m->callsign,call?call:"",sizeof(m->callsign));
+            g_strlcpy(m->note,note?note:"",sizeof(m->note));
             g_strlcpy(m->name, name && *name ? name : grid, sizeof(m->name));
-            m->lat = bounds.lat;
-            m->lon = bounds.lon;
+            m->lat = has_grid?bounds.lat:lat;
+            m->lon = has_grid?bounds.lon:lon;
             if (!color || !gdk_rgba_parse(&m->color, color)) {
                gdk_rgba_parse(&m->color, "#ffcc44");
             }
@@ -264,6 +275,8 @@ static void map_user_markers_load(void) {
          g_free(grid);
          g_free(name);
          g_free(color);
+         g_free(call);
+         g_free(note);
       }
       g_strfreev(groups);
    }
@@ -1149,7 +1162,7 @@ static void map_receiver_toggled(GtkToggleButton *toggle, gpointer unused) {
 /* User markers are deliberately overlaid after the map's wrapped world
  * copies, so each location is painted in each visible geographic tile. */
 static void map_user_markers_draw(MapView *v, cairo_t *cr, int width, int height) {
-   if (!v->user_markers) {
+   if (!v->saved_markers || !v->user_markers) {
       return;
    }
    double period = width * v->zoom;
@@ -1207,7 +1220,7 @@ static void map_user_markers_draw(MapView *v, cairo_t *cr, int width, int height
 }
 static MapUserMarker *map_user_marker_at(GtkWidget *widget, double px, double py) {
    MapView *v = &map_view;
-   if (!v->user_markers) {
+   if (!v->saved_markers || !v->user_markers) {
       return NULL;
    }
    int width = gtk_widget_get_allocated_width(widget);
@@ -2707,6 +2720,9 @@ void rr_gtk_map_init(void) {
    v->aprs_trails = TRUE;
    v->sdr_receivers = TRUE;
    v->modem_decodes = TRUE;
+   v->saved_markers=TRUE;
+   char *layer=rrclient_database_setting_get(MAP_SAVED_MARKERS_LAYER_KEY);
+   if(layer){v->saved_markers=strcmp(layer,"0")!=0;g_free(layer);}
    v->legend_visible = FALSE;
    v->legend_corner = 1;
    v->label_scale = 1.;
