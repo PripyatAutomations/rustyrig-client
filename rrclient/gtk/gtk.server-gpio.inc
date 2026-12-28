@@ -350,6 +350,56 @@ static gboolean srvgpio_link_edit(guint from,unsigned from_pin,guint to,unsigned
    if(queued) audio_status_set("GPIO control wire requested; server confirmation pending.");
    return queued;
 }
+/* One visual block owns every configured line from a chip. The editor
+ * still edits individual hardware leases so names, polarity and safe values
+ * can be changed without renumbering any saved Boolean endpoints. */
+static void srvgpio_controller_dialog(guint controller) {
+   const char *chip=srvgpio_controller_chip(controller);
+   if (!chip) return;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "GPIO Controller Pins",NULL,GTK_DIALOG_MODAL,
+      "_Close",GTK_RESPONSE_CLOSE,
+      "Edit Pin…",GTK_RESPONSE_APPLY,
+      "Add Pin…",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *label=gtk_label_new(chip);
+   gtk_label_set_xalign(GTK_LABEL(label),0.);
+   gtk_container_set_border_width(GTK_CONTAINER(body),12);
+   gtk_box_pack_start(GTK_BOX(body),label,FALSE,FALSE,4);
+   GtkWidget *picker=gtk_combo_box_text_new();
+   const guint count=srvgpio_controller_lines(controller);
+   for(guint i=0;i<count;i++) {
+      const srvgpio_block_t *b=srvgpio_controller_line(controller,i);
+      char *name=g_strdup_printf("GPIO %u  %s  (%s, %s)",
+            b->offset,b->pin_label[0]?b->pin_label:b->id,
+            b->output?"OUT":"IN",
+            b->online?"online":"offline");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(picker),b->id,name);
+      g_free(name);
+   }
+   gtk_combo_box_set_active(GTK_COMBO_BOX(picker),0);
+   gtk_box_pack_start(GTK_BOX(body),picker,FALSE,FALSE,4);
+   gtk_widget_show_all(body);
+   const gint answer=gtk_dialog_run(GTK_DIALOG(dialog));
+   const char *selected=gtk_combo_box_get_active_id(GTK_COMBO_BOX(picker));
+   char *id=g_strdup(selected);
+   gtk_widget_destroy(dialog);
+   if(answer==GTK_RESPONSE_ACCEPT)
+      srvgpio_dialog("gpio",NULL);
+   else if(answer==GTK_RESPONSE_APPLY && id) {
+      for(guint i=0;srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
+         const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+         if(!strcmp(b->id,id)) { srvgpio_dialog(NULL,b); break; }
+      }
+   }
+   g_free(id);
+}
+static void srvgpio_controller_menu(GdkEventButton *event,guint controller) {
+   /* Right click remains a normal block context action, not one menu per
+    * physical line. A single Pin Manager contains each configured socket. */
+   if(controller>=srvgpio_controller_count()) return;
+   srvgpio_controller_dialog(controller);
+}
 static void srvgpio_block_menu(GdkEventButton *event,guint index) {
    if (!srvgpio_model.blocks || index>=srvgpio_model.blocks->len) return;
    srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,index);
