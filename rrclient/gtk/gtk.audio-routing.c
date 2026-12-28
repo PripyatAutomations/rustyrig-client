@@ -2089,6 +2089,19 @@ static gboolean routing_zoom_sync;
  * in the log, where they won't be truncated by the editor width. */
 static const char *routing_connection_short_reason(const char *reason) {
    if(!reason || !*reason)return "Unsupported connection";
+   /* Appended OUT/IN clock metadata is diagnostic, not the cause. */
+   const char *detail = strstr(reason, " (OUT ");
+   if (detail) {
+      char cause[480];
+      g_strlcpy(cause, reason, MIN(sizeof(cause), (size_t)(detail-reason)+1));
+      return routing_connection_short_reason(cause);
+   }
+   if (g_str_has_prefix(reason, "Modem configuration unavailable"))
+      return "Modem unavailable";
+   if (g_str_has_prefix(reason, "Modem PCM socket"))
+      return "Modem socket unavailable";
+   if (g_str_has_prefix(reason, "Source has no registered PCM clock"))
+      return "Source unavailable";
    if(g_strrstr(reason,"snap tolerance") || g_strrstr(reason,"drop position"))
       return "No input pin at drop";
    if(g_strrstr(reason,"itself"))return "Cannot connect a block to itself";
@@ -8157,10 +8170,9 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
     * Check the worker's actual accepted source rates, not its internal
     * processing clock, before declaring a DSP -> modem wire invalid. */
    unsigned modem_slot=0;
-   if(routing_modem_slot(b,&modem_slot) &&
-      routing_pcm_clock_supported(from) &&
-      rr_modem_pcm_rate_compatible(routing_modem_active_engine(modem_slot),from))
-      return FALSE;
+   if (routing_modem_slot(b, &modem_slot)) {
+      return !rr_modem_pcm_rate_compatible(routing_modem_active_engine(modem_slot), from);
+   }
    const unsigned to=beep_sink ? info_b.rate_hz :
       routing_pcm_input_clock((gint)dst,dst_pin);
    return !routing_pcm_clock_supported(from) ||

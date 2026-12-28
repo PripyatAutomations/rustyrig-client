@@ -310,6 +310,12 @@ int main(int argc, char **argv) {
    graph_drag_source=graph_drag_channel=-1;graph_drag_mixer=FALSE;
    graph_snapshot=before_y;
    g_free(yv);
+   assert(!strcmp(routing_connection_short_reason(
+      "Modem PCM socket or connection handler unavailable (OUT 16000 Hz/1 ch, IN 16000 Hz/1 ch; pins 0 -> 0)"),
+      "Modem socket unavailable"));
+   assert(!strcmp(routing_connection_short_reason(
+      "Modem does not accept this sample rate (OUT 16000 Hz/1 ch, IN 48000 Hz/1 ch; pins 0 -> 0)"),
+      "Incompatible sample rates"));
    /* A spare output and an RX sink with only aggregate format metadata
     * must wire in both directions, including a stopped configured modem. */
    rr_audio_graph_snapshot_t *mv = g_new0(rr_audio_graph_snapshot_t, 1);
