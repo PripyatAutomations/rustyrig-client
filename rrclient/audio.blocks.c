@@ -1049,6 +1049,29 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    }
    g_mutex_unlock(&pb_mutex);
 }
+/* Common multiport PCM execution. The caller keeps pb_mutex held
+ * for the whole logical frame (including chunked input conversion).
+ * Sparse ports are intentional: a numbered switch may supply only its
+ * selected input or output. Do not substitute a host implementation. */
+static bool pb_multiport_process_locked(unsigned slot,const float **inputs,
+                                        unsigned input_count,float **outputs,
+                                        unsigned output_count,size_t frames,
+                                        unsigned selected,uint32_t *active) {
+   if(!active)return false;
+   *active=0;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !inputs || !outputs ||
+      !input_count || !output_count || !frames)return false;
+   const rrpb_pcm_multiport_api_v1_t *api=
+      rrpb_lease_multiport(pb_switch_lease[slot-1]);
+   void *instance=pb_switch_instance[slot-1];
+   if(!api || !api->process || !instance)return false;
+   if(!api->process(instance,inputs,input_count,outputs,output_count,
+                    frames,selected,active)) {
+      *active=0;
+      return false;
+   }
+   return true;
+}
 /* A/B routing remains graph-owned. Module owns hysteresis, crossfade,
  * and its saved generation state. Normalized CV uses 0..1000 encoding. */
 static bool pb_process_ab_switch(unsigned slot,bool splitter,
@@ -1058,19 +1081,13 @@ static bool pb_process_ab_switch(unsigned slot,bool splitter,
    if(!slot || slot>RR_AUDIO_UTILITY_MAX || !a || !out_a ||
       !frames || !isfinite(select) || (splitter && !out_b))return false;
    const unsigned selected=(unsigned)lrintf(CLAMP(select,0.f,1.f)*1000.f);
-   bool ok=false;
+   const float *inputs[2]={a,b};
+   float *outputs[2]={out_a,out_b};
+   uint32_t active=0;
    g_mutex_lock(&pb_mutex);
-   const rrpb_pcm_multiport_api_v1_t *api=
-      rrpb_lease_multiport(pb_switch_lease[slot-1]);
-   if(api && pb_switch_instance[slot-1]) {
-      const float *inputs[2]={a,b};
-      float *outputs[2]={out_a,out_b};
-      uint32_t active=0;
-      ok=api->process(pb_switch_instance[slot-1],inputs,
-                      splitter?1u:2u,outputs,splitter?2u:1u,
-                      frames,selected,&active) &&
-         active==(splitter?3u:1u);
-   }
+   const bool ok=pb_multiport_process_locked(slot,inputs,splitter?1u:2u,
+                     outputs,splitter?2u:1u,frames,selected,&active) &&
+                 active==(splitter?3u:1u);
    g_mutex_unlock(&pb_mutex);
    return ok;
 }
@@ -1079,19 +1096,12 @@ static bool pb_process_output_switch(unsigned slot,const float *in,float *out,
                                       uint32_t *active) {
    if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out || !active ||
       !frames || selected>RR_AUDIO_SWITCH_OUTPUT_MAX)return false;
-   bool ok=false;
-   *active=0;
+   const float *inputs[1]={in};
+   float *outputs[RR_AUDIO_SWITCH_OUTPUT_MAX]={0};
+   if(selected)outputs[selected-1]=out;
    g_mutex_lock(&pb_mutex);
-   const rrpb_pcm_multiport_api_v1_t *multi=
-      rrpb_lease_multiport(pb_switch_lease[slot-1]);
-   if(multi && pb_switch_instance[slot-1]) {
-      const float *inputs[1]={in};
-      float *outputs[RR_AUDIO_SWITCH_OUTPUT_MAX]={0};
-      if(selected)outputs[selected-1]=out;
-      ok=multi->process(pb_switch_instance[slot-1],inputs,1,
-                        outputs,RR_AUDIO_SWITCH_OUTPUT_MAX,
-                        frames,selected,active);
-   }
+   const bool ok=pb_multiport_process_locked(slot,inputs,1,outputs,
+                     RR_AUDIO_SWITCH_OUTPUT_MAX,frames,selected,active);
    g_mutex_unlock(&pb_mutex);
    return ok;
 }
@@ -1108,9 +1118,6 @@ static bool pb_process_input_switch(unsigned slot,const int16_t *in,
       return false;
    bool ok=true;
    g_mutex_lock(&pb_mutex);
-   const rrpb_pcm_multiport_api_v1_t *multi=
-      rrpb_lease_multiport(pb_switch_lease[slot-1]);
-   if(!multi || !pb_switch_instance[slot-1])ok=false;
    for(size_t offset=0;ok && offset<frames;offset+=320) {
       const size_t n=MIN((size_t)320,frames-offset);
       float samples[320],processed[320];
@@ -1120,7 +1127,7 @@ static bool pb_process_input_switch(unsigned slot,const int16_t *in,
       float *outputs[1]={processed};
       inputs[selected-1]=samples;
       uint32_t active=0;
-      if(!multi->process(pb_switch_instance[slot-1],inputs,
+      if(!pb_multiport_process_locked(slot,inputs,
                          RR_AUDIO_SWITCH_INPUT_MAX,outputs,1,n,selected,
                          &active) || !(active&1u)) {
          ok=false;

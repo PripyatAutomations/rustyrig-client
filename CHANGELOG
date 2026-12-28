@@ -1,6 +1,8 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Consolidate leased single-port and multiport PCM invocation, preserving
+    generation locking, sparse switch ports and fail-closed execution.
   * Stabilize graph routing, controls, GTK and device transport.
   * Retire executable utility module leases on deletion and creation rollback.
   * Report unavailable loadable patchbay modules as failed while preserving

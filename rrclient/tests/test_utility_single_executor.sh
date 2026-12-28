@@ -83,4 +83,11 @@ grep -Fq 'static bool pb_pcm_process_locked(' "$src"
 grep -Fq 'static bool pb_pcm_process_slot(' "$src"
 [ "$(sed -n '/^static bool pb_pcm_process_locked(/,/^static void pb_reset_tone(/p' "$src" | grep -Fc 'api->process(')" -eq 1 ]
 [ "$(sed -n '/^static bool pb_pcm_process_locked(/,/^static void pb_reset_tone(/p' "$src" | grep -Fc 'pb_pcm_process_slot(slot,')" -eq 4 ]
+# The A/B pair and numbered switches share one multiport invocation;
+# retain the lock over every chunk and publish no active bits on failure.
+grep -Fq 'static bool pb_multiport_process_locked(' "$src"
+[ "$(sed -n '/^static bool pb_multiport_process_locked(/,/^static bool pb_pcm_process_locked(/p' "$src" | grep -Ec '(api|multi)->process\(')" -eq 1 ]
+[ "$(sed -n '/^static bool pb_multiport_process_locked(/,/^static bool pb_pcm_process_locked(/p' "$src" | grep -Fc 'pb_multiport_process_locked(slot,')" -eq 3 ]
+grep -Fq 'active==(splitter?3u:1u)' "$src"
+grep -Fq '&active) || !(active&1u)' "$src"
 echo 'PASS: one native-rate utility executor with thread-local recursion'
