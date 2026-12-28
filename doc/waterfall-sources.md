@@ -126,6 +126,8 @@ or horizontal (newest at right, history left, low frequency at bottom).
 The choice persists independently for each stable viewer identity, like
 palette/gain. Fullscreen shares the same history and setting. Pan, RF
 click tuning and pointer frequency use the frequency axis in either mode.
+Both AF trace and scrolling history share the same pointer input surface,
+context menu and Hz readout, including the fullscreen view.
 
 The floating/dockable panel is keyed to a room/VFO plus *selected spectrum
 source*. Offer an explicit selector, for example `Audio (local)` and
