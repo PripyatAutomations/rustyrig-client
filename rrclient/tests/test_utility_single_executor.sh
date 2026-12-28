@@ -16,4 +16,11 @@ grep -Fq 'rrpb_lease *old_lease=pb_gen_lease[slot-1]' "$src"
 grep -Fq 'pb_gen_instance[slot-1]=new_instance' "$src"
 grep -Fq 'audio_pcm_source_epoch_begin();' "$src"
 grep -Fq 'if (!pb_suspend(NULL))' "$src"
+# An output switch owns nine stable PCM identities. Its clock must move
+# as one batch; a failure must leave its old module and outlets intact.
+grep -Fq 'static bool util_output_switch_rate_set(' "$src"
+grep -Fq 'audio_local_rx_reclock_group(ids,RR_AUDIO_SWITCH_OUTPUT_MAX+1,rate)' "$src"
+grep -Fq 'util_output_switch_rate_set(slot,r->value)' "$src"
+grep -Fq 'rr_audio_engine_migrate_streams_formats(source, target, ids,' rrclient/audio.c
+grep -Fq 'if (u->info.rate_auto && r->action==' "$src"
 echo 'PASS: one native-rate utility executor with thread-local recursion'
