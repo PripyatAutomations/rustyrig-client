@@ -260,6 +260,52 @@ are session-only and reset at restart. No map spots or decoder histories are
 written to a persistent database. Existing legacy `spots.sqlite3` files are
 left untouched and never loaded.
 
+## Space-weather layer cache and future rrserver distribution
+
+The native GTK map has a persistent layer stack (visibility, 0–100% opacity,
+and back-to-front order stored under `map.layers.v1` in client.db). The
+first external feed is **NOAA SWPC OVATION auroral visibility probability**,
+not magnetic flux density or a real-time measured magnetic-field map.
+The initial overlay is optional and disabled by default.
+
+The current client adapter reads the validated NOAA coordinates from
+`https://services.swpc.noaa.gov/json/ovation_aurora_latest.json`.
+It keeps the last good response in
+`$XDG_CACHE_HOME/rustyrig/maps/ovation-aurora.json`, and displays cached
+data when offline. The client polls at most once per 15 minutes when
+the layer is enabled, with a 20-second network timeout and a 4 MiB payload
+limit. Bad responses never replace the previous valid cache.
+
+### Server-cache contract (planned; not yet served)
+
+- A **headless** rrserver provider should own upstream fetches for its
+  connected clients, using the same NOAA schema and validation, with one
+  refresh job per source, rate limiting, bounded size, and a disk cache.
+- Advertise source identifier `noaa.swpc.ovation.v1`, observation/forecast
+  timestamp, fetched-at timestamp, content SHA-256, byte size, and stale
+  status as a small *catalog snapshot*. Do not publish payloads on every
+  cluster tick.
+- A client subscribes to updates for a chosen layer and requests the
+  associated immutable content blob by hash. Transfer in bounded chunks
+  through existing authenticated RustyRig channels, respecting permissions,
+  TLS identity, and relay topology. Do not have every client poll NOAA.
+- Use exactly the same raw validated JSON (or an explicitly versioned
+  compact raster derived from it) for GTK, TUI, headless, and server views.
+  Parsing, fetching, persistence, and hash validation must be independent
+  of GTK; the Cairo renderer remains a client-only adapter.
+- Prefer a connected server cache when implemented, then the local disk
+  cache; fall back to direct HTTPS only where explicitly allowed. Preserve
+  last-good data across outages and show its age; no stale data may be
+  presented as current.
+- Retain a small bounded set of historical snapshots for future playback
+  and propagation analysis. Never download or execute data-provided code.
+
+Other useful candidate layers: solar terminator/day-night (calculated
+locally), propagation MUF and foF2 (model dependent), HF radio absorption /
+D-RAP, auroral oval, lightning, grayline paths, ground magnetometers,
+and ham-specific QSO/spot density. Every feed must document its coordinate
+projection, timestamp, units, source, caching rights, and refresh policy.
+
 ### Further integration TODO
 
 - rrserver advertises datasets with a content hash, edition, scale, and
