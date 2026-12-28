@@ -4759,6 +4759,25 @@ static gboolean routing_local_ic_native_pin(const char *id,gboolean output,
 /* The live typed socket inventory determines block height. Use the same
  * renderer geometry for placement, selection, dragging and hit testing. */
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind,unsigned slot,guint *count);
+/* A switch grows down by a full socket row whenever another row becomes
+ * visible. The virtual output nodes do not appear in the parent's port
+ * array, so include their highest stable row explicitly. */
+static double routing_multiway_face_height(char kind, unsigned slot, guint count) {
+   if (kind == 'Z') {
+      unsigned last_row = 0;
+      for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; ++output) {
+         unsigned row = 0;
+         if (routing_switch_outlet_row(slot, output, &row, NULL))
+            last_row = MAX(last_row, row);
+      }
+      return 310. + 30. * last_row;
+   }
+   if (kind == 'J') {
+      /* SELECT and OUT are fixed; all remaining ports are input rows. */
+      return 282. + 30. * (count > 3u ? count - 3u : 0u);
+   }
+   return 0.;
+}
 static double routing_pcm_height(const rr_ag_view_node_t *node) {
    if (!node) return RR_GTK_GRAPH_COMPACT_H;
    guint count = 0;
@@ -4795,19 +4814,7 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
         (info.kind=routing_saved_utility_kind(node->id),TRUE)))) {
       face.ports=routing_utility_ports(info.kind,slot,&count);
       face.port_count=count;
-      if (info.kind == 'Z') {
-         unsigned last_row = 0;
-         for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; ++output) {
-            unsigned row = 0;
-            if (routing_switch_outlet_row(slot, output, &row, NULL))
-               last_row = MAX(last_row, row);
-         }
-         /* Space through the highest visible stable socket, including SPARE. */
-         face.compound_height = MAX(310., 200. + 30. * (last_row + 1));
-      } else if (info.kind == 'J') {
-         face.compound_height = MAX(282., 238. + 30. *
-                                    MAX(1u, count - 2));
-      }
+      face.compound_height = routing_multiway_face_height(info.kind, slot, count);
       face.shape=rr_audio_utility_radio_view(info.kind) ||
                  info.kind=='F' || info.kind=='Y' ||
                  info.kind=='Z' || info.kind=='J' ?
@@ -10548,19 +10555,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
              * selector, not at the generic utility-block footer. */
             if (info.kind == 'Z' || info.kind == 'J')
                nodes[i].label_tape = NULL;
-            if (info.kind == 'Z') {
-               unsigned last_row = 0;
-               for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; ++output) {
-                  unsigned row = 0;
-                  if (routing_switch_outlet_row(slot, output, &row, NULL))
-                     last_row = MAX(last_row, row);
-               }
-               /* Space through the highest visible stable socket, including SPARE. */
-               nodes[i].compound_height = MAX(310., 200. + 30. * (last_row + 1));
-            } else if (info.kind == 'J') {
-               nodes[i].compound_height = MAX(282., 238. + 30. *
-                                             MAX(1u, nodes[i].port_count - 2));
-            }
+            nodes[i].compound_height = routing_multiway_face_height(info.kind, slot, nodes[i].port_count);
             /* Observe effective runtime values, never rename the actual
              * socket. The borrowed draw-only copy retains exact geometry. */
             rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
