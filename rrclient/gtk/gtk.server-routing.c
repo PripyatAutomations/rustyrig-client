@@ -4970,7 +4970,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       guint n=existing+trunks*2u+i;
       rr_gtk_graph_port_t *pins=&v->ports[n*32u];
       v->ids[n]=g_strdup_printf("gpio.%s",b->id);
-      v->titles[n]=g_strdup_printf("%s · %s",b->klass,b->id);
+      v->titles[n]=g_strdup_printf("%s · %s · GPIO %u",b->klass,b->id,b->offset);
       v->details[n]=g_strdup_printf("%s:%u • %s • %s%s",b->chip,b->offset,
                          b->output?"OUTPUT":"INPUT",b->online?"AVAILABLE":"OFFLINE",
                          b->fault?" • FAULT":"");
