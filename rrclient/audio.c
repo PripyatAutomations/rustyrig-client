@@ -747,17 +747,11 @@ static void audio_voltage_meter_feed(const char *id, const void *pcm, size_t fra
       }
       const int16_t *samples = pcm;
       double volts=0.;
+      /* Meter execution belongs exclusively to its loadable provider.
+       * Missing/busy modules yield no sample, never a shadow host DSP. */
       if (!rr_audio_utility_meter_pcm_peak(samples,frames,format->channels,
-                                            channel,&volts)) {
-         /* SDKless and temporarily unavailable module compatibility path. */
-         unsigned peak=0;
-         for(size_t n=0;n<frames;n++) {
-            int sample=samples[n*format->channels+channel];
-            unsigned magnitude=(unsigned)(sample<0 ? -sample : sample);
-            if(magnitude>peak)peak=magnitude;
-         }
-         volts=10.*peak/32768.;
-      }
+                                           channel,&volts))
+         continue;
       double decay = m->sampled_at ? exp(-(now - m->sampled_at) / 200000.) : 0.;
       m->peak = MAX(volts, m->peak * decay);
       m->sampled_at = now;
@@ -9354,7 +9348,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       if (!rr_audio_graph_add_node(graph, id, RR_AG_SINK)) {
          continue;
       }
-      rr_audio_graph_set_health(graph, id, RR_AG_HEALTHY);
+      rr_audio_graph_set_health(graph,id,
+         meter->pcm && !rr_audio_utility_meter_available() ?
+         RR_AG_FAILED : RR_AG_HEALTHY);
       if (!meter->source[0]) {
          continue;
       }
