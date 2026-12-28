@@ -22233,7 +22233,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       /* Beep Buster can stage a new native-rate module and migrate its
        * output stream without deleting the node or its saved wires. */
       gtk_widget_set_sensitive(rate, !existing || strchr("FGSLVCYlbh",kind) ||
-                               kind == 'N' || kind == 'Z' || strchr("MTEP",kind));
+                               kind == 'N' || kind == 'Z' || strchr("MTEPJ",kind));
       GtkWidget *rate_note = gtk_label_new(
          kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
          : strchr("FGSLVCYlbh",kind) ? "Auto follows the incoming PCM clock (16/44.1/48 kHz). "
@@ -22245,7 +22245,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          : kind == 'Z' ? "Auto follows the input PCM clock. All eight stable output "
                           "streams switch clocks atomically with the module, "
                           "keeping the selected outlet and saved wires unchanged."
-         : strchr("MTEP",kind) ? "Live mixer clock changes preserve registered input formats, "
+         : strchr("MTEPJ",kind) ? "Live mixer clock changes preserve registered input formats, "
                                    "channel routing and graph IDs. Both stereo outputs migrate together; "
                                    "TX-linked mixers must be disconnected before retuning."
          : mixer ? "Connect and remove individual inputs on the canvas."
@@ -22409,7 +22409,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             routing_block_assign_page(node_id, rr_logic_canvas_get_page());
          }
          if(existing && (strchr("FGSLVCYlbh",kind) || kind=='N' ||
-                         kind=='Z' || strchr("MTEP",kind))) {
+                         kind=='Z' || strchr("MTEPJ",kind))) {
             const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
             rr_audio_utility_info_t old={0};
             if(choice && rr_audio_utility_get(existing,&old)) {
