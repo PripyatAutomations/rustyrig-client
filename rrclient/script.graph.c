@@ -369,9 +369,10 @@ rrs_value_t *native_pcm_provenance(rrs_vm_t *vm,int argc,
          uint64_t hz=0;
          if(rr_local_modem_source_vfo(node->id,vfo_ids[nroot],
                 sizeof(vfo_ids[nroot]),&hz)) {
-            roots[nroot++]=(rrpb_provenance_origin){
+            roots[nroot]=(rrpb_provenance_origin){
                .output={node->id,"output"},
                .vfo_id=vfo_ids[nroot],.dial_hz=hz};
+            ++nroot;
          }
       } else if(node->pcm_output || node->type==RR_AG_PROCESSOR ||
                 node->type==RR_AG_MIXER) {
