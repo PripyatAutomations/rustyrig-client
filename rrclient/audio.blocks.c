@@ -888,9 +888,14 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
       }
       rrclient_ptt_reload_inhibit(false);
    }
+   /* A recovered module changes graph health even when no authored wire
+    * has changed. Wake GTK/TUI subscribers without touching graph identity. */
+   if(n > 0 || switch_swaps > 0 || gen_swaps > 0 || meter_swapped)
+      event_emit("client.audio.route.changed",NULL,NULL);
    /* Old code is retired only after its callbacks are drained and no
     * graph-owned lease remains. */
-   if(n > 0 || switch_swaps > 0 || gen_swaps > 0 || meter_swapped) rrpb_registry_collect(pb_registry);
+   if(n > 0 || switch_swaps > 0 || gen_swaps > 0 || meter_swapped)
+      rrpb_registry_collect(pb_registry);
 }
 static gboolean pb_deferred_tick(gpointer unused) {
    (void)unused;
