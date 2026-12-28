@@ -2550,10 +2550,9 @@ done:
    for (unsigned i = 0; i < count; i++)
       rr_audio_utility_rate_plan_free(plans[i]);
    g_rec_mutex_unlock(&rx_source_epoch_lock);
-   if (ok) {
-      for (unsigned i = 0; i < count; i++)
-         rr_audio_utility_source_format_changed(ids[i], &formats[i]);
-   }
+   /* The producer owns notification after it has published the replacement
+    * module/engine and released its graph barrier. Notifying here could
+    * synchronously reenter an Auto consumer while the caller holds pb_mutex. */
    return ok;
 }
 void audio_pcm_source_epoch_begin(void) {
