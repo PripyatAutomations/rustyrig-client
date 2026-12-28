@@ -379,7 +379,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    }
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1,
         rr_audio_utility_testgen(info.kind) || info.kind=='N' ||
-        strchr("FGSLVCYlbh",info.kind), false);
+        info.kind=='Z' || strchr("FGSLVCYlbh",info.kind), false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    if (rr_audio_utility_testgen(info.kind)) {
       const rr_testgen_kind_t kind = rr_audio_utility_testgen_kind(info.kind);
@@ -1645,7 +1645,8 @@ void rr_audio_utility_source_format_changed(const char *source,
          if (strcmp(wanted, source)) continue;
          unsigned rate = format && format->format == RR_PCM_S16LE ?
                          format->sample_rate_hz : 0;
-         if (u->info.rate_auto && strchr("FGSLVCYlbh",u->info.kind) &&
+         if (u->info.rate_auto &&
+             (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='Z') &&
              input==0 && rate && rate!=u->info.rate_hz) {
             /* Queue onto core, outside the stream-registration epoch.
              * Never retune the module from an arbitrary SDR PCM thread. */
@@ -2158,6 +2159,89 @@ static bool util_generator_rate_set(unsigned slot, float requested) {
    event_emit("client.audio.route.changed",NULL,NULL);
    return true;
 }
+/* Re-clock the main output and all eight outlet identities as one
+ * transaction; no partial rate changes or hidden DSP fallbacks. */
+static bool util_output_switch_rate_set(unsigned slot,float requested) {
+   if (!slot || slot>RR_AUDIO_UTILITY_MAX || !isfinite(requested))
+      return false;
+   utility_t *u=&utilities[slot-1];
+   if (!u->info.active || u->info.kind!='Z')
+      return false;
+   const bool automatic=requested==0.f;
+   unsigned rate=automatic ? recorder_source_rate(u->info.source_a) :
+                             (unsigned)requested;
+   if (automatic && !rate) rate=u->info.rate_hz;
+   if ((rate!=16000 && rate!=44100 && rate!=48000) ||
+       (!automatic && (float)rate!=requested))
+      return false;
+   if (rate==u->info.rate_hz) {
+      u->info.rate_auto=automatic;
+      if (automatic) util_save(slot,"rate","auto");
+      else util_save_num(slot,"rate",(float)rate);
+      return true;
+   }
+   if (!pb_registry || u->info.tx_mask)
+      return false;
+   const pb_utility_module_desc_t *desc=pb_utility_module('Z');
+   if (!desc || desc->family!=PB_UTILITY_MODULE_MULTIPORT)
+      return false;
+   char names[RR_AUDIO_SWITCH_OUTPUT_MAX+1][64]={{0}};
+   const char *ids[RR_AUDIO_SWITCH_OUTPUT_MAX+1]={0};
+   util_id(slot,names[0],sizeof(names[0]));
+   ids[0]=names[0];
+   for (unsigned i=1;i<=RR_AUDIO_SWITCH_OUTPUT_MAX;i++) {
+      if (!rr_audio_utility_switch_output_id(slot,i,names[i],sizeof(names[i])))
+         return false;
+      ids[i]=names[i];
+   }
+   audio_pcm_source_epoch_begin();
+   if (!pb_suspend(NULL)) {
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s switch retune deferred: active TX/PTT or PCM callback",ids[0]);
+      return false;
+   }
+   rrpb_lease *candidate=rrpb_registry_acquire(pb_registry,desc->type_id);
+   const rrpb_pcm_multiport_api_v1_t *api=rrpb_lease_multiport(candidate);
+   const rr_block_plugin_instance_v1_t cfg={ids[0],rate,1};
+   void *instance=api && api->create ? api->create(desc->type_id,&cfg) : NULL;
+   if (!instance) {
+      rrpb_lease_release(candidate);
+      pb_resume(NULL);
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s no multiport provider at %u Hz; old clock retained",ids[0],rate);
+      return false;
+   }
+   if (!audio_local_rx_reclock_group(ids,RR_AUDIO_SWITCH_OUTPUT_MAX+1,rate)) {
+      api->destroy(instance);
+      rrpb_lease_release(candidate);
+      pb_resume(NULL);
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s outlet group refused %u Hz; no partial clock update",ids[0],rate);
+      return false;
+   }
+   const unsigned previous=u->info.rate_hz;
+   rrpb_lease *old_lease=pb_switch_lease[slot-1];
+   void *old_instance=pb_switch_instance[slot-1];
+   pb_switch_lease[slot-1]=candidate;
+   pb_switch_instance[slot-1]=instance;
+   u->info.rate_hz=rate;
+   const rrpb_pcm_multiport_api_v1_t *old_api=rrpb_lease_multiport(old_lease);
+   if (old_api && old_instance) old_api->destroy(old_instance);
+   rrpb_lease_release(old_lease);
+   pb_resume(NULL);
+   u->info.rate_auto=automatic;
+   if (automatic) util_save(slot,"rate","auto");
+   else util_save_num(slot,"rate",(float)rate);
+   audio_pcm_source_epoch_end();
+   Log(LOG_INFO,"audio.graph.rate",
+       "%s switch %u -> %u Hz (%u outlets); graph wiring retained",
+       ids[0],previous,rate,(unsigned)RR_AUDIO_SWITCH_OUTPUT_MAX);
+   event_emit("client.audio.route.changed",NULL,NULL);
+   return true;
+}
 /* Change a standalone CNG output clock without replacing its graph node.
  * Stage the native replacement before touching the live PCM stream. */
 static bool util_noise_rate_set(unsigned slot,float requested) {
@@ -2591,7 +2675,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          return;
       }
       unsigned rate = 16000;
-      bool auto_rate = (r->kind == 'R' || strchr("FGSLVCYlbh",r->kind)) &&
+      bool auto_rate = (r->kind == 'R' || r->kind == 'Z' ||
+                        strchr("FGSLVCYlbh",r->kind)) &&
                        r->value == 0.f;
       if (auto_rate) {
          rate = r->kind != 'R' ?
@@ -3014,9 +3099,12 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->other_updated_us = 0;
       }
       util_save(slot, r->action == 'I' ? "input" : "input_b", dest);
-      if(u->info.rate_auto && strchr("FGSLVCYlbh",u->info.kind) &&
-         r->action=='I' && dest[0])
-         (void)util_native_rate_set(slot,0.f);
+      if (u->info.rate_auto && r->action=='I' && dest[0]) {
+         if (u->info.kind=='Z')
+            (void)util_output_switch_rate_set(slot,0.f);
+         else if (strchr("FGSLVCYlbh",u->info.kind))
+            (void)util_native_rate_set(slot,0.f);
+      }
    } else if (r->action == 'C') {
       if ((u->info.kind != 'G' && u->info.kind != 'S' && u->info.kind != 'W' && u->info.kind != 'D' && u->info.kind != 'N' && u->info.kind != 'C' &&
            u->info.kind != 'V' && u->info.kind != 'F') ||
@@ -3118,8 +3206,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
    } else if (r->action == 'P') {
       if(!strcmp(r->property,"rate_hz") &&
          (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='N' ||
-          rr_audio_utility_testgen(u->info.kind))) {
-         const bool changed=rr_audio_utility_testgen(u->info.kind) ?
+          u->info.kind=='Z' || rr_audio_utility_testgen(u->info.kind))) {
+         const bool changed=u->info.kind=='Z' ?
+            util_output_switch_rate_set(slot,r->value) :
+            rr_audio_utility_testgen(u->info.kind) ?
             util_generator_rate_set(slot,r->value) :
             u->info.kind=='N' ? util_noise_rate_set(slot,r->value) :
             util_native_rate_set(slot,r->value);
@@ -4550,7 +4640,8 @@ void rr_audio_utility_init(void) {
       char *saved_rate = rrclient_database_setting_get(key);
       float rate = saved_rate ? (float)g_ascii_strtod(saved_rate, NULL) : 16000.f;
       if ((kind[0] == 'R' && (!saved_rate || !strcmp(saved_rate, "auto"))) ||
-           (strchr("FGSLVCYlbh",kind[0]) && saved_rate && !strcmp(saved_rate,"auto"))) {
+           ((strchr("FGSLVCYlbh",kind[0]) || kind[0]=='Z') &&
+             saved_rate && !strcmp(saved_rate,"auto"))) {
          rate = 0.f;
       }
       g_free(saved_rate);
