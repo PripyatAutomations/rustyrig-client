@@ -1193,6 +1193,174 @@ static void map_grayline_draw(MapView *v,cairo_t *cr,int width,int height) {
    cairo_restore(cr);
 }
 
+#define MAP_DRAP_URL "https://services.swpc.noaa.gov/text/drap_global_frequencies.txt"
+#define MAP_DRAP_MAX_BYTES (512u * 1024u)
+#define MAP_DRAP_ATTEMPT_KEY "map.feed.drap.attempted"
+/* NOAA D-RAP numerical grid: 90 columns at -178...178 degrees lon
+ * and 90 rows at 89...-89 degrees lat. Each value is the highest
+ * frequency (MHz) affected by at least 1 dB of absorption, not dB. */
+static gchar *map_drap_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                           "drap-global-frequencies.txt",NULL);
+}
+static gboolean map_drap_parse(MapView *v,const gchar *body,gsize len) {
+   if(!body || len<1000 || len>MAP_DRAP_MAX_BYTES ||
+      !g_str_has_prefix(body,"# DRAP Tabular Values"))return FALSE;
+   gchar **lines=g_strsplit(body,"\n",-1);
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,90,90);
+   if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
+      cairo_surface_destroy(surface);g_strfreev(lines);return FALSE;
+   }
+   unsigned char *pixels=cairo_image_surface_get_data(surface);
+   int stride=cairo_image_surface_get_stride(surface);
+   memset(pixels,0,(size_t)stride*90);
+   guint row=0;
+   gboolean good=TRUE;
+   for(guint n=0;lines[n];n++) {
+      const char *p=lines[n];
+      while(g_ascii_isspace(*p))p++;
+      if(!g_ascii_isdigit(*p) && *p!='-')continue;
+      char *end=NULL;
+      errno=0;
+      long latitude=strtol(p,&end,10);
+      if(errno || end==p)continue;
+      while(g_ascii_isspace(*end))end++;
+      if(*end!='|')continue;
+      if(row>=90 || latitude!=89-2*(long)row) {good=FALSE;break;}
+      p=end+1;
+      for(guint col=0;col<90;col++) {
+         while(g_ascii_isspace(*p))p++;
+         errno=0;
+         double mhz=g_ascii_strtod(p,&end);
+         if(errno || end==p || !isfinite(mhz) || mhz<0. || mhz>100.) {
+            good=FALSE;break;
+         }
+         p=end;
+         if(mhz>0.05) {
+            double ratio=CLAMP(mhz/30.,0.,1.);
+            guint a=(guint)(50.+170.*ratio);
+            guint red=(guint)(160.+95.*ratio);
+            guint green=(guint)(180.*(1.-ratio));
+            guint blue=10u;
+            guint32 px=(a<<24)|((red*a/255u)<<16)|
+                         ((green*a/255u)<<8)|(blue*a/255u);
+            memcpy(pixels+row*stride+col*4,&px,sizeof(px));
+         }
+      }
+      if(!good)break;
+      while(g_ascii_isspace(*p))p++;
+      if(*p) {good=FALSE;break;}
+      row++;
+   }
+   g_strfreev(lines);
+   if(!good || row!=90) {cairo_surface_destroy(surface);return FALSE;}
+   cairo_surface_mark_dirty(surface);
+   if(v->drap_surface)cairo_surface_destroy(v->drap_surface);
+   v->drap_surface=surface;
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   return TRUE;
+}
+static void map_drap_status_update(MapView *v) {
+   if(!v->drap_status)return;
+   if(!v->drap_surface) {
+      gtk_label_set_text(GTK_LABEL(v->drap_status),"D-RAP: awaiting NOAA data");
+      return;
+   }
+   gint64 age=MAX((gint64)0,(gint64)time(NULL)-v->drap_updated);
+   gchar *label=g_strdup_printf("D-RAP (1 dB affected MHz): %lld min old%s",
+                  (long long)(age/60),age>3600?" — stale":"");
+   gtk_label_set_text(GTK_LABEL(v->drap_status),label);
+   g_free(label);
+}
+static void map_drap_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->drap_surface)return;
+   double x,y;
+   project(v,-180.,90.,width,height,&x,&y);
+   cairo_save(cr);
+   cairo_translate(cr,x,y);
+   cairo_scale(cr,width*v->zoom/90.,height*v->zoom/90.);
+   cairo_set_source_surface(cr,v->drap_surface,0.,0.);
+   cairo_pattern_set_filter(cairo_get_source(cr),CAIRO_FILTER_BILINEAR);
+   cairo_paint(cr);
+   cairo_restore(cr);
+}
+static void map_drap_received(GObject *source,GAsyncResult *result,gpointer unused) {
+   (void)unused;
+   gchar *body=NULL,*stderr_text=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source),result,
+                                                     &body,&stderr_text,&error);
+   map_view.drap_fetching=FALSE;
+   if(ok && g_subprocess_get_successful(G_SUBPROCESS(source)) && body &&
+      map_drap_parse(&map_view,body,strlen(body))) {
+      gchar *path=map_drap_cache_path(),*dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents(path,body,-1,NULL);
+      map_view.drap_updated=(gint64)time(NULL);
+      map_drap_status_update(&map_view);
+      g_free(path);g_free(dir);
+   } else {
+      g_debug("map: NOAA D-RAP refresh failed: %s",
+              error?error->message:stderr_text?stderr_text:"invalid data");
+   }
+   g_clear_error(&error);
+   g_free(body);g_free(stderr_text);
+}
+static gboolean map_drap_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(!v->layer_visible[MAP_DRAP] || v->drap_fetching)return G_SOURCE_CONTINUE;
+   const gint64 now=(gint64)time(NULL);
+   const gint64 interval=(gint64)v->layer_refresh_min[MAP_DRAP]*60;
+   if((v->drap_last_attempt && now-v->drap_last_attempt<interval) ||
+      (v->drap_updated && now-v->drap_updated<interval))
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--max-time","20","--max-filesize","524288",
+      MAP_DRAP_URL,NULL};
+   GError *error=NULL;
+   GSubprocess *process=g_subprocess_newv(argv,
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   if(process) {
+      gchar *stamp=g_strdup_printf("%" G_GINT64_FORMAT,now);
+      if(!rrclient_database_setting_set(MAP_DRAP_ATTEMPT_KEY,stamp)) {
+         g_subprocess_force_exit(process);
+         g_object_unref(process);
+         g_free(stamp);
+         return G_SOURCE_CONTINUE;
+      }
+      g_free(stamp);
+      v->drap_last_attempt=now;
+      v->drap_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(process,NULL,NULL,map_drap_received,NULL);
+      g_object_unref(process);
+   } else {
+      g_debug("map: D-RAP request couldn't start: %s",
+              error?error->message:"unknown");
+      g_clear_error(&error);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void map_drap_load_cache(MapView *v) {
+   gchar *path=map_drap_cache_path(),*data=NULL;
+   gsize len=0;
+   if(g_file_get_contents(path,&data,&len,NULL) && map_drap_parse(v,data,len)) {
+      GStatBuf st;
+      if(g_stat(path,&st)==0)v->drap_updated=st.st_mtime;
+   }
+   g_free(path);g_free(data);
+   gchar *attempt=rrclient_database_setting_get(MAP_DRAP_ATTEMPT_KEY);
+   if(attempt) {
+      char *end=NULL;
+      errno=0;
+      gint64 parsed=g_ascii_strtoll(attempt,&end,10);
+      if(!errno && end!=attempt && !*end && parsed>0 && parsed<=(gint64)time(NULL))
+         v->drap_last_attempt=parsed;
+      g_free(attempt);
+   }
+}
+
 static void map_draw_receivers(MapView *v, cairo_t *cr, int w, int h);
 static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LAND110) draw_layer(v, cr, w, h, 0, "land");
