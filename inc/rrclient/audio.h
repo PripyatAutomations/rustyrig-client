@@ -252,6 +252,10 @@ unsigned audio_tx_hq_rate_hz(void); /* actual configured native TX clock: 44100 
 void audio_pcm_source_epoch_begin(void);
 void audio_pcm_source_epoch_end(void);
 bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format);
+/* Core-only atomic source-clock transaction for a block with multiple
+ * advertised mono outlets; caller quiesces its producer before publishing. */
+bool audio_local_rx_reclock_group(const char *const *ids, unsigned count,
+                                  unsigned rate);
 /* UI notification PCM: mono S16LE at 16 kHz. Sends only to wired graph consumers. */
 bool audio_ui_sounds_push(const int16_t *samples, size_t frames);
 bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t frames);
