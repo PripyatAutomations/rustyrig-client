@@ -688,7 +688,8 @@ static gboolean af_release(GtkWidget *widget, GdkEventButton *event, gpointer da
       waterfall_gain_save(p->pan_setting_key, p->pan_hz);
    }
 
-   if (!p->drag_moved && af_in_modem_mode()) {
+   if (!p->drag_moved && !(event->state & GDK_CONTROL_MASK) &&
+       rr_waterfall_plot_contains(&g, event->x, event->y) && af_in_modem_mode()) {
       unsigned hz = af_x_to_hz(p, rr_waterfall_frequency_x(&g, event->x, event->y), g.width);
       af_offset_update(p, !!(event->state & GDK_SHIFT_MASK), hz);
    }
@@ -763,10 +764,10 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
       return TRUE;
    }
    if (event->type == GDK_BUTTON_PRESS && event->button == 1) {
-      p->dragging = true;
-      p->drag_moved = false;
+      p->dragging = p->drag_moved = false;
       const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
       if (!rr_waterfall_plot_contains(&g, event->x, event->y)) return TRUE;
+      p->dragging = true;
       p->drag_start_x = rr_waterfall_frequency_x(&g, event->x, event->y);
       double low, high;
       af_view_bounds(p, &low, &high);
@@ -2648,9 +2649,9 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
    const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
    const double x = CLAMP(rr_waterfall_frequency_x(&g, event->x, event->y), 0., MAX(0., g.width - 1.));
    if (event->type == GDK_BUTTON_PRESS) {
+      p->dragging = p->drag_moved = false;
       if (!rr_waterfall_plot_contains(&g, event->x, event->y)) return TRUE;
       p->dragging = true;
-      p->drag_moved = false;
       p->drag_x = x;
       p->drag_pan_hz = p->pan_hz;
       return TRUE;

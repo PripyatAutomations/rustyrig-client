@@ -27,7 +27,10 @@ static inline rr_waterfall_geometry rr_waterfall_geometry_make(
 }
 static inline double rr_waterfall_frequency_x(const rr_waterfall_geometry *g,
                                                double x, double y) {
-   return g->horizontal ? g->width - 1. - y : x;
+   if (!g->horizontal) return x;
+   const double frequency = g->width - 1. - y;
+   /* GDK pointer coordinates may be fractional inside the final pixel. */
+   return y >= 0 && y < g->width && frequency < 0 ? 0 : frequency;
 }
 static inline double rr_waterfall_history_y(const rr_waterfall_geometry *g,
                                              double x, double y) {
@@ -35,9 +38,10 @@ static inline double rr_waterfall_history_y(const rr_waterfall_geometry *g,
 }
 static inline bool rr_waterfall_plot_contains(const rr_waterfall_geometry *g,
                                                double x, double y) {
-   const double frequency = rr_waterfall_frequency_x(g, x, y);
-   const double age = rr_waterfall_history_y(g, x, y);
-   return frequency >= 0 && frequency < g->width &&
-          age >= 0 && age < g->plot_height;
+   if (g->horizontal) {
+      return x >= g->height - g->plot_height && x < g->height &&
+             y >= 0 && y < g->width;
+   }
+   return x >= 0 && x < g->width && y >= 0 && y < g->plot_height;
 }
 #endif

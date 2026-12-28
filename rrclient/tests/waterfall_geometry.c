@@ -19,6 +19,9 @@ int main(void) {
    assert(rr_waterfall_plot_contains(&h, 100, 399));
    assert(!rr_waterfall_plot_contains(&h, 99, 399));
    assert(!rr_waterfall_plot_contains(&h, 800, 0));
+   assert(rr_waterfall_plot_contains(&h, 799.8, 399.8));
+   assert(rr_waterfall_frequency_x(&h, 799.8, 399.8) == 0);
+   assert(!rr_waterfall_plot_contains(&h, 99.8, 399.8));
    h = rr_waterfall_geometry_make(80, 120, true, 24, 300);
    assert(h.plot_height == 40);
    puts("PASS: shared AF/RF waterfall orientation and hit testing");
