@@ -22,6 +22,8 @@ typedef struct {
    double west, south, east, north, lat, lon;
 } rr_map_bounds_t;
 bool rr_map_grid_bounds(const char *grid, rr_map_bounds_t *out);
+/* Decoder text parsing must reject control words that also resemble grids. */
+bool rr_map_decode_grid_token(const char *engine,const char *token,rr_map_bounds_t *out);
 
 /* Optional offline geographical names for an approximate Maidenhead area.
  * Country/region require full-grid polygon containment; locality is the
