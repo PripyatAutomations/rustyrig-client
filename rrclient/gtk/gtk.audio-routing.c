@@ -1454,6 +1454,7 @@ static void routing_intents_merge(rr_audio_graph_snapshot_t *g,
  * are stable even while the source and sink are running different clocks. */
 static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
                                                  guint src,guint dst,gint dst_pin);
+static const char *routing_modem_active_engine(unsigned slot);
 static gboolean routing_is_native_dsp_utility(const char *id) {
    unsigned slot=0;
    char extra=0;
