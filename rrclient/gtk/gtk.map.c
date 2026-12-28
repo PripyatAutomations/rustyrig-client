@@ -2181,7 +2181,7 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
    int w = gtk_widget_get_allocated_width(widget);
    int h = gtk_widget_get_allocated_height(widget);
    double nearest = 14. * 14.;
-   char *details = NULL;
+   MapDecodedContext *picked=NULL;
    while (sqlite3_step(q) == SQLITE_ROW) {
       const char *call = (const char *)sqlite3_column_text(q, 0);
       const char *grid = (const char *)sqlite3_column_text(q, 1);
@@ -2228,8 +2228,22 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
          g_snprintf(frequency_label,sizeof(frequency_label),"%.6f MHz (receiver dial)",(double)frequency/1000000.);
       else
          g_strlcpy(frequency_label,"Unknown (no upstream RF tuning metadata)",sizeof(frequency_label));
-      g_free(details);
-      details = g_strdup_printf("%s (%s)\n%s\n"
+      if(picked) map_decode_context_free(picked);
+      picked=g_new0(MapDecodedContext,1);
+      g_strlcpy(picked->marker.name,call,sizeof(picked->marker.name));
+      g_strlcpy(picked->marker.callsign,call,sizeof(picked->marker.callsign));
+      g_strlcpy(picked->marker.grid,grid?grid:"",sizeof(picked->marker.grid));
+      g_strlcpy(picked->marker.mode,mode,sizeof(picked->marker.mode));
+      g_strlcpy(picked->marker.source,
+         sqlite3_column_text(q,8)?(const char *)sqlite3_column_text(q,8):"",
+         sizeof(picked->marker.source));
+      picked->marker.lat=lat;
+      picked->marker.lon=lon;
+      picked->marker.frequency_hz=frequency>0?(guint64)frequency:0;
+      picked->marker.created_at=(gint64)time(NULL);
+      picked->marker.last_decoded_at=received;
+      gdk_rgba_parse(&picked->marker.color,"#ffcc44");
+      picked->details = g_strdup_printf("%s (%s)\n%s\n"
                                 "Latitude %.5f, longitude %.5f\n"
                                 "%s\nFrequency: %s\nHeard: %s\nSource: %s\n\n%s",
                                 call, mode, aprs ? "APRS reported packet coordinates" : "Approximate Maidenhead grid center", lat, lon,
@@ -2244,16 +2258,26 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       }
    }
    sqlite3_finalize(q);
-   if (!details) {
-      return FALSE;
+   if (!picked) return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   g_object_set_data_full(G_OBJECT(menu),"map-decode-context",picked,
+                          map_decode_context_free);
+   const struct {const char *label;GCallback callback;} actions[]={
+      {"Details…",G_CALLBACK(map_decoded_details_action)},
+      {"Lookup Callsign",G_CALLBACK(map_decoded_lookup_action)},
+      {"Save Marker…",G_CALLBACK(map_decoded_save_action)},
+      {"Clear Marker",G_CALLBACK(map_decoded_clear_action)}
+   };
+   for(guint i=0;i<G_N_ELEMENTS(actions);i++) {
+      GtkWidget *action=gtk_menu_item_new_with_label(actions[i].label);
+      if(i==1 && !picked->marker.callsign[0])
+         gtk_widget_set_sensitive(action,FALSE);
+      g_signal_connect(action,"activate",actions[i].callback,picked);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),action);
    }
-   extern GtkWidget *main_window;
-   GtkWidget *dlg = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                           GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s", details);
-   gtk_window_set_title(GTK_WINDOW(dlg), "Decoded station position");
-   gtk_dialog_run(GTK_DIALOG(dlg));
-   gtk_widget_destroy(dlg);
-   g_free(details);
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
    return TRUE;
 }
 static gboolean valid_call(const char *call) {
