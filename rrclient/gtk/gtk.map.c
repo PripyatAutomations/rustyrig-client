@@ -648,6 +648,21 @@ static gboolean read_double(Reader *r, gboolean little, double *out) {
    memcpy(out, &v, sizeof(v));
    return isfinite(*out);
 }
+/* Longitude is periodic, latitude is not: near a pole the globe
+ * converges to a point and the equirectangular rectangular map ends.
+ * Keep the north/south edges inside the viewport instead of allowing
+ * unlimited blank ocean above 90 N or below 90 S. Zoom=1 pins both poles
+ * at the viewport borders. Work in GTK logical dimensions (HiDPI safe). */
+static void map_normalize_pan(MapView *v,int width,int height) {
+   if(!v || width<=0 || height<=0 || !isfinite(v->zoom) || v->zoom<1.)return;
+   const double period=(double)width*v->zoom;
+   if(isfinite(v->pan_x) && period>0.)
+      v->pan_x=remainder(v->pan_x,period);
+   else
+      v->pan_x=0.;
+   const double limit=((double)height*v->zoom-height)/2.;
+   v->pan_y=isfinite(v->pan_y)?CLAMP(v->pan_y,-limit,limit):0.;
+}
 static void project(MapView *v, double lon, double lat, int w, int h, double *x, double *y) {
    *x = ((lon + 180.) / 360. - .5) * w * v->zoom + w / 2. + v->pan_x;
    *y = (.5 - (lat + 90.) / 180.) * h * v->zoom + h / 2. + v->pan_y;
@@ -1749,9 +1764,7 @@ static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
       v->pan_y = v->center_lat / 180. * h * v->zoom;
       v->center_pending = FALSE;
    }
-   if (period > 0.) {
-      v->pan_x = remainder(v->pan_x, period);
-   }
+   map_normalize_pan(v,w,h);
    map_source(cr, v->palette.water, 1.);
    cairo_paint(cr);
    cairo_save(cr);
@@ -1857,7 +1870,7 @@ static gboolean map_zoom_at(GtkWidget *widget, double x, double y, double factor
    v->pan_x = x - w / 2. - (x - w / 2. - v->pan_x) * ratio;
    v->pan_y = y - h / 2. - (y - h / 2. - v->pan_y) * ratio;
    v->zoom = new_zoom;
-   v->pan_x = remainder(v->pan_x, w * v->zoom);
+   map_normalize_pan(v,w,h);
    gtk_widget_queue_draw(widget);
    return TRUE;
 }
@@ -1911,11 +1924,9 @@ static gboolean motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused
       return FALSE;
    }
    map_view.pan_x += event->x - map_view.drag_x;
-   int width = gtk_widget_get_allocated_width(widget);
-   if (width > 0 && map_view.zoom > 0.) {
-      map_view.pan_x = remainder(map_view.pan_x, width * map_view.zoom);
-   }
    map_view.pan_y += event->y - map_view.drag_y;
+   map_normalize_pan(&map_view,gtk_widget_get_allocated_width(widget),
+                     gtk_widget_get_allocated_height(widget));
    map_view.drag_x = event->x;
    map_view.drag_y = event->y;
    gtk_widget_queue_draw(widget);
