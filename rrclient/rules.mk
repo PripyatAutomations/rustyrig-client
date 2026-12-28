@@ -134,6 +134,7 @@ rrclient_objs += cmd.exec.o
 rrclient_objs += cmd.help.o		# help texts
 rrclient_objs += cmd.misc.o		# unsorted commands
 rrclient_objs += cmd.tabs.o		# tab/window switching
+rrclient_objs += api.keys.o # Per-user API credentials, separate from exported settings
 rrclient_objs += database.o
 rrclient_objs += channel.presets.o # Shared channel library JSON and receiver-independent RX apply
 rrclient_objs += map.store.o # Separate local map/spot databases and Maidenhead positions
