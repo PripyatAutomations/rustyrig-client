@@ -89,9 +89,9 @@ static void srvgpio_pin_picker_refresh(GtkComboBox *combo,gpointer user) {
       const srvgpio_line_t *line=g_ptr_array_index(srvgpio_model.lines,i);
       if (strcmp(chip,line->chip)) continue;
       char *offset=g_strdup_printf("%u",line->offset);
-      char *text=g_strdup_printf("GPIO %u\\n%s%s",line->offset,
+      char *text=g_strdup_printf("GPIO %u\n%s%s",line->offset,
                  line->name[0]?line->name:"(unnamed)",
-                 line->used?"\\nBUSY":"");
+                 line->used?"\nBUSY":"");
       GtkWidget *button=gtk_radio_button_new_with_label(group,text);
       group=gtk_radio_button_get_group(GTK_RADIO_BUTTON(button));
       gtk_button_set_relief(GTK_BUTTON(button),GTK_RELIEF_NONE);
