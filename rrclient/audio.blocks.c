@@ -3347,6 +3347,16 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!r->route || !strchr("LRSM", r->route)) {
          return;
       }
+      /* Z has no parent PCM output: only its N1..N8 streams may
+       * feed consumers. Permit removing a previously saved bogus
+       * parent route, but never allow adding to it. */
+      if (u->info.kind == 'Z') {
+         const unsigned old_mask = u->info.route == 'S' ? 3u :
+            u->info.route == 'L' ? 1u : u->info.route == 'R' ? 2u : 0u;
+         const unsigned new_mask = r->route == 'S' ? 3u :
+            r->route == 'L' ? 1u : r->route == 'R' ? 2u : 0u;
+         if (new_mask & ~old_mask) return;
+      }
       /* Generic source registration uses this same PCM hub. */
       if (r->action == 'Q') {
          if (u->info.kind != 'D' && u->info.kind != 'T' && u->info.kind != 'E') {
