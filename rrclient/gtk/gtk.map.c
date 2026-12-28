@@ -36,17 +36,18 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_APRS, MAP_DECODES, MAP_SDR, MAP_SAVED, MAP_GRAYLINE,
        MAP_DRAP, MAP_FOF2, MAP_MUF, MAP_KP, MAP_XRAY, MAP_LIGHTNING,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
-       MAP_LAYER_COUNT };
+       MAP_PLACE_LABELS, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
    "Grayline / twilight", "HF absorption (D-RAP)", "Ionosphere foF2",
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
-   "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints"
+   "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
+   "City & country labels"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
-   return id<=MAP_SAVED || id==MAP_GRAYLINE;
+   return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_PLACE_LABELS;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -1227,13 +1228,20 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
          draw_layer(v, cr, w, h, 0, "admin1");
       }
    }
-   /* Prefer detailed names at larger zoom, without stacking both
-    * editions' identical labels over each other. */
-   unsigned label_scale = v->zoom >= 2. && v->enabled[1] && v->data[1] ? 1 : (v->enabled[0] && v->data[0] ? 0 : 1);
-   if ((label_scale == 0 && v->active_layer == MAP_LAND110) ||
-       (label_scale == 1 && v->active_layer == MAP_LAND50)) {
-      draw_countries(v, cr, w, h, label_scale);
-      draw_places(v, cr, w, h, label_scale);
+   /* City/country names are a separate top-level overlay. They stay
+    * readable above optional space-weather rasters and can be re-ordered
+    * without requiring the corresponding basemap layer to be visible. */
+   if(v->active_layer==MAP_PLACE_LABELS) {
+      int edition=v->zoom>=2. && v->data[1] ? 1 : v->data[0] ? 0 : v->data[1] ? 1 : -1;
+      if(edition>=0) {
+         /* These two functions check v->enabled for each dataset; a
+          * label-only map is valid even when both basemaps are hidden. */
+         gboolean old=v->enabled[edition];
+         v->enabled[edition]=TRUE;
+         draw_countries(v,cr,w,h,edition);
+         draw_places(v,cr,w,h,edition);
+         v->enabled[edition]=old;
+      }
    }
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
@@ -3346,6 +3354,7 @@ static void map_layers_load(MapView *v) {
    }
    v->layer_opacity[MAP_GRID]=80;
    v->layer_opacity[MAP_GRAYLINE]=65;
+   v->layer_opacity[MAP_PLACE_LABELS]=100;
    v->layer_opacity[MAP_AURORA]=75;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
    gchar *saved=rrclient_database_setting_get(MAP_LAYERS_KEY);
