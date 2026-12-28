@@ -50,4 +50,12 @@ grep -Fq 'Auto (highest connected input clock)' rrclient/gtk/gtk.audio-routing.c
    grep -q 'rr_audio_utility_source_format_changed('
 grep -Fq 'rr_audio_utility_source_format_changed(ids[i],&output_format)' "$src"
 grep -Fq 'rr_audio_utility_source_format_changed(outputs[i],&output_format)' "$src"
+# All PCM module families, including A/B and the 1->8 switch, must
+# reject mismatched input clocks instead of constructing hidden resamplers.
+grep -Fq 'const bool deferred=pb_utility_module(u->info.kind)!=NULL' "$src"
+grep -Fq 'if(pb_utility_module(u->info.kind))continue;' "$src"
+grep -Fq 'if(pb_utility_module(u->info.kind) && needs_src)' "$src"
+grep -Fq 'strchr("FGSLVCYlbhWDZ",info_a.kind)' rrclient/gtk/gtk.audio-routing.c
+grep -Fq 'strchr("FGSLVCYlbhWDZ",info_b.kind)' rrclient/gtk/gtk.audio-routing.c
+grep -Fq 'strchr("FGSLVCYlbhZ",info.kind)' rrclient/gtk/gtk.audio-routing.c
 echo 'PASS: one native-rate utility executor with thread-local recursion'
