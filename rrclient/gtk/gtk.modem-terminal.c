@@ -3,6 +3,7 @@
 /* Keyboard-mode modem pages reuse the normal Terminal notebook, not the
  * message-oriented decoder composer. All TX actions go to the client core. */
 #include "gtk.modem-terminal.h"
+#include "gtk.terminal-scroll.h"
 #include <librustyaxe/core.h>
 #include <string.h>
 typedef struct {
@@ -76,11 +77,19 @@ static void append(keyboard_t *k, const char *buf, unsigned len) {
       return;
    }
    GtkTextBuffer *b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(k->view));
+   GtkAdjustment *adjustment=gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(k->view));
+   gboolean following=TRUE;
+   if(adjustment && gtk_adjustment_get_upper(adjustment)>
+       gtk_adjustment_get_page_size(adjustment)+1.)
+      following=gtk_adjustment_get_value(adjustment)+
+         gtk_adjustment_get_page_size(adjustment)>=
+         gtk_adjustment_get_upper(adjustment)-2.;
    GtkTextIter end;
    gtk_text_buffer_get_end_iter(b, &end);
    gtk_text_buffer_insert(b, &end, buf, (gint)len);
    gtk_text_buffer_get_end_iter(b, &end);
-   gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(k->view), &end, 0, FALSE, 0, 0);
+   if(following)
+      gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(k->view), &end, 0, FALSE, 0, 0);
 }
 static void rx_event(const rr_event_message_t *msg, void *unused) {
    (void)unused;
@@ -198,6 +207,8 @@ static keyboard_t *create(unsigned slot) {
    gtk_text_view_set_monospace(GTK_TEXT_VIEW(k->view), TRUE);
    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(k->view), GTK_WRAP_CHAR);
    gtk_container_add(GTK_CONTAINER(scroll), k->view);
+   g_signal_connect(k->view,"key-press-event",
+                    G_CALLBACK(rr_gtk_terminal_scroll_key),NULL);
    gtk_box_pack_start(GTK_BOX(k->page), scroll, TRUE, TRUE, 0);
    k->entry = gtk_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(k->entry), "Live keyboard text (TX to transmit)");
