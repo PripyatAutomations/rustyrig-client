@@ -2,8 +2,14 @@ rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
   * Stabilize graph routing, controls, GTK and device transport.
+  * Retire executable utility module leases on deletion and creation rollback.
+  * Report unavailable loadable patchbay modules as failed while preserving
+    stable graph IDs, authored wires and later module recovery.
+  * Refresh graph health after native module hot reload and reactivation.
+  * Centralize the utility module catalog used by creation, handoff,
+    recovery and graph-health reporting.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sat, 26 Dec 2026 09:00:00 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:16:39 +0000
 
 rustyrig-fw (1.0.8) testing; urgency=medium
 
