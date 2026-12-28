@@ -281,16 +281,17 @@ static void map_saved_marker_heard(const char *call,const char *grid,gint64 when
    }
    if(changed) map_user_markers_save();
 }
-static void map_saved_markers_heard_in_text(const char *message,gint64 when) {
+static void map_saved_markers_heard_in_text(const char *message,gint64 when,guint64 hz) {
    if(!message || !*message || when<=0 || !map_view.user_markers)return;
    gboolean changed=FALSE;
    for(guint i=0;i<map_view.user_markers->len;i++) {
       MapUserMarker *m=g_ptr_array_index(map_view.user_markers,i);
-      if(!m->callsign[0] || when<=m->last_decoded_at)continue;
-      if(rr_modem_callsign_in_text(message,m->callsign)) {
-         m->last_decoded_at=when;
-         changed=TRUE;
-      }
+      if(!m->callsign[0] || when<m->last_decoded_at ||
+         !rr_modem_callsign_in_text(message,m->callsign))continue;
+      if(when>m->last_decoded_at){m->last_decoded_at=when;changed=TRUE;}
+      /* An unknown RF dial never erases a previously valid frequency.
+       * Where one is known, preserve the last-heard dial with the time. */
+      if(hz && hz!=m->frequency_hz){m->frequency_hz=hz;changed=TRUE;}
    }
    if(changed)map_user_markers_save();
 }
@@ -2561,7 +2562,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
    rr_map_observation_add(&map_view.store, d->source, d->engine, d->frequency_hz, plain, timestamp, located, has_snr ? &snr : NULL);
    /* Last heard is tied to the callsign appearing in a complete decode,
     * not to whether that decode carried a valid geographical locator. */
-   map_saved_markers_heard_in_text(plain,timestamp);
+   map_saved_markers_heard_in_text(plain,timestamp,d->frequency_hz);
    g_free(plain);
    map_decode_schedule(&map_view);
 }
