@@ -37,18 +37,21 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_APRS, MAP_DECODES, MAP_SDR, MAP_SAVED, MAP_GRAYLINE,
        MAP_DRAP, MAP_FOF2, MAP_MUF, MAP_KP, MAP_XRAY, MAP_LIGHTNING,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
-       MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_LAYER_COUNT };
+       MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
+       MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
    "Grayline / twilight", "HF absorption (D-RAP)", "Ionosphere foF2",
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
    "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
-   "City & country labels", "Locally heard paths"
+   "City & country labels", "Locally heard paths",
+   "Great-circle distance rings", "Station antipode"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
-   return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS;
+   return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
+          id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -1411,6 +1414,64 @@ static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
    }
    sqlite3_finalize(stmt);
 }
+
+/* Distance rings are true geodesic circles, not constant-latitude shapes.
+ * The station grid is approximate and should not imply GPS precision. */
+static void map_distance_rings_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->station_valid)return;
+   static const double kilometers[]={1000.,3000.,5000.,10000.};
+   const double lat0=v->station_lat*M_PI/180.;
+   const double lon0=v->station_lon*M_PI/180.;
+   const double earth_km=6371.0088;
+   cairo_save(cr);
+   cairo_set_line_width(cr,1.1);
+   for(guint ring=0;ring<G_N_ELEMENTS(kilometers);ring++) {
+      double arc=kilometers[ring]/earth_km;
+      map_source(cr,map_rgb(.8,.78,.28),ring==0?.48:.33);
+      double last_x=0.;
+      gboolean previous=FALSE;
+      for(guint step=0;step<=144;step++) {
+         double bearing=2.*M_PI*step/144.;
+         double lat=asin(CLAMP(sin(lat0)*cos(arc)+
+            cos(lat0)*sin(arc)*cos(bearing),-1.,1.));
+         double lon=lon0+atan2(sin(bearing)*sin(arc)*cos(lat0),
+                                   cos(arc)-sin(lat0)*sin(lat));
+         lon=remainder(lon,2.*M_PI);
+         double x,y;
+         project(v,lon*180./M_PI,lat*180./M_PI,width,height,&x,&y);
+         if(!previous || fabs(x-last_x)>width*v->zoom*.5)
+            cairo_move_to(cr,x,y);
+         else
+            cairo_line_to(cr,x,y);
+         previous=TRUE;last_x=x;
+      }
+      cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+}
+static void map_antipode_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->station_valid)return;
+   double lon=remainder(v->station_lon+180.,360.);
+   double lat=-v->station_lat;
+   double x,y;
+   project(v,lon,lat,width,height,&x,&y);
+   cairo_save(cr);
+   map_source(cr,map_rgb(.98,.62,.18),.85);
+   cairo_set_line_width(cr,2.2);
+   cairo_arc(cr,x,y,9.,0.,2.*M_PI);
+   cairo_stroke(cr);
+   cairo_move_to(cr,x-13.,y);
+   cairo_line_to(cr,x+13.,y);
+   cairo_move_to(cr,x,y-13.);
+   cairo_line_to(cr,x,y+13.);
+   cairo_stroke(cr);
+   cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_BOLD);
+   cairo_set_font_size(cr,map_label_font(v,10.));
+   cairo_move_to(cr,x+14.,y-12.);
+   cairo_show_text(cr,"Antipode");
+   cairo_restore(cr);
+}
+
 static void map_draw_receivers(MapView *v, cairo_t *cr, int w, int h);
 static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LAND110) draw_layer(v, cr, w, h, 0, "land");
@@ -1495,6 +1556,8 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
    if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h);
+   if (v->active_layer == MAP_DISTANCE_RINGS) map_distance_rings_draw(v, cr, w, h);
+   if (v->active_layer == MAP_ANTIPODE) map_antipode_draw(v, cr, w, h);
    /* Draw reported APRS station trails underneath current markers.
     * A bounded recent history prevents pathological map queries and
     * never connects different callsigns or wraps across the globe. */
@@ -3667,7 +3730,8 @@ static void map_layers_save(MapView *v) {
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
       v->layer_order[i]=i;
-      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_LOCAL_PATHS && map_layer_ready(i);
+      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_LOCAL_PATHS &&
+         i!=MAP_DISTANCE_RINGS && i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
    }
@@ -3676,6 +3740,7 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_PLACE_LABELS]=100;
    v->layer_opacity[MAP_AURORA]=75;
    v->layer_opacity[MAP_LOCAL_PATHS]=75;
+   v->layer_opacity[MAP_DISTANCE_RINGS]=70;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
    gboolean place_order_preference=FALSE;
    gchar *saved=rrclient_database_setting_get(MAP_LAYERS_KEY);
