@@ -119,6 +119,14 @@ interchangeable with an individual receiver AF waterfall.
 
 ## UI lifecycle
 
+GTK AF and RF waterfalls support Ctrl+double-click and the Full Screen
+context-menu action to toggle a dedicated fullscreen view; Escape exits.
+The Waterfall flow submenu chooses vertical (newest at top, history down)
+or horizontal (newest at right, history left, low frequency at bottom).
+The choice persists independently for each stable viewer identity, like
+palette/gain. Fullscreen shares the same history and setting. Pan, RF
+click tuning and pointer frequency use the frequency axis in either mode.
+
 The floating/dockable panel is keyed to a room/VFO plus *selected spectrum
 source*. Offer an explicit selector, for example `Audio (local)` and
 `Receiver RF (server)`, with both open simultaneously if desired. Preserve

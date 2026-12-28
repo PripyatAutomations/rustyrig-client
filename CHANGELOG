@@ -1,6 +1,9 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Add per-view AF/RF horizontal waterfall flow with upright frequency
+    labels, matching pan/tune hit tests, and shared fullscreen preferences.
+  * Consume RF Ctrl-click before starting a tuning/panning gesture.
   * Delegate PCM utility execution to librustyrig-patchbay 0.1.1; retain
     graph-owned locking, rate policy, telemetry and output publication.
   * Consolidate leased single-port and multiport PCM invocation, preserving
