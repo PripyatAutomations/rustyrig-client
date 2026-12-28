@@ -24,6 +24,7 @@
 #include <rrclient/database.h>
 #include <librustyaxe/json.h>
 #include "gtk.decoders.h"
+#include "gtk.terminal-scroll.h"
 #include "gtk.audio-routing.h"
 #include "gtk.modem-terminal.h"
 #include "gtk.map.h"
@@ -277,6 +278,10 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(tab->scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
    tab->list = gtk_list_box_new();
    gtk_list_box_set_selection_mode(GTK_LIST_BOX(tab->list), GTK_SELECTION_NONE);
+   /* Decoder transcript is read-only; use paging keys for scrollback. */
+   gtk_widget_set_can_focus(tab->list,TRUE);
+   g_signal_connect(tab->list,"key-press-event",
+                    G_CALLBACK(rr_gtk_terminal_scroll_key),NULL);
    gtk_container_add(GTK_CONTAINER(tab->scroll), tab->list);
    gtk_box_pack_start(GTK_BOX(tab->page), tab->scroll, TRUE, TRUE, 0);
    if (!g_ascii_strcasecmp(d->engine, "sstv")) {
