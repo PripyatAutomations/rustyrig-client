@@ -372,13 +372,17 @@ static gboolean srvgpio_link_edit(guint from,unsigned from_pin,guint to,unsigned
  * still edits individual hardware leases so names, polarity and safe values
  * can be changed without renumbering any saved Boolean endpoints. */
 static void srvgpio_controller_dialog(guint controller) {
-   const char *chip=srvgpio_controller_chip(controller);
-   if (!chip) return;
+   const char *current_chip=srvgpio_controller_chip(controller);
+   if (!current_chip) return;
+   char chip[256];
+   g_strlcpy(chip,current_chip,sizeof(chip));
    GtkWidget *dialog=gtk_dialog_new_with_buttons(
       "GPIO Controller Pins",NULL,GTK_DIALOG_MODAL,
       "_Close",GTK_RESPONSE_CLOSE,
       "Edit Pin…",GTK_RESPONSE_APPLY,
       "Add Pin…",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_dialog_add_button(GTK_DIALOG(dialog),"_Toggle Output",GTK_RESPONSE_YES);
+   gtk_dialog_add_button(GTK_DIALOG(dialog),"_Remove Pin",GTK_RESPONSE_REJECT);
    GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    GtkWidget *label=gtk_label_new(chip);
    gtk_label_set_xalign(GTK_LABEL(label),0.);
@@ -407,10 +411,31 @@ static void srvgpio_controller_dialog(guint controller) {
       srvgpio_dialog("gpio",NULL);
       srvgpio_preferred_chip[0]=0;
    }
-   else if(answer==GTK_RESPONSE_APPLY && id) {
+   else if(id && (answer==GTK_RESPONSE_APPLY ||
+                  answer==GTK_RESPONSE_REJECT || answer==GTK_RESPONSE_YES)) {
       for(guint i=0;srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
          const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
-         if(!strcmp(b->id,id)) { srvgpio_dialog(NULL,b); break; }
+         if(strcmp(b->id,id)) continue;
+         if(answer==GTK_RESPONSE_APPLY) srvgpio_dialog(NULL,b);
+         else if(answer==GTK_RESPONSE_YES) {
+            if(b->output) srvgpio_toggle_menu(NULL,(gpointer)b);
+            else audio_status_set("Selected pin is configured as an input.");
+         } else if(!strcmp(b->source,"routing")) {
+            GtkWidget *confirm=gtk_message_dialog_new(NULL,GTK_DIALOG_MODAL,
+                  GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+                  "Remove GPIO %u (%s) from this controller?",b->offset,
+                  b->pin_label[0]?b->pin_label:b->id);
+            gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+                  "The server refuses removal while this pin still has wires. "
+                  "All other pins on the chip remain configured.");
+            gtk_dialog_add_buttons(GTK_DIALOG(confirm),"_Cancel",GTK_RESPONSE_CANCEL,
+                                   "_Remove",GTK_RESPONSE_ACCEPT,NULL);
+            const gint response=gtk_dialog_run(GTK_DIALOG(confirm));
+            gtk_widget_destroy(confirm);
+            if(response==GTK_RESPONSE_ACCEPT)
+               srvgpio_remove_menu(NULL,(gpointer)b);
+         }
+         break;
       }
    }
    g_free(id);
@@ -420,28 +445,6 @@ static void srvgpio_controller_menu(GdkEventButton *event,guint controller) {
     * physical line. A single Pin Manager contains each configured socket. */
    if(controller>=srvgpio_controller_count()) return;
    srvgpio_controller_dialog(controller);
-}
-static void srvgpio_block_menu(GdkEventButton *event,guint index) {
-   if (!srvgpio_model.blocks || index>=srvgpio_model.blocks->len) return;
-   srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,index);
-   GtkWidget *menu=gtk_menu_new();
-   GtkWidget *properties=gtk_menu_item_new_with_label("Properties…");
-   g_signal_connect(properties,"activate",G_CALLBACK(srvgpio_properties_menu),b);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),properties);
-   if (!strcmp(b->source,"routing")) {
-      if (b->output) {
-         GtkWidget *toggle=gtk_menu_item_new_with_label("Toggle output");
-         gtk_widget_set_sensitive(toggle,b->online && b->observed);
-         g_signal_connect(toggle,"activate",G_CALLBACK(srvgpio_toggle_menu),b);
-         gtk_menu_shell_append(GTK_MENU_SHELL(menu),toggle);
-      }
-      GtkWidget *remove=gtk_menu_item_new_with_label("Remove GPIO Block");
-      g_signal_connect(remove,"activate",G_CALLBACK(srvgpio_remove_menu),b);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),remove);
-   }
-   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
-   gtk_widget_show_all(menu);
-   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
 }
 
 
