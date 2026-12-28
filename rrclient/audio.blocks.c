@@ -380,7 +380,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    }
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1,
         rr_audio_utility_testgen(info.kind) || info.kind=='N' ||
-        info.kind=='Z' || strchr("MTEP",info.kind) ||
+        info.kind=='Z' || strchr("MTEPJ",info.kind) ||
         strchr("FGSLVCYlbh",info.kind), false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    if (rr_audio_utility_testgen(info.kind)) {
@@ -2268,7 +2268,7 @@ static bool util_mixer_rate_set(unsigned slot,float requested) {
        (requested!=16000.f && requested!=44100.f && requested!=48000.f))
       return false;
    utility_t *u=&utilities[slot-1];
-   if (!u->info.active || !strchr("MTEP",u->info.kind) || !u->mixer ||
+   if (!u->info.active || !strchr("MTEPJ",u->info.kind) || !u->mixer ||
        u->info.tx_mask || u->info.generator_mic_src)
       return false;
    const unsigned rate=(unsigned)requested;
@@ -2289,6 +2289,20 @@ static bool util_mixer_rate_set(unsigned slot,float requested) {
    rr_audio_engine_t *old=u->mixer;
    rr_audio_engine_t *next=rr_audio_engine_new_rate(rate,util_mix_output,u);
    bool ok=next!=NULL;
+   rrpb_lease *module_lease=NULL;
+   void *module_instance=NULL;
+   const rrpb_pcm_multiport_api_v1_t *module_api=NULL;
+   if (ok && u->info.kind=='J') {
+      const pb_utility_module_desc_t *desc=pb_utility_module('J');
+      if (desc && pb_registry) {
+         module_lease=rrpb_registry_acquire(pb_registry,desc->type_id);
+         module_api=rrpb_lease_multiport(module_lease);
+         const rr_block_plugin_instance_v1_t cfg={id,rate,1};
+         if (module_api && module_api->create)
+            module_instance=module_api->create(desc->type_id,&cfg);
+      }
+      ok=module_instance!=NULL;
+   }
    for (unsigned i=0;ok && i<RR_AUDIO_MIX_INPUT_MAX;i++) {
       if (!u->mix_masks[i] || !u->mix_sources[i][0])
          continue;
@@ -2310,6 +2324,8 @@ static bool util_mixer_rate_set(unsigned slot,float requested) {
       ok=audio_local_rx_reclock_group(outputs,count,rate);
    if (!ok) {
       if (next) rr_audio_engine_free(next);
+      if (module_instance && module_api) module_api->destroy(module_instance);
+      rrpb_lease_release(module_lease);
       g_atomic_int_set(&u->mix_rate_swapping,0);
       pb_resume(NULL);
       audio_pcm_source_epoch_end();
@@ -2320,6 +2336,15 @@ static bool util_mixer_rate_set(unsigned slot,float requested) {
    const unsigned previous=u->info.rate_hz;
    u->mixer=next;
    u->info.rate_hz=rate;
+   if (u->info.kind=='J') {
+      rrpb_lease *old_lease=pb_switch_lease[slot-1];
+      void *old_instance=pb_switch_instance[slot-1];
+      pb_switch_lease[slot-1]=module_lease;
+      pb_switch_instance[slot-1]=module_instance;
+      const rrpb_pcm_multiport_api_v1_t *old_api=rrpb_lease_multiport(old_lease);
+      if (old_api && old_instance) old_api->destroy(old_instance);
+      rrpb_lease_release(old_lease);
+   }
    rr_audio_engine_free(old);
    g_mutex_lock(&u->mix_lock);
    u->mix_ready=false;
@@ -3300,9 +3325,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
    } else if (r->action == 'P') {
       if(!strcmp(r->property,"rate_hz") &&
          (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='N' ||
-          u->info.kind=='Z' || strchr("MTEP",u->info.kind) ||
+          u->info.kind=='Z' || strchr("MTEPJ",u->info.kind) ||
           rr_audio_utility_testgen(u->info.kind))) {
-         const bool changed=strchr("MTEP",u->info.kind) ?
+         const bool changed=strchr("MTEPJ",u->info.kind) ?
             util_mixer_rate_set(slot,r->value) :
             u->info.kind=='Z' ?
             util_output_switch_rate_set(slot,r->value) :
