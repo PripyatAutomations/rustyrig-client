@@ -40,6 +40,7 @@ void srvgpio_model_apply(const char *action, dict *row) {
    } else if (!g_strcmp0(action,"block") && row) {
       srvgpio_block_t *item=g_new0(srvgpio_block_t,1);
       g_strlcpy(item->id,dict_get(row,"id",""),sizeof(item->id));
+      g_strlcpy(item->pin_label,dict_get(row,"pin_label",item->id),sizeof(item->pin_label));
       g_strlcpy(item->chip,dict_get(row,"chip",""),sizeof(item->chip));
       g_strlcpy(item->klass,dict_get(row,"device_class","gpio"),sizeof(item->klass));
       g_strlcpy(item->source,dict_get(row,"source",""),sizeof(item->source));
