@@ -22074,7 +22074,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    GtkWidget *control = gtk_combo_box_text_new_with_entry();
    GtkWidget *output = gtk_combo_box_text_new();
    GtkWidget *rate = gtk_combo_box_text_new();
-   if (kind == 'R' || strchr("FGSLVCYlbh",kind)) {
+   if (kind == 'R' || kind == 'Z' || strchr("FGSLVCYlbh",kind)) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "auto",
          kind == 'R' ? "Automatic (HQ sink clock)" : "Auto (follow input PCM clock)");
    } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
@@ -22221,7 +22221,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    unsigned row = 0;
    if (clocked) {
       if (!existing) {
-         if (kind == 'R' || strchr("FGSLVCYlbh",kind)) {
+         if (kind == 'R' || kind == 'Z' || strchr("FGSLVCYlbh",kind)) {
             gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "auto");
          } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
                     (RR_AG_RATE_441K | RR_AG_RATE_48K)) {
@@ -22232,7 +22232,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), rate, 1, row++, 1, 1);
       /* Beep Buster can stage a new native-rate module and migrate its
        * output stream without deleting the node or its saved wires. */
-      gtk_widget_set_sensitive(rate, !existing || strchr("FGSLVCYlbh",kind) || kind == 'N');
+      gtk_widget_set_sensitive(rate, !existing || strchr("FGSLVCYlbh",kind) || kind == 'N' || kind == 'Z');
       GtkWidget *rate_note = gtk_label_new(
          kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
          : strchr("FGSLVCYlbh",kind) ? "Auto follows the incoming PCM clock (16/44.1/48 kHz). "
@@ -22391,7 +22391,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             };
             if (rate_choice &&
                 (!strcmp(rate_choice, "source") ||
-                 (strchr("FGSLVCYlbh",kind) && !strcmp(rate_choice, "auto"))))
+                 ((strchr("FGSLVCYlbh",kind) || kind=='Z') && !strcmp(rate_choice, "auto"))))
                g_strlcpy(add.source,
                   gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(source)))),
                   sizeof(add.source));
@@ -22402,11 +22402,11 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             g_snprintf(node_id, sizeof(node_id), "proc.utility.%u", slot);
             routing_block_assign_page(node_id, rr_logic_canvas_get_page());
          }
-         if(existing && (strchr("FGSLVCYlbh",kind) || kind=='N')) {
+         if(existing && (strchr("FGSLVCYlbh",kind) || kind=='N' || kind=='Z')) {
             const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
             rr_audio_utility_info_t old={0};
             if(choice && rr_audio_utility_get(existing,&old)) {
-               const gboolean automatic=strchr("FGSLVCYlbh",kind) && !strcmp(choice,"auto");
+               const gboolean automatic=(strchr("FGSLVCYlbh",kind) || kind=='Z') && !strcmp(choice,"auto");
                const unsigned selected_rate=automatic ? old.rate_hz :
                   (unsigned)g_ascii_strtoull(choice,NULL,10);
                if((automatic!=old.rate_auto) ||
