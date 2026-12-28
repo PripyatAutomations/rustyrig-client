@@ -3808,10 +3808,12 @@ static void audio_size_canvas(void) {
          }
       }
    }
-   if (srvgpio_model.blocks) for (guint i=0;i<srvgpio_model.blocks->len;i++) {
-      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+   for (guint i=0;i<srvgpio_controller_count();i++) {
+      const srvgpio_block_t *b=srvgpio_controller_line(i,0);
+      if(!b) continue;
       width=MAX(width,b->x+RR_GTK_GRAPH_NODE_W+50.);
-      height=MAX(height,b->y+RR_GTK_GRAPH_NODE_H+100.);
+      height=MAX(height,b->y+MAX(RR_GTK_GRAPH_NODE_H,
+                    125.+28.*srvgpio_controller_lines(i))+100.);
    }
    rr_marks_bounds(server_marks, &width, &height);
    if (audio_document) {
@@ -3923,7 +3925,7 @@ static void server_audio_view_clear(server_audio_view_t *view) {
    g_free(view->ids);
    g_free(view->details);
    g_free(view->titles);
-   for (guint i = 0; view->port_labels && i < view->count * 32u; i++) {
+   for (guint i = 0; view->port_labels && i < view->count * 256u; i++) {
       g_free(view->port_labels[i]);
    }
    g_free(view->port_labels);
@@ -3985,7 +3987,7 @@ static const struct {
 };
 static guint audio_tone_base(void) {
    return audio_trunk_base() + (audio_document ? audio_document->trunk_count * 2u : 0u) +
-          (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u);
+          srvgpio_controller_count();
 }
 static gboolean audio_tone_index(guint node, guint *index) {
    guint base = audio_tone_base();
@@ -4127,12 +4129,12 @@ static void server_audio_view_build(server_audio_view_t *v) {
       if(!g_ascii_strcasecmp(r->backend_type,"tci") || r->tci_listen_url[0])
          tci_rigs++;
    }
-   v->count = existing + trunks * 2u + (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0) +
+   v->count = existing + trunks * 2u + srvgpio_controller_count() +
       (audio_document ? audio_document->tone_count + audio_document->addon_count : 0u) +
       4u*tci_rigs;
    v->nodes = g_new0(rr_gtk_graph_node_t, MAX(v->count, 1u));
-   v->ports = g_new0(rr_gtk_graph_port_t, MAX(v->count, 1u) * 32u);
-   v->port_labels = g_new0(gchar *, MAX(v->count, 1u) * 32u);
+   v->ports = g_new0(rr_gtk_graph_port_t, MAX(v->count, 1u) * 256u);
+   v->port_labels = g_new0(gchar *, MAX(v->count, 1u) * 256u);
    v->ids = g_new0(gchar *, MAX(v->count, 1u));
    v->details = g_new0(gchar *, MAX(v->count, 1u));
    v->titles = g_new0(gchar *, MAX(v->count, 1u));
@@ -4152,7 +4154,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       for (guint slot = 0; slot < SB_COUNT; slot++) {
          guint n = i * SB_COUNT + slot;
          rr_gtk_graph_node_t *node = &v->nodes[n];
-         rr_gtk_graph_port_t *pins = &v->ports[n * 32u];
+         rr_gtk_graph_port_t *pins = &v->ports[n * 256u];
          const server_block_spec_t *spec = &server_specs[slot];
          double x, y;
          audio_block_position(i, slot, &x, &y);
@@ -4398,7 +4400,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       const rr_server_audio_modem_view_t *modem = g_ptr_array_index(audio_modems, i);
       const guint n = rigs * SB_COUNT + i;
       rr_gtk_graph_node_t *node = &v->nodes[n];
-      rr_gtk_graph_port_t *pins = &v->ports[n * 32u];
+      rr_gtk_graph_port_t *pins = &v->ports[n * 256u];
       guint rig_index = 0;
       double x = 0., y = 0.;
       const gboolean known = audio_modem_position(i, &x, &y, &rig_index);
@@ -4538,7 +4540,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       static const char *const labels[] = {"16 kHz RX mixer", "fwdsp RX encoder", "Subscriber RX transport"};
       for (guint j = 0; j < 3; j++) {
          const guint n = first + j;
-         rr_gtk_graph_port_t *pins = &v->ports[n * 32u];
+         rr_gtk_graph_port_t *pins = &v->ports[n * 256u];
          v->ids[n] = g_strdup_printf("%s.%s", receiver->name, suffixes[j]);
          v->details[n] = g_strdup_printf("%s · independent SDR slice %s · RX only", labels[j], receiver->name);
          pins[0] = (rr_gtk_graph_port_t){.name = "PCM_IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE, .x = 0., .y = 98.};
@@ -4577,7 +4579,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       const rr_audio_route_sink_node_t *speaker = card->sink_ref ? &audio_document->sinks[card->sink_ref - 1] : NULL;
       const unsigned ins = speaker ? speaker->channels : 0;
       const guint n = base + sdrs * 3u + i;
-      rr_gtk_graph_port_t *pins = &v->ports[n * 32u];
+      rr_gtk_graph_port_t *pins = &v->ports[n * 256u];
       const gboolean is_virtual = card->virtual_slot > 0;
       rr_testgen_kind_t generator_kind = RR_TESTGEN_SINE;
       const gboolean is_generator = rr_testgen_source_parse(card->name, &generator_kind);
@@ -4854,7 +4856,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                t->switch_selected,t->circuits,t->page[1-end]) :
             g_strdup_printf(shape.compound ?
                "See pg %u" : "Paired trunk to Page %u",t->page[1-end]);
-         rr_gtk_graph_trunk_node(&shape,&v->nodes[n],&v->ports[n*32u],32u);
+         rr_gtk_graph_trunk_node(&shape,&v->nodes[n],&v->ports[n*256u],32u);
          v->titles[n]=g_strdup(shape.compound ?
             (shape.compound_title[0]?shape.compound_title:"Compound") : shape.label);
          /* The renderer borrows names/controls. Own them for the entire view,
@@ -4869,12 +4871,12 @@ static void server_audio_view_build(server_audio_view_t *v) {
          /* Port labels are borrowed by the renderer. The shape snapshot
           * is stack-local, so the view must own its own string storage. */
          for (guint k = 0; k < shape.count; k++) {
-            guint offset = n * 32u + k;
+            guint offset = n * 256u + k;
             v->port_labels[offset] = g_strdup(shape.pins[k].label);
             v->ports[offset].name = v->port_labels[offset];
          }
          if(t->switch_mode) {
-            const guint offset=n*32u+(guint)shape.count-1u;
+            const guint offset=n*256u+(guint)shape.count-1u;
             g_snprintf(v->ports[offset].value_text,
                        sizeof(v->ports[offset].value_text),
                        "%u",t->switch_selected);
@@ -4968,7 +4970,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    for (guint i=0; srvgpio_model.blocks && i<srvgpio_model.blocks->len; i++) {
       const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
       guint n=existing+trunks*2u+i;
-      rr_gtk_graph_port_t *pins=&v->ports[n*32u];
+      rr_gtk_graph_port_t *pins=&v->ports[n*256u];
       v->ids[n]=g_strdup_printf("gpio.%s",b->id);
       v->titles[n]=g_strdup_printf("%s · %s · GPIO %u",b->klass,b->pin_label[0]?b->pin_label:b->id,b->offset);
       v->details[n]=g_strdup_printf("%s:%u • %s • %s%s",b->chip,b->offset,
@@ -4978,13 +4980,13 @@ static void server_audio_view_build(server_audio_view_t *v) {
       gboolean low=b->observed && b->value==0 && !b->fault;
       /* Each socket names the real chip-relative offset and logical
        * function. These strings live as long as this graph snapshot. */
-      v->port_labels[n*32u]=g_strdup_printf("%s · GPIO %u · SET",b->pin_label[0]?b->pin_label:b->id,b->offset);
-      v->port_labels[n*32u+1]=g_strdup_printf("%s · GPIO %u · %s",b->pin_label[0]?b->pin_label:b->id,b->offset,
+      v->port_labels[n*256u]=g_strdup_printf("%s · GPIO %u · SET",b->pin_label[0]?b->pin_label:b->id,b->offset);
+      v->port_labels[n*256u+1]=g_strdup_printf("%s · GPIO %u · %s",b->pin_label[0]?b->pin_label:b->id,b->offset,
                                                high?"HIGH":low?"LOW":"VALUE");
-      pins[0]=(rr_gtk_graph_port_t){.name=v->port_labels[n*32u],
+      pins[0]=(rr_gtk_graph_port_t){.name=v->port_labels[n*256u],
             .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
             .output=FALSE,.disabled=!b->output,.x=0.,.y=72.};
-      pins[1]=(rr_gtk_graph_port_t){.name=v->port_labels[n*32u+1],
+      pins[1]=(rr_gtk_graph_port_t){.name=v->port_labels[n*256u+1],
             .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,.output=TRUE,
             .x=RR_GTK_GRAPH_NODE_W,.y=72.};
       pins[2]=(rr_gtk_graph_port_t){.name=b->fault?"FAULT ●":"FAULT ○",
@@ -5026,7 +5028,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    for (guint i = 0; audio_document && i < audio_document->tone_count; i++) {
       const rr_audio_route_tone_t *t = &audio_document->tones[i];
       guint n = audio_tone_base() + i;
-      rr_gtk_graph_port_t *pins = &v->ports[n * 32u];
+      rr_gtk_graph_port_t *pins = &v->ports[n * 256u];
       v->ids[n] = g_strdup_printf("tone.%s", t->id);
       v->titles[n] = g_strdup_printf("Tone Detector · %s", t->id);
       v->details[n] = g_strdup_printf("%.0f Hz ± %.0f Hz · %.0f dBFS · purity %.2f",
@@ -5055,7 +5057,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
             if (g_ascii_strcasecmp(saved->uuid, rig->id) || strcmp(saved->key_source, v->ids[n])) {
                continue;
             }
-            rr_gtk_graph_port_t *key = &v->ports[dst * 32u + RR_AUDIO_ROUTE_RIG_KEY_PORT];
+            rr_gtk_graph_port_t *key = &v->ports[dst * 256u + RR_AUDIO_ROUTE_RIG_KEY_PORT];
             key->show_boolean_state = TRUE;
             key->boolean_valid = signal != 0;
             key->boolean_high = signal == 2;
@@ -5092,7 +5094,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       rr_compound_catalog_t *catalog=audio_document->compound_catalog[0] ?
          rr_compound_catalog_parse(audio_document->compound_catalog,NULL,0) : NULL;
       const guint start=existing+trunks*2u+
-         (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+audio_document->tone_count;
+         srvgpio_controller_count()+audio_document->tone_count;
       for(guint i=0;i<audio_document->addon_count;i++) {
          const rr_audio_route_addon_t *addon=&audio_document->addons[i];
          const guint n=start+i;
@@ -5174,7 +5176,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
             g_strdup_printf(
                "IC %s • %s • worker health not yet subscribed; external pins inactive",
                addon->id,definition?definition:"unresolved add-on");
-         rr_gtk_graph_port_t *pins=&v->ports[n*32u];
+         rr_gtk_graph_port_t *pins=&v->ports[n*256u];
          guint inputs=0,outputs=0;
          const guint pcm_channels=remote_pair &&
             media_selected?audio_profile.channels:0u;
@@ -5182,19 +5184,19 @@ static void server_audio_view_build(server_audio_view_t *v) {
             message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
          if(message) {
-            v->port_labels[n*32u]=g_strdup(remote_pair?"MESSAGE IN":
+            v->port_labels[n*256u]=g_strdup(remote_pair?"MESSAGE IN":
                                                 output?"MESSAGE OUT":"MESSAGE IN");
             pins[0]=(rr_gtk_graph_port_t){
-               .name=v->port_labels[n*32u],
+               .name=v->port_labels[n*256u],
                .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,
                .output=remote_pair?FALSE:output,
                .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_MESSAGE,
                .x=(output && !remote_pair)?RR_GTK_GRAPH_NODE_W:0.,.y=98.
             };
             if(remote_pair) {
-               v->port_labels[n*32u+1u]=g_strdup("MESSAGE OUT");
+               v->port_labels[n*256u+1u]=g_strdup("MESSAGE OUT");
                pins[1]=(rr_gtk_graph_port_t){
-                  .name=v->port_labels[n*32u+1u],
+                  .name=v->port_labels[n*256u+1u],
                   .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,.output=TRUE,
                   .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_PAIR_OUT,
                   .x=RR_GTK_GRAPH_NODE_W,.y=98.
@@ -5209,16 +5211,16 @@ static void server_audio_view_build(server_audio_view_t *v) {
                const guint output_index=input_index+1u;
                const guint input_socket=ch?RR_MSG_PORT_PCM_IN_R:RR_MSG_PORT_PCM_IN_L;
                const guint output_socket=ch?RR_MSG_PORT_PCM_OUT_R:RR_MSG_PORT_PCM_OUT_L;
-               v->port_labels[n*32u+input_index]=g_strdup_printf("PCM IN %s",left);
+               v->port_labels[n*256u+input_index]=g_strdup_printf("PCM IN %s",left);
                pins[input_index]=(rr_gtk_graph_port_t){
-                  .name=v->port_labels[n*32u+input_index],
+                  .name=v->port_labels[n*256u+input_index],
                   .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
                   .allow_inactive_patch=TRUE,.socket_id=input_socket,
                   .x=0.,.y=152.+48.*ch
                };
-               v->port_labels[n*32u+output_index]=g_strdup_printf("PCM OUT %s",left);
+               v->port_labels[n*256u+output_index]=g_strdup_printf("PCM OUT %s",left);
                pins[output_index]=(rr_gtk_graph_port_t){
-                  .name=v->port_labels[n*32u+output_index],
+                  .name=v->port_labels[n*256u+output_index],
                   .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
                   .allow_inactive_patch=TRUE,.socket_id=output_socket,
                   .x=RR_GTK_GRAPH_NODE_W,.y=152.+48.*ch
@@ -5228,7 +5230,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
          for(guint k=0;!message && k<port_count;k++) {
             rr_compound_interface_view_t pin={0};
             if(!rr_compound_graph_interface_at(graph,k,&pin)) continue;
-            const guint offset=n*32u+k;
+            const guint offset=n*256u+k;
             v->port_labels[offset]=g_strdup(pin.id);
             pins[k]=(rr_gtk_graph_port_t){
                .name=v->port_labels[offset],
@@ -5322,7 +5324,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
     * No socket connection creates a wire or a PTT grant. */
    if(audio_document && tci_rigs) {
       const guint tci_base=existing+trunks*2u+
-         (srvgpio_model.blocks ? srvgpio_model.blocks->len:0u)+
+         srvgpio_controller_count()+
          audio_document->tone_count+audio_document->addon_count;
       const char *const suffixes[]={"rx","tx","iq","waterfall"};
       const char *const titles[]={
@@ -5341,7 +5343,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
             !rig->tci_listen_url[0])continue;
          for(unsigned part=0;part<4u;part++) {
             const guint n=tci_base+offset++;
-            rr_gtk_graph_port_t *pins=&v->ports[n*32u];
+            rr_gtk_graph_port_t *pins=&v->ports[n*256u];
             double x=0.,y=0.;
             audio_block_position(i,part==1?SB_TX_HQ:SB_RX_HQ,&x,&y);
             if(part==0) { x-=310.; y+=20.; }
@@ -10683,7 +10685,7 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
    const guint gpio_base=audio_trunk_base()+
       (audio_document ? audio_document->trunk_count*2u : 0u);
    const guint ic_base=gpio_base+
-      (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+
+      srvgpio_controller_count()+
       (audio_document ? audio_document->tone_count : 0u);
    /* Same generic wire gesture and revisioned document as other
     * native media links. A TCI socket is just a typed RX/TX/IQ resource,
@@ -12850,13 +12852,13 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
                audio_dirty = TRUE;
             } else if (audio_document && n >= audio_trunk_base() +
                           audio_document->trunk_count*2u +
-                          (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u) +
+                          srvgpio_controller_count() +
                           audio_document->tone_count &&
                           n < audio_trunk_base() + audio_document->trunk_count*2u +
-                          (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u) +
+                          srvgpio_controller_count() +
                           audio_document->tone_count + audio_document->addon_count) {
                const guint base=audio_trunk_base()+audio_document->trunk_count*2u+
-                  (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+
+                  srvgpio_controller_count()+
                   audio_document->tone_count;
                rr_audio_route_addon_t *instance=&audio_document->addons[n-base];
                instance->x=CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x);
