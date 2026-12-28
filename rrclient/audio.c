@@ -2935,6 +2935,10 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
       return;
    rr_audio_graph_pcm_account(id, TRUE, frames);
    audio_voltage_meter_feed(id, pcm, frames, format);
+   /* Keep every collected utility mixer lease/pointer alive until the
+    * batched PCM push completes. The utility collector alone cannot pin
+    * these pointers after it returns to this caller. */
+   g_rec_mutex_lock(&rx_source_epoch_lock);
    GPtrArray *destinations = g_ptr_array_new();
    rr_audio_utility_feed_format_collect(id, pcm, frames, format, destinations);
    audio_secondary_collect(id, pcm, frames, format, destinations);
@@ -2945,6 +2949,7 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
                                    destinations->len, id, pcm, frames);
    g_ptr_array_free(destinations, TRUE);
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
    rr_vrig_rx_feed(id, pcm, frames, format);
    rrclient_ic_pcm_publish(id, pcm, frames, format);
    /* Graph-selected HQ room capture is a subscriber, not a second tap
