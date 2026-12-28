@@ -1101,7 +1101,9 @@ static void main_panels_page_switched(GtkNotebook *book, GtkWidget *page, guint 
    (void)unused;
    /* Only explicitly designated utility pages maximize the main region.
     * All other pages keep the shared auxiliary workspace. */
-   gboolean zoom = page && (page == status_tab || page == log_tab || g_object_get_data(G_OBJECT(page), "rr-main-zoom"));
+   gboolean zoom = page && (page == status_tab || page == log_tab ||
+      g_object_get_data(G_OBJECT(page), "rr-main-zoom") ||
+      g_object_get_data(G_OBJECT(page), "rr-terminal-page"));
    rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB, zoom);
    rr_floating_panel_chat_activate(page);
    rr_floating_panels_view_changed(page);
