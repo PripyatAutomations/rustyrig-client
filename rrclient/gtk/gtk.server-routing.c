@@ -4976,9 +4976,15 @@ static void server_audio_view_build(server_audio_view_t *v) {
                          b->fault?" • FAULT":"");
       gboolean high=b->observed && b->value>0 && !b->fault;
       gboolean low=b->observed && b->value==0 && !b->fault;
-      pins[0]=(rr_gtk_graph_port_t){.name="SET",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+      /* Each socket names the real chip-relative offset and logical
+       * function. These strings live as long as this graph snapshot. */
+      v->port_labels[n*32u]=g_strdup_printf("GPIO %u · SET",b->offset);
+      v->port_labels[n*32u+1]=g_strdup_printf("GPIO %u · %s",b->offset,
+                                               high?"HIGH":low?"LOW":"VALUE");
+      pins[0]=(rr_gtk_graph_port_t){.name=v->port_labels[n*32u],
+            .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
             .output=FALSE,.disabled=!b->output,.x=0.,.y=72.};
-      pins[1]=(rr_gtk_graph_port_t){.name=high?"VALUE ●":"VALUE ○",
+      pins[1]=(rr_gtk_graph_port_t){.name=v->port_labels[n*32u+1],
             .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,.output=TRUE,
             .x=RR_GTK_GRAPH_NODE_W,.y=72.};
       pins[2]=(rr_gtk_graph_port_t){.name=b->fault?"FAULT ●":"FAULT ○",
