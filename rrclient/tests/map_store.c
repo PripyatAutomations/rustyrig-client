@@ -22,6 +22,14 @@ int main(int argc, char **argv) {
    assert(fabs(a.east - (-72.)) < 1e-9 && fabs(a.north - 42.) < 1e-9);
    assert(rr_map_grid_bounds("FN31pr", &a));
    assert(a.lat > 41 && a.lat < 42);
+   /* Reported VE1ZZ/VE1ZZZ Maidenhead locations: both are Canada,
+    * NEVER eastern Russia or a positive (east) longitude. */
+   assert(rr_map_grid_bounds("FN04jm",&a));
+   assert(a.lon < -79. && a.lon > -80.);
+   assert(a.lat > 44. && a.lat < 45.);
+   assert(rr_map_grid_bounds("FN84ct",&a));
+   assert(a.lon < -63. && a.lon > -64.);
+   assert(a.lat > 44. && a.lat < 45.);
    assert(!rr_map_grid_bounds("ZZ99", &a));
    assert(!rr_map_grid_bounds("FN3", &a));
    assert(!rr_map_grid_bounds("FN31p!", &a));
