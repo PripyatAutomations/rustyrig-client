@@ -2911,6 +2911,18 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       if (r->kind == 'Z') {
+         /* Fresh switch instances must not inherit routes from a
+          * previously deleted switch which reused this slot. A restored
+          * instance keeps its saved per-outlet cables. */
+         if (!utility_restoring) {
+            for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
+               char lane[64];
+               rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane));
+               char *key = g_strdup_printf("audio.graph.%s.route", lane);
+               (void)rrclient_database_setting_set(key, "M");
+               g_free(key);
+            }
+         }
          unsigned ready = 0;
          for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
             char lane[64];
@@ -2933,6 +2945,21 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       util_init_slot(slot, r->kind, rate);
+      if (r->kind == 'Z' && utility_restoring) {
+         /* The output lanes are instantiated before their owning switch.
+          * Apply their saved routes after registration; do not touch
+          * modems or other subscribers bound to the same stream IDs. */
+         for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
+            char lane[64];
+            rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane));
+            char *key = g_strdup_printf("audio.graph.%s.route", lane);
+            char *saved = rrclient_database_setting_get(key);
+            if (saved && saved[0] && !saved[1] && strchr("LRS", saved[0]))
+               (void)audio_utility_set_pcm_route(lane, saved[0]);
+            g_free(saved);
+            g_free(key);
+         }
+      }
       if (r->kind == RR_UTILITY_RECORDER) {
          u->info.recorder_channel = recorder_channel;
          u->info.recorder_format = RR_RECORD_FLAC;
@@ -4649,6 +4676,20 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
                rr_audio_graph_set_pcm_rates(graph, lane, 0, u->info.rate_hz);
                rr_audio_graph_set_health(graph, lane,
                                          executable ? RR_AG_HEALTHY : RR_AG_FAILED);
+               char *key = g_strdup_printf("audio.graph.%s.route", lane);
+               char *saved = rrclient_database_setting_get(key);
+               const char route = saved && saved[0] && !saved[1] &&
+                                  strchr("LRSM", saved[0]) ? saved[0] : 'M';
+               rr_audio_graph_set_route(graph, lane, route);
+               if (route != 'M') {
+                  const unsigned mask = route == 'L' ? RR_AG_CHANNEL_LEFT :
+                     route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO;
+                  rr_audio_graph_add_port_link(graph, lane,
+                     u->info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq",
+                     RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, mask);
+               }
+               g_free(saved);
+               g_free(key);
             }
          }
       }
