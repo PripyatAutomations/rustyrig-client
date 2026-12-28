@@ -1863,9 +1863,6 @@ static bool start_one(const rr_local_modem_request_t *req) {
              : !req->option[0] && !strcmp(engine, "ifkp")      ? "IFKP1"
              : !req->option[0] && !strcmp(engine, "fsq")       ? "FSQ3"
              : !req->option[0] && !strcmp(engine, "pi4")       ? "OZ7IGY"
-             : !req->option[0] && !strcmp(engine, "mt63")      ? "1000S"
-             : !req->option[0] && !strcmp(engine, "pskr")      ? "PSK125R"
-             : !req->option[0] && !strcmp(engine, "psk8")      ? "8PSK125"
                                                                : req->option,
              sizeof(d->option));
    d->value = !req->value && !strcmp(engine, "rtty")                                                          ? 2125
@@ -1880,7 +1877,6 @@ static bool start_one(const rr_local_modem_request_t *req) {
               : !req->value && !strcmp(engine, "throb")                                                       ? 1500
               : !req->value && (!strcmp(engine, "ifkp") || !strcmp(engine, "fsq") || !strcmp(engine, "rsid")) ? 1500
               : !req->value && !strcmp(engine, "pi4")                                                         ? 800
-              : !req->value && (!strcmp(engine, "pskr") || !strcmp(engine, "psk8"))                           ? 1500
                                                                                                               : req->value;
    d->input_rate_hz =
       rr_modem_has_cap(engine, RR_MODEM_CAP_NATIVE_PCM) && audio_modem_capture_source_rate(req->source) ? audio_modem_capture_source_rate(req->source) : 16000;
