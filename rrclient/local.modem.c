@@ -581,18 +581,23 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
    if (sscanf(source,"proc.utility.%u.N%u%c",&slot,&output,&extra)==2 &&
        output>=1 && output<=RR_AUDIO_SWITCH_OUTPUT_MAX) {
       rr_audio_utility_info_t info={0};
-      char upstream[64]={0};
+      /* Z is a native one-input selector; it has no mixer instance.
+       * rr_audio_utility_input() is mixer-only and would *always* fail. */
       if (rr_audio_utility_get(slot,&info) && info.kind=='Z' &&
-          rr_audio_utility_input(slot,upstream,sizeof(upstream)) &&
-          strcmp(upstream,source))
-         return decoder_source_frequency_chain(upstream,depth+1);
+          info.source_a[0] && strcmp(info.source_a,source))
+         return decoder_source_frequency_chain(info.source_a,depth+1);
       return 0;
    }
    if (sscanf(source,"proc.utility.%u%c",&slot,&extra)==1 && slot) {
-      char upstream[64]={0};
-      if (rr_audio_utility_input(slot,upstream,sizeof(upstream)) &&
-          upstream[0] && strcmp(upstream,source))
-         return decoder_source_frequency_chain(upstream,depth+1);
+      rr_audio_utility_info_t info={0};
+      if (rr_audio_utility_get(slot,&info)) {
+         /* A multi-source mixer has no single RF dial to attribute;
+          * inline DSP processors with one source do. */
+         if(strchr("MTEP",info.kind))
+            return 0;
+         if(info.source_a[0] && strcmp(info.source_a,source))
+            return decoder_source_frequency_chain(info.source_a,depth+1);
+      }
    }
    struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS]={0};
    const size_t count=audio_rx_streams(streams,G_N_ELEMENTS(streams));
