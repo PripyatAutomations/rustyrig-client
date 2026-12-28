@@ -6202,6 +6202,50 @@ bool audio_set_rx_stream_route(const char *id, char output) {
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
    }
+   /* A 1->8 switch has eight real RX stream identities. They are not
+    * generic room/SDR routes, and must not fall through to the decoder
+    * lookup. A routed Nn stream can feed the mixer AND independent taps
+    * (e.g. modems) without touching the parent SELECT state. */
+   unsigned switch_slot = 0, switch_output = 0;
+   char switch_tail = 0;
+   if (sscanf(id, "proc.utility.%u.N%u%c",
+              &switch_slot, &switch_output, &switch_tail) == 2 &&
+       switch_slot && switch_output >= 1 &&
+       switch_output <= RR_AUDIO_SWITCH_OUTPUT_MAX) {
+      rr_audio_utility_info_t info = {0};
+      rr_audio_engine_t *owner = audio_stream_engine(id);
+      rr_pcm_stream_format_t fmt = {0};
+      if (!rr_audio_utility_get(switch_slot, &info) || info.kind != 'Z' ||
+          !owner || !rr_audio_engine_stream_format(owner, id, &fmt) ||
+          fmt.channels != 1 || fmt.format != RR_PCM_S16LE ||
+          fmt.sample_rate_hz != info.rate_hz) {
+         Log(LOG_WARN, "audio.routing",
+             "Output switch %s route %c refused: missing stream or mismatched clock",
+             id, output);
+         return false;
+      }
+      /* The destination is the RX bus selected by the actual stream
+       * clock, never the switch parent's route. */
+      const char *key_prefix = "audio.graph.";
+      char *key = g_strdup_printf("%s%s.route", key_prefix, id);
+      char *previous = rrclient_database_setting_get(key);
+      const char prior = previous && strchr("LRSM", previous[0]) &&
+                         !previous[1] ? previous[0] : 'M';
+      g_free(previous);
+      if (!rr_audio_engine_route(owner, id, output)) {
+         g_free(key);
+         return false;
+      }
+      const char saved[2] = {output, 0};
+      if (!rrclient_database_setting_set(key, saved)) {
+         (void)rr_audio_engine_route(owner, id, prior);
+         g_free(key);
+         return false;
+      }
+      g_free(key);
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return true;
+   }
    if (!strcmp(id, "local.ui.sounds.tx")) {
       if (!tx_engine) return false;
       const char value[2]={output,0};
