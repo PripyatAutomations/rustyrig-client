@@ -23,4 +23,13 @@ grep -Fq 'audio_local_rx_reclock_group(ids,RR_AUDIO_SWITCH_OUTPUT_MAX+1,rate)' "
 grep -Fq 'util_output_switch_rate_set(slot,r->value)' "$src"
 grep -Fq 'rr_audio_engine_migrate_streams_formats(source, target, ids,' rrclient/audio.c
 grep -Fq 'if (u->info.rate_auto && r->action==' "$src"
+# Live mixer retunes must stage active input formats and atomically
+# migrate the public L/R group; direct PCM ingress shares its epoch gate.
+grep -Fq 'static bool util_mixer_rate_set(' "$src"
+grep -Fq 'rr_audio_engine_stream_format(old,u->mix_sources[i],&fmt)' "$src"
+grep -Fq 'audio_local_rx_reclock_group(outputs,count,rate)' "$src"
+grep -Fq 'util_mixer_rate_set(slot,r->value)' "$src"
+grep -Fq 'g_atomic_int_get(&u->mix_rate_swapping)' "$src"
+grep -Fq 'audio_pcm_source_epoch_begin();' "$src"
+grep -Fq 'audio_pcm_source_epoch_end();' "$src"
 echo 'PASS: one native-rate utility executor with thread-local recursion'
