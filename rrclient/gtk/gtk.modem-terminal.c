@@ -8,12 +8,27 @@
 #include <string.h>
 typedef struct {
    unsigned slot;
-   GtkWidget *page, *view, *entry, *tx, *abort, *status, *timer;
+   GtkWidget *page, *view, *entry, *tx, *abort, *status, *timer, *tab_label;
    gboolean requested, ending, enabled;
    gint64 tx_started_us, tx_release_at_us, tx_timeout_at_us;
 } keyboard_t;
 static GtkWidget *pages;
 static keyboard_t *slots[RR_LOCAL_MODEM_MAX];
+static void keyboard_refresh_tab_labels(void) {
+   unsigned count = 0;
+   for (unsigned i = 0; i < RR_LOCAL_MODEM_MAX; i++)
+      if (slots[i] && slots[i]->page) count++;
+   unsigned rank = 0;
+   for (unsigned i = 0; i < RR_LOCAL_MODEM_MAX; i++) {
+      keyboard_t *k = slots[i];
+      if (!k || !k->tab_label) continue;
+      rank++;
+      gchar *label = count > 1 ? g_strdup_printf("PSK #%u", rank) :
+                                 g_strdup("PSK");
+      gtk_label_set_text(GTK_LABEL(k->tab_label), label);
+      g_free(label);
+   }
+}
 static rr_event_token_t rx_token;
 static guint tick_id;
 static void request(unsigned slot, rr_local_modem_action_t action, const char *text) {
@@ -110,6 +125,7 @@ static void destroyed(GtkWidget *widget, gpointer user) {
    }
    slots[k->slot - 1] = NULL;
    g_free(k);
+   keyboard_refresh_tab_labels();
 }
 static void close_clicked(GtkButton *button, gpointer user) {
    (void)button;
@@ -220,14 +236,14 @@ static keyboard_t *create(unsigned slot) {
    g_signal_connect(k->abort, "clicked", G_CALLBACK(abort_clicked), k);
    g_signal_connect(k->page, "destroy", G_CALLBACK(destroyed), k);
    GtkWidget *tab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-   gchar *name = g_strdup_printf("psk-%u", slot);
-   gtk_box_pack_start(GTK_BOX(tab), gtk_label_new(name), FALSE, FALSE, 0);
-   g_free(name);
+   k->tab_label = gtk_label_new("PSK");
+   gtk_box_pack_start(GTK_BOX(tab), k->tab_label, FALSE, FALSE, 0);
    GtkWidget *close = gtk_button_new_from_icon_name("window-close", GTK_ICON_SIZE_MENU);
    g_signal_connect(close, "clicked", G_CALLBACK(close_clicked), k);
    gtk_box_pack_start(GTK_BOX(tab), close, FALSE, FALSE, 0);
    slots[slot - 1] = k;
    gtk_notebook_append_page(GTK_NOTEBOOK(pages), k->page, tab);
+   keyboard_refresh_tab_labels();
    gtk_widget_show_all(tab);
    gtk_widget_show_all(k->page);
    return k;
