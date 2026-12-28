@@ -2271,6 +2271,9 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
    if (automatic) util_save(slot,"rate","auto");
    else util_save_num(slot,"rate",(float)rate);
    audio_pcm_source_epoch_end();
+   const rr_pcm_stream_format_t output_format={rate,1,RR_PCM_S16LE};
+   for (unsigned i=0;i<RR_AUDIO_SWITCH_OUTPUT_MAX+1;i++)
+      rr_audio_utility_source_format_changed(ids[i],&output_format);
    Log(LOG_INFO,"audio.graph.rate",
        "%s switch %u -> %u Hz (%u outlets); graph wiring retained",
        ids[0],previous,rate,(unsigned)RR_AUDIO_SWITCH_OUTPUT_MAX);
@@ -2398,6 +2401,9 @@ static bool util_mixer_rate_set(unsigned slot,float requested) {
    if (automatic) util_save(slot,"rate","auto");
    else util_save_num(slot,"rate",(float)rate);
    audio_pcm_source_epoch_end();
+   const rr_pcm_stream_format_t output_format={rate,1,RR_PCM_S16LE};
+   for (unsigned i=0;i<count;i++)
+      rr_audio_utility_source_format_changed(outputs[i],&output_format);
    Log(LOG_INFO,"audio.graph.rate",
        "%s mixer clock %u -> %u Hz (%u PCM outlets), saved wires retained",
        id,previous,rate,count);
