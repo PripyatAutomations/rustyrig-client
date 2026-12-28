@@ -9,14 +9,23 @@
 #define rr_audio_utility_get fixture_utility_get
 #define rr_audio_utility_port_mask fixture_utility_port_mask
 #define rr_local_modem_get fixture_modem_get
+#define rr_local_modem_request fixture_modem_request
 #include <rrclient/gtk/gtk.audio-routing.c>
 #undef rr_audio_utility_get
 #undef rr_audio_utility_port_mask
 #undef rr_local_modem_get
+#undef rr_local_modem_request
 static unsigned fixture_generator_rate;
 static unsigned fixture_beep_rate;
 static unsigned fixture_switch_rate;
 static const char *fixture_modem_engine;
+static rr_local_modem_request_t fixture_last_modem_request;
+static unsigned fixture_modem_requests;
+void fixture_modem_request(const rr_local_modem_request_t *request) {
+   assert(request);
+   fixture_last_modem_request = *request;
+   fixture_modem_requests++;
+}
 bool fixture_modem_get(unsigned slot, rr_local_modem_entry_t *out) {
    if (!fixture_modem_engine || slot != 1 || !out) return false;
    *out = (rr_local_modem_entry_t){.slot = slot, .running = false};
@@ -333,8 +342,12 @@ int main(int argc, char **argv) {
    /* A spare output and an RX sink with only aggregate format metadata
     * must wire in both directions, including a stopped configured modem. */
    rr_audio_graph_snapshot_t *mv = g_new0(rr_audio_graph_snapshot_t, 1);
-   mv->node_count = 2;
+   mv->node_count = 3;
    graph_snapshot = mv;
+   graph_missing_since[0] = graph_missing_since[1] = graph_missing_since[2] = 0;
+   g_strlcpy(mv->nodes[2].id, "proc.utility.4", sizeof(mv->nodes[2].id));
+   mv->nodes[2].type = RR_AG_PROCESSOR;
+   mv->nodes[2].health = RR_AG_HEALTHY;
    g_strlcpy(mv->nodes[0].id, "proc.utility.4.N1", sizeof(mv->nodes[0].id));
    mv->nodes[0].type = RR_AG_SOURCE;
    mv->nodes[0].health = RR_AG_HEALTHY;
@@ -373,9 +386,19 @@ int main(int argc, char **argv) {
       assert(!routing_meter_pcm_slot && !graph_drag_utility_pcm_action &&
              !graph_drag_utility_slot && routing_roomtx_target == -1);
       assert(resolved == 0 && graph_drag_modem_target == 1 && graph_drag_modem_source_pin == 0);
+      const unsigned requests = fixture_modem_requests;
+      routing_graph_commit_connected_target(resolved);
+      assert(fixture_modem_requests == requests + 1);
+      assert(fixture_last_modem_request.action == RR_LOCAL_MODEM_ROUTE);
+      assert(fixture_last_modem_request.slot == 1);
+      assert(!strcmp(fixture_last_modem_request.source, "proc.utility.4.N1"));
       graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
       assert(routing_drag_target(ox, oy, &resolved, &sx, &sy));
       assert(resolved == 0 && graph_drag_modem_target == 1 && graph_drag_modem_source_pin == 0);
+      routing_graph_commit_connected_target(resolved);
+      assert(fixture_modem_requests == requests + 2);
+      assert(fixture_last_modem_request.slot == 1);
+      assert(!strcmp(fixture_last_modem_request.source, "proc.utility.4.N1"));
    }
    fixture_modem_engine = "acars";
    fixture_switch_rate = 16000;
