@@ -26,6 +26,11 @@ rustyrig-fw (1.2.0) testing; urgency=medium
     stable output identity; roll back when any stage refuses the new clock.
   * Allow in-place 16/44.1/48 kHz rate edits for M/T/E/P/J mixer families
     in GTK and shared property dispatch, without deleting graph blocks.
+  * Give utility mixers a persistent Auto clock: choose the highest valid
+    connected PCM input rate, reevaluate when input wiring or producer clocks
+    change, and retain the previous rate while inputs are offline.
+  * Expose Auto for mixers and the input switch in GTK properties and restore
+    it without replacing saved graph identities.
 
  -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:16:39 +0000
 
