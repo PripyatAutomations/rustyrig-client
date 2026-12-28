@@ -13921,6 +13921,22 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
          continue; /* Core owns this binding; never retain a ghost copy. */
       if (!missing[link.src] && !missing[link.dst])
          continue;
+      /* A cached display wire cannot authorize itself after deletion.
+       * Retain offline topology only for still-authored wire intents. */
+      gboolean authored = FALSE;
+      for (guint intent_index = 0;
+           routing_wire_intents && intent_index < routing_wire_intents->len;
+           intent_index++) {
+         const routing_wire_intent_t *intent =
+            g_ptr_array_index(routing_wire_intents, intent_index);
+         if (routing_intent_matches(intent, graph_snapshot,
+                                    &graph_snapshot->links[i])) {
+            authored = TRUE;
+            break;
+         }
+      }
+      if (!authored)
+         continue;
       gboolean exists = FALSE;
       for (guint j = 0; j < merged->link_count; j++) {
          const rr_ag_view_link_t *e = &merged->links[j];
@@ -21294,6 +21310,23 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       routing_connection_refused(src, dst, "No disconnect handler for this cable; existing route preserved");
       return FALSE;
    }
+   /* Core changes are asynchronous, but the user's deletion is immediate.
+    * Retire the matching persisted intent now; otherwise the next refresh
+    * can reactivate the old wire while a device is temporarily offline. */
+   rr_ag_view_link_t removed = *link;
+   routing_intent_remove(graph_snapshot, &removed);
+   if (removed.kind == RR_AG_NORMAL &&
+       (removed.dst_channels & (removed.dst_channels - 1u))) {
+      rr_ag_view_link_t remaining = removed;
+      unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+      remaining.dst_channels &= ~bit;
+      if (remaining.src_channels == RR_AG_CHANNEL_STEREO)
+         remaining.src_channels &= ~bit;
+      remaining.channels = remaining.src_channels;
+      if (remaining.dst_channels)
+         routing_intent_add(graph_snapshot, &remaining);
+   }
+   routing_blueprint_save(graph_snapshot);
    routing_queue();
 
    return TRUE;
