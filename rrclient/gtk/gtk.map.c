@@ -2020,15 +2020,20 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       const char *msg = (const char *)sqlite3_column_text(q, 5);
       char *excerpt = g_strndup(msg ? msg : "", 300);
       gint64 frequency = sqlite3_column_int64(q, 7);
+      char frequency_label[72];
+      if (frequency > 0)
+         g_snprintf(frequency_label,sizeof(frequency_label),"%.6f MHz (receiver dial)",(double)frequency/1000000.);
+      else
+         g_strlcpy(frequency_label,"Unknown (no upstream RF tuning metadata)",sizeof(frequency_label));
       g_free(details);
       details = g_strdup_printf("%s (%s)\n%s\n"
                                 "Latitude %.5f, longitude %.5f\n"
-                                "%s\nFrequency: %.6f MHz\nHeard: %s\nSource: %s\n\n%s",
+                                "%s\nFrequency: %s\nHeard: %s\nSource: %s\n\n%s",
                                 call, mode, aprs ? "APRS reported packet coordinates" : "Approximate Maidenhead grid center", lat, lon,
                                 aprs            ? "Packet position (not independently verified)"
                                 : grid && *grid ? grid
                                                 : "Grid unavailable",
-                                (double)frequency / 1000000., when, sqlite3_column_text(q, 8) ? (const char *)sqlite3_column_text(q, 8) : "Unknown", excerpt);
+                                frequency_label, when, sqlite3_column_text(q, 8) ? (const char *)sqlite3_column_text(q, 8) : "Unknown", excerpt);
       g_free(excerpt);
       g_free(when);
       if (dt) {
