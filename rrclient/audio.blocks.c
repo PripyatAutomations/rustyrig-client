@@ -1640,6 +1640,24 @@ void rr_audio_utility_source_format_changed(const char *source,
    if (!source || !*source) return;
    for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; i++) {
       utility_t *u = &utilities[i];
+      if (u->info.active && u->mixer && u->info.rate_auto &&
+          strchr("MTEPJ",u->info.kind) && format &&
+          format->format==RR_PCM_S16LE &&
+          (format->sample_rate_hz==16000 ||
+           format->sample_rate_hz==44100 ||
+           format->sample_rate_hz==48000)) {
+         for (unsigned j=0;j<RR_AUDIO_MIX_INPUT_MAX;j++) {
+            if (u->mix_masks[j] && !strcmp(u->mix_sources[j],source) &&
+                format->sample_rate_hz!=u->info.rate_hz) {
+               rr_audio_utility_request_t change={
+                  .action='P',.slot=i+1,.value=0.f
+               };
+               g_strlcpy(change.property,"rate_hz",sizeof(change.property));
+               rr_audio_utility_request(&change);
+               break;
+            }
+         }
+      }
       if (!u->info.active || u->mixer || u->info.kind == 'N' ||
           (u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)) continue;
       for (unsigned input = 0; input < 2; input++) {
@@ -2820,6 +2838,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       unsigned rate = 16000;
       bool auto_rate = (r->kind == 'R' || r->kind == 'Z' ||
+                        strchr("MTEPJ",r->kind) ||
                         strchr("FGSLVCYlbh",r->kind)) &&
                        r->value == 0.f;
       if (auto_rate) {
@@ -3178,6 +3197,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       g_snprintf(key, sizeof(key), "mix.%u", index);
       g_snprintf(value, sizeof(value), "%u:%s", mask, u->mix_sources[index]);
       util_save(slot, key, value);
+      if (u->info.rate_auto && strchr("MTEPJ",u->info.kind))
+         (void)util_mixer_rate_set(slot,0.f);
    } else if (r->action == 'I' || r->action == 'J') {
       if (rr_audio_utility_testgen(u->info.kind) ||
           !memchr(r->source, 0, sizeof(r->source))) {
@@ -4794,7 +4815,8 @@ void rr_audio_utility_init(void) {
       char *saved_rate = rrclient_database_setting_get(key);
       float rate = saved_rate ? (float)g_ascii_strtod(saved_rate, NULL) : 16000.f;
       if ((kind[0] == 'R' && (!saved_rate || !strcmp(saved_rate, "auto"))) ||
-           ((strchr("FGSLVCYlbh",kind[0]) || kind[0]=='Z') &&
+           ((strchr("FGSLVCYlbh",kind[0]) || kind[0]=='Z' ||
+              strchr("MTEPJ",kind[0])) &&
              saved_rate && !strcmp(saved_rate,"auto"))) {
          rate = 0.f;
       }
