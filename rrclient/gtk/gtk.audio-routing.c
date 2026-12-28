@@ -14621,7 +14621,7 @@ static void routing_compact_selector_sync(routing_compact_control_t *control) {
       char kind=0;
       const gboolean bound=routing_cvselect_target(control,&slot,&kind);
       const unsigned choices=bound ?
-         (kind=='Z' ? RR_AUDIO_SWITCH_OUTPUT_MAX : RR_AUDIO_SWITCH_INPUT_MAX) :
+         MAX(RR_AUDIO_SWITCH_OUTPUT_MAX, RR_AUDIO_SWITCH_INPUT_MAX) :
          10u;
       gtk_combo_box_text_append(combo,"0","Off");
       for(unsigned i=1;i<=choices;i++) {
@@ -14799,7 +14799,7 @@ static void routing_compact_selector_changed(GtkComboBox *combo, gpointer data) 
       unsigned slot = 0;
       char kind = 0;
       unsigned choices = routing_cvselect_target(control, &slot, &kind) ?
-         (kind == 'Z' ? RR_AUDIO_SWITCH_OUTPUT_MAX : RR_AUDIO_SWITCH_INPUT_MAX) : 10u;
+         MAX(RR_AUDIO_SWITCH_OUTPUT_MAX, RR_AUDIO_SWITCH_INPUT_MAX) : 10u;
       value = CLAMP(value, 0., (double)choices) * 10. / choices;
    }
    gtk_range_set_value(GTK_RANGE(control->value), value);
