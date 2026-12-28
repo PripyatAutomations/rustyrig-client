@@ -1285,14 +1285,13 @@ static gboolean routing_deleted_wire_matches(const routing_wire_delete_t *delete
            (link->src_channels & deleted->src_channels) == deleted->src_channels &&
            (link->dst_channels & deleted->dst_channels) == deleted->dst_channels : TRUE);
 }
-static void routing_delete_wire_record(const rr_audio_graph_snapshot_t *g,
+static void routing_delete_wire_record(const char *from, const char *to,
       const rr_ag_view_link_t *link, gint channel) {
-   if (!g || link->src >= g->node_count || link->dst >= g->node_count)
+   if (!from || !to || !link)
       return;
    routing_wire_delete_t *deleted = g_new0(routing_wire_delete_t, 1);
-   char from[64], to[64];
-   g_strlcpy(deleted->from, routing_wire_endpoint(&g->nodes[link->src], from), sizeof(deleted->from));
-   g_strlcpy(deleted->to, routing_wire_endpoint(&g->nodes[link->dst], to), sizeof(deleted->to));
+   g_strlcpy(deleted->from, from, sizeof(deleted->from));
+   g_strlcpy(deleted->to, to, sizeof(deleted->to));
    deleted->kind = link->kind;
    deleted->control_pin = link->control_pin;
    if (link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS) {
@@ -21446,7 +21445,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       return FALSE;
    /* Include the original graph identities, not current array indices,
     * since a request may already have refreshed or edited the graph. */
-   routing_delete_wire_record(graph_snapshot, &original, channel);
+   routing_delete_wire_record(src, dst, &original, channel);
    for (guint i = 0; i < graph_snapshot->link_count;) {
       rr_ag_view_link_t *link = &graph_snapshot->links[i];
       if (link->src >= graph_snapshot->node_count ||
