@@ -681,6 +681,26 @@ static bool retention_cap_rows(sqlite3 *db, const char *table, unsigned max) {
    sqlite3_finalize(q);
    return ok;
 }
+bool rr_map_store_clear_decodes(rr_map_store_t *store) {
+   if (!store || !store->spots)
+      return false;
+   sqlite3 *db = store->spots;
+   /* One transaction avoids leaving the map/feed out of sync if a write
+    * fails. SQLite settings and cached geography are deliberately untouched. */
+   if (!run(db, "BEGIN IMMEDIATE"))
+      return false;
+   if (!run(db, "DELETE FROM spots;"
+                "DELETE FROM observations;"
+                "DELETE FROM raw_decodes;")) {
+      (void)run(db, "ROLLBACK");
+      return false;
+   }
+   if (!run(db, "COMMIT")) {
+      (void)run(db, "ROLLBACK");
+      return false;
+   }
+   return true;
+}
 bool rr_map_store_prune(rr_map_store_t *store, int64_t now) {
    if (!store || !store->spots || now < 86400) {
       return false;
