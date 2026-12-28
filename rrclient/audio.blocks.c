@@ -41,6 +41,7 @@ typedef struct {
    /* Standalone noise source is module-owned when the SDK is present. */
    rr_audio_engine_t *mixer;
    bool mixer_running;
+   gint mix_rate_swapping; /* Suppress old/new callbacks during retune. */
    gint64 last_mix_input_us;
    GMutex mix_lock;
    int16_t mix_pcm[2][960];
@@ -1868,7 +1869,13 @@ static bool util_reaches(unsigned current, unsigned target, unsigned depth) {
  * the core timer; never enter graph routing from the mixer thread. */
 static void util_mix_output(const int16_t *pcm, size_t frames, void *user) {
    utility_t *u = user;
+   if (g_atomic_int_get(&u->mix_rate_swapping))
+      return;
    g_mutex_lock(&u->mix_lock);
+   if (g_atomic_int_get(&u->mix_rate_swapping)) {
+      g_mutex_unlock(&u->mix_lock);
+      return;
+   }
    size_t n = MIN(frames, (size_t)960);
    for (size_t i = 0; i < n; i++) {
       u->mix_pcm[0][i] = pcm[2 * i];
