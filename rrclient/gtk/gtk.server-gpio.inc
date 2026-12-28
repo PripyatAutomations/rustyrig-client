@@ -60,6 +60,70 @@ static void srvgpio_fill_lines(GtkComboBox *box,gpointer lines_combo) {
    }
    gtk_combo_box_set_active(GTK_COMBO_BOX(lines),0);
 }
+/* The kernel GPIO chip offset is the authoritative electrical identity.
+ * Never present it as a Raspberry Pi header/BCM pin number: those layouts
+ * require an explicit board mapping rather than an unsafe guess. */
+typedef struct {
+   GtkGrid *grid;
+   GtkComboBoxText *selection;
+} srvgpio_pin_picker_t;
+static void srvgpio_pin_selected(GtkToggleButton *button,gpointer user) {
+   srvgpio_pin_picker_t *picker=user;
+   if (!gtk_toggle_button_get_active(button)) return;
+   const char *offset=g_object_get_data(G_OBJECT(button),"gpio-line-offset");
+   if (offset)
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(picker->selection),offset);
+}
+static void srvgpio_pin_picker_refresh(GtkComboBox *combo,gpointer user) {
+   srvgpio_pin_picker_t *picker=user;
+   const char *chip=gtk_combo_box_get_active_id(combo);
+   GList *children=gtk_container_get_children(GTK_CONTAINER(picker->grid));
+   for (GList *p=children;p;p=p->next) gtk_widget_destroy(GTK_WIDGET(p->data));
+   g_list_free(children);
+   gtk_combo_box_text_remove_all(picker->selection);
+   if (!chip) return;
+   GSList *group=NULL;
+   guint ordinal=0;
+   gboolean picked=FALSE;
+   for (guint i=0;srvgpio_model.lines && i<srvgpio_model.lines->len;i++) {
+      const srvgpio_line_t *line=g_ptr_array_index(srvgpio_model.lines,i);
+      if (strcmp(chip,line->chip)) continue;
+      char *offset=g_strdup_printf("%u",line->offset);
+      char *text=g_strdup_printf("GPIO %u\\n%s%s",line->offset,
+                 line->name[0]?line->name:"(unnamed)",
+                 line->used?"\\nBUSY":"");
+      GtkWidget *button=gtk_radio_button_new_with_label(group,text);
+      group=gtk_radio_button_get_group(GTK_RADIO_BUTTON(button));
+      gtk_button_set_relief(GTK_BUTTON(button),GTK_RELIEF_NONE);
+      gtk_widget_set_tooltip_text(button,line->used ?
+          (line->consumer[0]?line->consumer:"Line already claimed") :
+          "Available kernel GPIO line; click to select");
+      gtk_widget_set_sensitive(button,!line->used);
+      gtk_widget_set_hexpand(button,TRUE);
+      gtk_widget_set_size_request(button,118,66);
+      g_object_set_data_full(G_OBJECT(button),"gpio-line-offset",g_strdup(offset),g_free);
+      gtk_grid_attach(picker->grid,button,(gint)(ordinal%4u),(gint)(ordinal/4u),1,1);
+      ordinal++;
+      if (!line->used) {
+         char *label=g_strdup_printf("GPIO %u (%s)",line->offset,line->name);
+         gtk_combo_box_text_append(picker->selection,offset,label);
+         g_free(label);
+         g_signal_connect(button,"toggled",G_CALLBACK(srvgpio_pin_selected),picker);
+         if (!picked) {
+            gtk_combo_box_set_active_id(GTK_COMBO_BOX(picker->selection),offset);
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button),TRUE);
+            picked=TRUE;
+         }
+      }
+      g_free(text);
+      g_free(offset);
+   }
+   if (!ordinal) {
+      GtkWidget *empty=gtk_label_new("No GPIO lines reported for this chip");
+      gtk_grid_attach(picker->grid,empty,0,0,4,1);
+   }
+   gtk_widget_show_all(GTK_WIDGET(picker->grid));
+}
 static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    if (!*audio_profile || g_strcmp0(audio_profile,selected())) return;
    if (!srvgpio_model.chips || !srvgpio_model.chips->len) {
@@ -67,7 +131,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
       audio_status_set("Requesting server GPIO inventory. Reopen Add > External when refreshed.");
       return;
    }
-   GtkWidget *dialog=gtk_dialog_new_with_buttons(existing?"GPIO Properties":"Add External GPIO",
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(existing?"GPIO Properties":"Select GPIO Chip and Line",
                    NULL,GTK_DIALOG_MODAL,"Cancel",GTK_RESPONSE_CANCEL,
                    existing?"Close":"Create",GTK_RESPONSE_OK,NULL);
    GtkWidget *grid=gtk_grid_new();
@@ -81,7 +145,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    GtkWidget *safe=gtk_check_button_new_with_label("Safe value = 1");
    const char *labels[]={"Block name","Server GPIO chip","GPIO line"};
    GtkWidget *fields[]={name,chip,line};
-   for (int i=0;i<3;i++) {
+   for (int i=0;i<(existing?3:2);i++) {
       GtkWidget *label=gtk_label_new(labels[i]);
       gtk_widget_set_halign(label,GTK_ALIGN_START);
       gtk_grid_attach(GTK_GRID(grid),label,0,i,1,1);
@@ -93,7 +157,25 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(chip),c->path,label);
       g_free(label);
    }
-   g_signal_connect(chip,"changed",G_CALLBACK(srvgpio_fill_lines),line);
+   srvgpio_pin_picker_t picker={0};
+   if (!existing) {
+      GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                     GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+      gtk_widget_set_size_request(scroll,-1,340);
+      picker.grid=GTK_GRID(gtk_grid_new());
+      picker.selection=GTK_COMBO_BOX_TEXT(line);
+      gtk_grid_set_column_spacing(picker.grid,5);
+      gtk_grid_set_row_spacing(picker.grid,5);
+      gtk_container_add(GTK_CONTAINER(scroll),GTK_WIDGET(picker.grid));
+      gtk_grid_attach(GTK_GRID(grid),scroll,0,2,2,1);
+      gtk_widget_set_tooltip_text(scroll,
+         "Chip-relative GPIO offsets, not physical header pin numbers");
+      g_signal_connect(chip,"changed",
+                       G_CALLBACK(srvgpio_pin_picker_refresh),&picker);
+   } else {
+      g_signal_connect(chip,"changed",G_CALLBACK(srvgpio_fill_lines),line);
+   }
    gtk_combo_box_set_active(GTK_COMBO_BOX(chip),0);
    if (existing) {
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(chip),existing->chip);
@@ -114,7 +196,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    gtk_grid_attach(GTK_GRID(grid),safe,1,5,1,1);
    GtkWidget *note=gtk_label_new(existing?
       "Existing mappings are protected from accidental reassignment. Remove and recreate to change a line.":
-      "Outputs start at the safe value. No hardware pin is changed until the server accepts this request.");
+      "Select an available GPIO by its chip-relative offset. Outputs start at the safe value; no pin changes before server authorization. Hardware pull-up/down requires provider support.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
    gtk_grid_attach(GTK_GRID(grid),note,0,6,2,1);
    if (existing) {
