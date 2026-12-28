@@ -17,6 +17,7 @@
 #include <rrclient/vrig.audio.h>
 #include <rrclient/rig.group.h>
 #include <rrclient/local.modem.h>
+#include <rrpb/provenance.h>
 #include <rrclient/modem.ui.h>
 #include <rrclient/receiver.connect.h>
 #include <rrclient/receiver.directory.h>
@@ -303,6 +304,116 @@ rrs_value_t *native_routing_graph(rrs_vm_t *vm,int argc,
    }
    g_free(snap);
    return list;
+}
+
+/* Script-facing RF provenance uses the same headless graph walker as native
+ * consumers. This constructs directed PCM dependencies from a core-owned
+ * immutable graph snapshot. Port labels and page coordinates are irrelevant.
+ *
+ * A host must publish explicit trunk/IC edges to the snapshot to make them
+ * traversable. We deliberately do not infer hidden remote topology from
+ * receiver URL, visual proximity or the currently selected VFO.
+ */
+rrs_value_t *native_pcm_provenance(rrs_vm_t *vm,int argc,
+   const rrs_value_t *const args[],void *user) {
+   const unsigned op=GPOINTER_TO_UINT(user); /* 0=status dict, 1=VFO id, 2=Hz */
+   if(argc!=1 || rrs_value_type(args[0])!=RRS_STRING ||
+      !*rrs_value_string(args[0])) {
+      rrs_vm_raise(vm,"pcm.provenance(stream_id), pcm.vfo(stream_id), pcm.frequency(stream_id)");
+      return NULL;
+   }
+   const char *requested=rrs_value_string(args[0]);
+   rr_audio_graph_snapshot_t *snap=g_new0(rr_audio_graph_snapshot_t,1);
+   if(!snap)return NULL;
+   g_mutex_lock(&script_pcm_graph_lock);
+   const gboolean ready=script_pcm_graph_ready;
+   if(ready)memcpy(snap,&script_pcm_graph_snapshot,sizeof(*snap));
+   g_mutex_unlock(&script_pcm_graph_lock);
+   if(!ready || snap->node_count>RR_AUDIO_GRAPH_MAX_NODES ||
+      snap->link_count>RR_AUDIO_GRAPH_MAX_LINKS) {
+      g_free(snap);
+      rrs_vm_raise(vm,"PCM graph not available; use routing.graph.ready()");
+      return NULL;
+   }
+   /* Some producers have a single graph stream identity; do not interpret
+    * a dangling textual socket as another stream, or accidentally trace a
+    * similarly prefixed block. */
+   guint destination=G_MAXUINT;
+   for(guint i=0;i<snap->node_count;i++) {
+      if(!strcmp(requested,snap->nodes[i].id)) {destination=i;break;}
+   }
+   if(destination==G_MAXUINT) {
+      g_free(snap);
+      return op?rrs_null():rrs_null();
+   }
+   const size_t max_edges=(size_t)snap->link_count+snap->node_count;
+   rrpb_provenance_edge *edges=g_new0(rrpb_provenance_edge,MAX(max_edges,1));
+   rrpb_provenance_origin *roots=g_new0(rrpb_provenance_origin,MAX((size_t)snap->node_count,1));
+   char (*vfo_ids)[128]=g_new0(char[128],MAX((size_t)snap->node_count,1));
+   if(!edges || !roots || !vfo_ids) {
+      g_free(vfo_ids);g_free(roots);g_free(edges);g_free(snap);return NULL;
+   }
+   size_t nedge=0,nroot=0;
+   for(guint i=0;i<snap->link_count;i++) {
+      const rr_ag_view_link_t *link=&snap->links[i];
+      if(link->src>=snap->node_count || link->dst>=snap->node_count ||
+         link->inactive || (link->kind!=RR_AG_NORMAL && link->kind!=RR_AG_BYPASS))
+         continue;
+      edges[nedge++]=(rrpb_provenance_edge){
+         .source={snap->nodes[link->src].id,"output"},
+         .target={snap->nodes[link->dst].id,"input"}};
+   }
+   for(guint i=0;i<snap->node_count;i++) {
+      const rr_ag_view_node_t *node=&snap->nodes[i];
+      if(node->type==RR_AG_SOURCE) {
+         uint64_t hz=0;
+         if(rr_local_modem_source_vfo(node->id,vfo_ids[nroot],
+                sizeof(vfo_ids[nroot]),&hz)) {
+            roots[nroot++]=(rrpb_provenance_origin){
+               .output={node->id,"output"},
+               .vfo_id=vfo_ids[nroot],.dial_hz=hz};
+         }
+      } else if(node->pcm_output || node->type==RR_AG_PROCESSOR ||
+                node->type==RR_AG_MIXER) {
+         edges[nedge++]=(rrpb_provenance_edge){
+            .source={node->id,"input"},.target={node->id,"output"}};
+      }
+   }
+   const rrpb_provenance_result result=rrpb_provenance_trace(
+      edges,nedge,roots,nroot,(rrpb_provenance_endpoint){snap->nodes[destination].id,
+         snap->nodes[destination].type==RR_AG_SOURCE?"output":"input"},0);
+   const char *status=result.status==RRPB_PROVENANCE_UNIQUE?"unique":
+      result.status==RRPB_PROVENANCE_AMBIGUOUS?"ambiguous":
+      result.status==RRPB_PROVENANCE_CYCLE?"cycle":
+      result.status==RRPB_PROVENANCE_LIMIT?"limit":
+      result.status==RRPB_PROVENANCE_UNRESOLVED?"unresolved":
+      result.status==RRPB_PROVENANCE_INVALID?"invalid":"unknown";
+   rrs_value_t *out=NULL;
+   if(op==1)
+      out=result.status==RRPB_PROVENANCE_UNIQUE && result.vfo_id?
+         rrs_string(result.vfo_id):rrs_null();
+   else if(op==2)
+      out=result.status==RRPB_PROVENANCE_UNIQUE && result.dial_hz?
+         rrs_integer((int64_t)result.dial_hz):rrs_null();
+   else {
+      out=rrs_dictionary();
+      if(out) {
+         script_graph_put(out,"requested",rrs_string(requested));
+         script_graph_put(out,"status",rrs_string(status));
+         script_graph_put(out,"vfo",result.status==RRPB_PROVENANCE_UNIQUE &&
+            result.vfo_id?rrs_string(result.vfo_id):rrs_null());
+         script_graph_put(out,"frequency_hz",result.status==RRPB_PROVENANCE_UNIQUE &&
+            result.dial_hz?rrs_integer((int64_t)result.dial_hz):rrs_null());
+         script_graph_put(out,"origins_found",rrs_integer(result.origins_found));
+         script_graph_put(out,"visited",rrs_integer(result.visited));
+         script_graph_put(out,"unresolved_leaves",rrs_integer(result.unresolved_leaves));
+         script_graph_put(out,"complete",rrs_boolean(
+            result.status==RRPB_PROVENANCE_UNIQUE));
+         script_graph_put(out,"ptt_authorized",rrs_boolean(FALSE));
+      }
+   }
+   g_free(vfo_ids);g_free(roots);g_free(edges);g_free(snap);
+   return out;
 }
 
 /* Read-only candidate origins, never a claim of verified RF provenance.
