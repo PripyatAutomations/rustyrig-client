@@ -63,6 +63,7 @@ static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
 #define MODEM_SERIAL_WRITE_FD(worker) ((worker).serial_fd)
 #endif
 #include <rrclient/audio.h>
+#include <rrclient/audio.blocks.h>
 #include <librustyrig/audio.engine.h>
 #include <rrclient/objects.h>
 #include <rrclient/local.bridge.h>
