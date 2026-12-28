@@ -1328,11 +1328,16 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
    }
    char *created=map_marker_time(m->created_at);
    char *heard=map_marker_time(m->last_decoded_at);
+   char freq[72];
+   if(m->frequency_hz)
+      g_snprintf(freq,sizeof(freq),"%.6f MHz",(double)m->frequency_hz/1000000.);
+   else
+      g_strlcpy(freq,"Unknown",sizeof(freq));
    char *body=g_strdup_printf("%s%s%s\n%s: %.6f°, %.6f°\n"
-      "Created: %s\nLast decoded: %s%s%s",
+      "RF dial: %s\nCreated: %s\nLast decoded: %s%s%s",
       m->name,m->callsign[0]?" / ":"",m->callsign,
-      m->grid[0]?"Grid center":"Saved coordinates",m->lat,m->lon,
-      created,heard,m->note[0]?"\nNote: ":"",m->note);
+      m->grid[0]?"Grid / coordinates":"Coordinates",m->lat,m->lon,
+      freq,created,heard,m->note[0]?"\nNote: ":"",m->note);
    g_free(created);g_free(heard);
    gtk_tooltip_set_text(tooltip, body);
    g_free(body);
@@ -1388,11 +1393,16 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
    }
    char *created=map_marker_time(marker->created_at);
    char *heard=map_marker_time(marker->last_decoded_at);
+   char dial[72];
+   if(marker->frequency_hz)
+      g_snprintf(dial,sizeof(dial),"%.6f MHz",(double)marker->frequency_hz/1000000.);
+   else
+      g_strlcpy(dial,"Unknown",sizeof(dial));
    char *provenance=g_strdup_printf(
       "Source: %s · Mode: %s · RF dial: %s\nCreated: %s\nLast decoded: %s",
       marker->source[0]?marker->source:"Manual",
       marker->mode[0]?marker->mode:"—",
-      marker->frequency_hz?"Known":"Unknown",created,heard);
+      dial,created,heard);
    GtkWidget *meta=gtk_label_new(provenance);
    gtk_label_set_xalign(GTK_LABEL(meta),0.);
    gtk_label_set_line_wrap(GTK_LABEL(meta),TRUE);
