@@ -236,7 +236,8 @@ static void map_watch_event(const char *event,const char *data,
 }
 
 #define MAP_LAYERS_KEY "map.layers.v1"
-#define MAP_LAYERS_REFRESH_KEY "map.layers.refresh.v1"
+#define MAP_LAYERS_REFRESH_KEY "map.layers.refresh.v2"
+#define MAP_LAYERS_REFRESH_LEGACY_KEY "map.layers.refresh.v1"
 #define MAP_AURORA_MIN_REFRESH 15u
 #define MAP_AURORA_MAX_REFRESH (24u * 60u)
 #define MAP_USER_MARKERS_KEY "map.user-markers.v1"
@@ -3330,9 +3331,11 @@ static void map_layers_save(MapView *v) {
    (void)rrclient_database_setting_set(MAP_LAYERS_KEY,str->str);
    g_string_free(str,TRUE);
    /* Stable identifiers rather than row order so reordering preserves cadence. */
-   gchar *refresh=g_strdup_printf("%u",v->layer_refresh_min[MAP_AURORA]);
-   (void)rrclient_database_setting_set(MAP_LAYERS_REFRESH_KEY,refresh);
-   g_free(refresh);
+   GString *refresh=g_string_new(NULL);
+   for(guint id=0;id<MAP_LAYER_COUNT;id++)
+      g_string_append_printf(refresh,"%u:%u;",id,v->layer_refresh_min[id]);
+   (void)rrclient_database_setting_set(MAP_LAYERS_REFRESH_KEY,refresh->str);
+   g_string_free(refresh,TRUE);
 }
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
@@ -3370,13 +3373,25 @@ static void map_layers_load(MapView *v) {
    }
    gchar *refresh=rrclient_database_setting_get(MAP_LAYERS_REFRESH_KEY);
    if(refresh) {
-      char *end=NULL;
-      errno=0;
-      unsigned long minutes=strtoul(refresh,&end,10);
-      if(!errno && end!=refresh && !*end && minutes>=MAP_AURORA_MIN_REFRESH &&
-         minutes<=MAP_AURORA_MAX_REFRESH)
-         v->layer_refresh_min[MAP_AURORA]=(guint)minutes;
-      g_free(refresh);
+      gchar **rows=g_strsplit(refresh,";",MAP_LAYER_COUNT+1);
+      for(guint i=0;rows[i];i++) {
+         guint id=0,mins=0;char extra=0;
+         if(sscanf(rows[i],"%u:%u%c",&id,&mins,&extra)==2 &&
+            id<MAP_LAYER_COUNT && map_layer_refresh_floor(id) &&
+            mins>=map_layer_refresh_floor(id) && mins<=MAP_AURORA_MAX_REFRESH)
+            v->layer_refresh_min[id]=mins;
+      }
+      g_strfreev(rows);g_free(refresh);
+   } else {
+      refresh=rrclient_database_setting_get(MAP_LAYERS_REFRESH_LEGACY_KEY);
+      if(refresh) {
+         char *end=NULL;errno=0;
+         unsigned long mins=strtoul(refresh,&end,10);
+         if(!errno && end!=refresh && !*end &&
+            mins>=MAP_AURORA_MIN_REFRESH && mins<=MAP_AURORA_MAX_REFRESH)
+            v->layer_refresh_min[MAP_AURORA]=(guint)mins;
+         g_free(refresh);
+      }
    }
    v->enabled[0]=v->layer_visible[MAP_LAND110];
    v->enabled[1]=v->layer_visible[MAP_LAND50];
@@ -3413,10 +3428,10 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
 }
 static void map_layer_refresh_changed(GtkSpinButton *spin,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
-   if(id!=MAP_AURORA)return; /* Other current layers are local/event-driven. */
-   map_view.layer_refresh_min[MAP_AURORA]=(guint)CLAMP(
+   if(id>=MAP_LAYER_COUNT || !map_layer_refresh_floor(id))return;
+   map_view.layer_refresh_min[id]=(guint)CLAMP(
       gtk_spin_button_get_value_as_int(spin),
-      (int)MAP_AURORA_MIN_REFRESH,(int)MAP_AURORA_MAX_REFRESH);
+      (int)map_layer_refresh_floor(id),(int)MAP_AURORA_MAX_REFRESH);
    map_layers_save(&map_view);
 }
 static void map_layer_opacity_changed(GtkRange *scale,gpointer user) {
