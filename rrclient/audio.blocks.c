@@ -380,7 +380,8 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    }
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1,
         rr_audio_utility_testgen(info.kind) || info.kind=='N' ||
-        info.kind=='Z' || strchr("FGSLVCYlbh",info.kind), false);
+        info.kind=='Z' || strchr("MTEP",info.kind) ||
+        strchr("FGSLVCYlbh",info.kind), false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    if (rr_audio_utility_testgen(info.kind)) {
       const rr_testgen_kind_t kind = rr_audio_utility_testgen_kind(info.kind);
@@ -3299,8 +3300,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
    } else if (r->action == 'P') {
       if(!strcmp(r->property,"rate_hz") &&
          (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='N' ||
-          u->info.kind=='Z' || rr_audio_utility_testgen(u->info.kind))) {
-         const bool changed=u->info.kind=='Z' ?
+          u->info.kind=='Z' || strchr("MTEP",u->info.kind) ||
+          rr_audio_utility_testgen(u->info.kind))) {
+         const bool changed=strchr("MTEP",u->info.kind) ?
+            util_mixer_rate_set(slot,r->value) :
+            u->info.kind=='Z' ?
             util_output_switch_rate_set(slot,r->value) :
             rr_audio_utility_testgen(u->info.kind) ?
             util_generator_rate_set(slot,r->value) :
