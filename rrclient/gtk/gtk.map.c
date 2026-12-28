@@ -1538,6 +1538,20 @@ static void map_user_marker_delete(GtkMenuItem *item, gpointer unused) {
       if (strcmp(m->uuid, uuid)) {
          continue;
       }
+      GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
+      GtkWidget *dialog=gtk_message_dialog_new(
+         GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_QUESTION,GTK_BUTTONS_NONE,
+         "Clear saved marker %s?",m->name);
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+         "This removes the persistent name, notes and timestamps. "
+         "The original decoder history is not changed.");
+      gtk_dialog_add_buttons(GTK_DIALOG(dialog),"_Cancel",GTK_RESPONSE_CANCEL,
+                             "_Clear Marker",GTK_RESPONSE_ACCEPT,NULL);
+      const gint answer=gtk_dialog_run(GTK_DIALOG(dialog));
+      gtk_widget_destroy(dialog);
+      if(answer!=GTK_RESPONSE_ACCEPT)return;
       g_ptr_array_remove_index(map_view.user_markers, i);
       map_user_markers_save();
       if (map_view.canvas) {
