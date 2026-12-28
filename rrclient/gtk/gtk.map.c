@@ -30,7 +30,8 @@
 #include <time.h>
 
 typedef struct {
-   char uuid[40], grid[9], name[128], callsign[32], note[1024];
+   char uuid[40], grid[9], name[128], callsign[32], note[1024], mode[32], source[128];
+   guint64 frequency_hz;
    double lat, lon;
    gint64 created_at, last_decoded_at;
    GdkRGBA color;
@@ -222,6 +223,9 @@ static void map_user_markers_save(void) {
       g_key_file_set_string(key, m->uuid, "name", m->name);
        g_key_file_set_string(key, m->uuid, "callsign", m->callsign);
        g_key_file_set_string(key, m->uuid, "note", m->note);
+      g_key_file_set_string(key,m->uuid,"mode",m->mode);
+      g_key_file_set_string(key,m->uuid,"source",m->source);
+      g_key_file_set_uint64(key,m->uuid,"frequency_hz",m->frequency_hz);
       g_key_file_set_int64(key,m->uuid,"created_at",m->created_at);
       g_key_file_set_int64(key,m->uuid,"last_decoded_at",m->last_decoded_at);
       g_key_file_set_double(key, m->uuid, "lat", m->lat);
@@ -278,16 +282,23 @@ static void map_user_markers_load(void) {
          char *color = g_key_file_get_string(key, groups[i], "color", NULL);
          char *call = g_key_file_get_string(key, groups[i], "callsign", NULL);
          char *note = g_key_file_get_string(key, groups[i], "note", NULL);
+         char *mode=g_key_file_get_string(key,groups[i],"mode",NULL);
+         char *source=g_key_file_get_string(key,groups[i],"source",NULL);
          rr_map_bounds_t bounds;
          const gboolean has_grid=grid && strlen(grid)<sizeof(m->grid) && rr_map_grid_bounds(grid,&bounds);
          const double lat=g_key_file_get_double(key,groups[i],"lat",NULL);
          const double lon=g_key_file_get_double(key,groups[i],"lon",NULL);
-         const gboolean valid_coords=isfinite(lat) && isfinite(lon) && lat>=-90. && lat<=90. && lon>=-180. && lon<=180.;
+         const gboolean valid_coords=g_key_file_has_key(key,groups[i],"lat",NULL) &&
+                    g_key_file_has_key(key,groups[i],"lon",NULL) &&
+                    isfinite(lat) && isfinite(lon) && lat>=-90. && lat<=90. && lon>=-180. && lon<=180.;
          if ((has_grid || valid_coords) && g_uuid_string_is_valid(groups[i])) {
             g_strlcpy(m->uuid, groups[i], sizeof(m->uuid));
             g_strlcpy(m->grid,has_grid?grid:"",sizeof(m->grid));
             g_strlcpy(m->callsign,call?call:"",sizeof(m->callsign));
             g_strlcpy(m->note,note?note:"",sizeof(m->note));
+            g_strlcpy(m->mode,mode?mode:"",sizeof(m->mode));
+            g_strlcpy(m->source,source?source:"",sizeof(m->source));
+            m->frequency_hz=g_key_file_get_uint64(key,groups[i],"frequency_hz",NULL);
             m->created_at=g_key_file_get_int64(key,groups[i],"created_at",NULL);
             m->last_decoded_at=g_key_file_get_int64(key,groups[i],"last_decoded_at",NULL);
             g_strlcpy(m->name,name && *name ? name : has_grid ? grid : "Saved marker",sizeof(m->name));
@@ -305,6 +316,8 @@ static void map_user_markers_load(void) {
          g_free(color);
          g_free(call);
          g_free(note);
+         g_free(mode);
+         g_free(source);
       }
       g_strfreev(groups);
    }
