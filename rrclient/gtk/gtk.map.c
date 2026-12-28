@@ -60,6 +60,9 @@ typedef struct {
    gboolean enabled[2], grid, cq_only, hide_unlocated, aprs_positions, aprs_trails;
    gboolean layer_visible[MAP_LAYER_COUNT];
    guint layer_opacity[MAP_LAYER_COUNT], layer_order[MAP_LAYER_COUNT], active_layer;
+   guint layer_refresh_min[MAP_LAYER_COUNT]; /* 0: locally computed / event driven */
+   gint64 aurora_last_attempt;
+   gboolean aurora_fetching;
    GtkWidget *layer_list;
    GtkWidget *aurora_status;
    cairo_surface_t *aurora_surface;
@@ -202,6 +205,9 @@ static void map_watch_event(const char *event,const char *data,
 }
 
 #define MAP_LAYERS_KEY "map.layers.v1"
+#define MAP_LAYERS_REFRESH_KEY "map.layers.refresh.v1"
+#define MAP_AURORA_MIN_REFRESH 15u
+#define MAP_AURORA_MAX_REFRESH (24u * 60u)
 #define MAP_USER_MARKERS_KEY "map.user-markers.v1"
 #define MAP_SAVED_MARKERS_LAYER_KEY "map.saved-markers.visible"
 #define MAP_LEGEND_SETTINGS_KEY "map.legend.v1"
@@ -1015,6 +1021,7 @@ static void map_aurora_received(GObject *source,GAsyncResult *result,gpointer un
    GError *error=NULL;
    gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source),result,
                                                    &body,&err_text,&error);
+   map_view.aurora_fetching=FALSE;
    if(ok && g_subprocess_get_successful(G_SUBPROCESS(source)) && body &&
       map_aurora_parse(&map_view,body,strlen(body))) {
       gchar *path=map_aurora_cache_path();
@@ -1035,8 +1042,15 @@ static gboolean map_aurora_refresh(gpointer unused) {
    (void)unused;
    /* Poll only when requested, and don't refetch a fresh local cache on
     * every startup. This also bounds WAN requests from offline clients. */
-   if(!map_view.layer_visible[MAP_AURORA])return G_SOURCE_CONTINUE;
-   if(map_view.aurora_updated>0 && (gint64)time(NULL)-map_view.aurora_updated<900)
+   MapView *v=&map_view;
+   if(!v->layer_visible[MAP_AURORA] || v->aurora_fetching)
+      return G_SOURCE_CONTINUE;
+   gint64 now=(gint64)time(NULL);
+   gint64 interval=(gint64)v->layer_refresh_min[MAP_AURORA]*60;
+   /* Never schedule more often than the user-selected minimum, including
+    * after failed HTTP attempts. A recent validated cache also counts. */
+   if((v->aurora_last_attempt && now-v->aurora_last_attempt<interval) ||
+      (v->aurora_updated && now-v->aurora_updated<interval))
       return G_SOURCE_CONTINUE;
    if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
    GError *error=NULL;
@@ -1046,6 +1060,8 @@ static gboolean map_aurora_refresh(gpointer unused) {
    GSubprocess *process=g_subprocess_newv(argv,
       G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
    if(process) {
+      v->aurora_fetching=TRUE;
+      v->aurora_last_attempt=now;
       g_subprocess_communicate_utf8_async(process,NULL,NULL,map_aurora_received,NULL);
       g_object_unref(process);
    } else {
@@ -3230,6 +3246,10 @@ static void map_layers_save(MapView *v) {
    }
    (void)rrclient_database_setting_set(MAP_LAYERS_KEY,str->str);
    g_string_free(str,TRUE);
+   /* Stable identifiers rather than row order so reordering preserves cadence. */
+   gchar *refresh=g_strdup_printf("%u",v->layer_refresh_min[MAP_AURORA]);
+   (void)rrclient_database_setting_set(MAP_LAYERS_REFRESH_KEY,refresh);
+   g_free(refresh);
 }
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
@@ -3237,6 +3257,7 @@ static void map_layers_load(MapView *v) {
       v->layer_visible[i]=i!=MAP_AURORA;
       v->layer_opacity[i]=100;
    }
+   v->layer_refresh_min[MAP_AURORA]=MAP_AURORA_MIN_REFRESH;
    v->layer_opacity[MAP_GRID]=80;
    v->layer_opacity[MAP_AURORA]=75;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
@@ -3262,6 +3283,16 @@ static void map_layers_load(MapView *v) {
       }
       g_strfreev(parts);
       g_free(saved);
+   }
+   gchar *refresh=rrclient_database_setting_get(MAP_LAYERS_REFRESH_KEY);
+   if(refresh) {
+      char *end=NULL;
+      errno=0;
+      unsigned long minutes=strtoul(refresh,&end,10);
+      if(!errno && end!=refresh && !*end && minutes>=MAP_AURORA_MIN_REFRESH &&
+         minutes<=MAP_AURORA_MAX_REFRESH)
+         v->layer_refresh_min[MAP_AURORA]=(guint)minutes;
+      g_free(refresh);
    }
    v->enabled[0]=v->layer_visible[MAP_LAND110];
    v->enabled[1]=v->layer_visible[MAP_LAND50];
@@ -3295,6 +3326,14 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
    map_layers_apply(&map_view);
    if(id==MAP_AURORA && !previous && map_view.layer_visible[id])
       (void)map_aurora_refresh(NULL);
+}
+static void map_layer_refresh_changed(GtkSpinButton *spin,gpointer user) {
+   guint id=GPOINTER_TO_UINT(user);
+   if(id!=MAP_AURORA)return; /* Other current layers are local/event-driven. */
+   map_view.layer_refresh_min[MAP_AURORA]=(guint)CLAMP(
+      gtk_spin_button_get_value_as_int(spin),
+      (int)MAP_AURORA_MIN_REFRESH,(int)MAP_AURORA_MAX_REFRESH);
+   map_layers_save(&map_view);
 }
 static void map_layer_opacity_changed(GtkRange *scale,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
@@ -3335,6 +3374,24 @@ static void map_layers_rebuild(MapView *v) {
       gtk_range_set_value(GTK_RANGE(scale),v->layer_opacity[id]);
       g_signal_connect(scale,"value-changed",G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(row),scale,TRUE,TRUE,0);
+      if(id==MAP_AURORA) {
+         GtkWidget *refresh=gtk_spin_button_new_with_range(
+            MAP_AURORA_MIN_REFRESH,MAP_AURORA_MAX_REFRESH,5);
+         gtk_spin_button_set_value(GTK_SPIN_BUTTON(refresh),
+                                  v->layer_refresh_min[id]);
+         gtk_widget_set_tooltip_text(refresh,
+            "Minimum minutes between NOAA requests; enforced even after failures.");
+         g_signal_connect(refresh,"value-changed",
+                          G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
+         gtk_box_pack_start(GTK_BOX(row),refresh,FALSE,FALSE,0);
+         GtkWidget *unit=gtk_label_new("min");
+         gtk_box_pack_start(GTK_BOX(row),unit,FALSE,FALSE,0);
+      } else {
+         GtkWidget *local=gtk_label_new("Local");
+         gtk_widget_set_tooltip_text(local,
+            "Offline geography or event-driven data; no upstream refresh interval.");
+         gtk_box_pack_start(GTK_BOX(row),local,FALSE,FALSE,0);
+      }
       for(guint n=0;n<2;n++) {
          GtkWidget *move=gtk_button_new_with_label(n?"▼":"▲");
          gtk_widget_set_sensitive(move,n?position+1<MAP_LAYER_COUNT:position>0);
