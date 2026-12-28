@@ -124,6 +124,12 @@ static void srvgpio_pin_picker_refresh(GtkComboBox *combo,gpointer user) {
    }
    gtk_widget_show_all(GTK_WIDGET(picker->grid));
 }
+static void srvgpio_output_direction_changed(GtkToggleButton *output,gpointer selector) {
+   GtkWidget *bias=GTK_WIDGET(selector);
+   const gboolean is_output=gtk_toggle_button_get_active(output);
+   gtk_widget_set_sensitive(bias,!is_output);
+   if (is_output) gtk_combo_box_set_active_id(GTK_COMBO_BOX(bias),"0");
+}
 static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    if (!*audio_profile || g_strcmp0(audio_profile,selected())) return;
    if (!srvgpio_model.chips || !srvgpio_model.chips->len) {
@@ -143,6 +149,13 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    GtkWidget *output=gtk_check_button_new_with_label("Output (otherwise input)");
    GtkWidget *invert=gtk_check_button_new_with_label("Active-low");
    GtkWidget *safe=gtk_check_button_new_with_label("Safe value = 1");
+   GtkWidget *bias=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(bias),"0","As-is (default)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(bias),"1","Pull-up");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(bias),"2","Pull-down");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(bias),"3","Bias disabled");
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(bias),"0");
+   g_signal_connect(output,"toggled",G_CALLBACK(srvgpio_output_direction_changed),bias);
    const char *labels[]={"Block name","Server GPIO chip","GPIO line"};
    GtkWidget *fields[]={name,chip,line};
    for (int i=0;i<(existing?3:2);i++) {
@@ -194,25 +207,33 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    gtk_grid_attach(GTK_GRID(grid),output,1,3,1,1);
    gtk_grid_attach(GTK_GRID(grid),invert,1,4,1,1);
    gtk_grid_attach(GTK_GRID(grid),safe,1,5,1,1);
+   GtkWidget *bias_label=gtk_label_new("Input bias");
+   gtk_widget_set_halign(bias_label,GTK_ALIGN_START);
+   gtk_grid_attach(GTK_GRID(grid),bias_label,0,6,1,1);
+   gtk_grid_attach(GTK_GRID(grid),bias,1,6,1,1);
    GtkWidget *note=gtk_label_new(existing?
       "Existing mappings are protected from accidental reassignment. Remove and recreate to change a line.":
-      "Select an available GPIO by its chip-relative offset. Outputs start at the safe value; no pin changes before server authorization. Hardware pull-up/down requires provider support.");
+      "Select an available GPIO by chip-relative offset. Outputs start at their safe value; the server validates input pull bias when claiming the line.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
-   gtk_grid_attach(GTK_GRID(grid),note,0,6,2,1);
+   gtk_grid_attach(GTK_GRID(grid),note,0,7,2,1);
    if (existing) {
       gtk_entry_set_text(GTK_ENTRY(name),existing->id);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(output),existing->output);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(invert),existing->active_low);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(safe),existing->safe);
+      gchar *saved_bias=g_strdup_printf("%u",existing->bias);
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(bias),saved_bias);
+      g_free(saved_bias);
       GtkWidget *state=gtk_label_new(existing->fault?"FAULT":!existing->online?"OFFLINE":
                              !existing->observed?"Value unknown":existing->value?"HIGH":"LOW");
-      gtk_grid_attach(GTK_GRID(grid),state,1,7,1,1);
+      gtk_grid_attach(GTK_GRID(grid),state,1,8,1,1);
       gtk_widget_set_sensitive(name,FALSE);
       gtk_widget_set_sensitive(chip,FALSE);
       gtk_widget_set_sensitive(line,FALSE);
       gtk_widget_set_sensitive(output,FALSE);
       gtk_widget_set_sensitive(invert,FALSE);
       gtk_widget_set_sensitive(safe,FALSE);
+      gtk_widget_set_sensitive(bias,FALSE);
    }
    gtk_widget_show_all(dialog);
    if (gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_OK && !existing) {
@@ -228,6 +249,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
          dict_add_bool(arg,"output",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(output)));
          dict_add_bool(arg,"active_low",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(invert)));
          dict_add_bool(arg,"safe",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(safe)));
+         dict_add(arg,"bias",gtk_combo_box_get_active_id(GTK_COMBO_BOX(bias)) ?: "0");
          char *json=dict2json(arg);
          if (!srvgpio_send("gpio-configure",json)) {
             audio_status_set("Unable to send server GPIO configuration");
