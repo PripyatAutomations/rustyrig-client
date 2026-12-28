@@ -1301,6 +1301,140 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
    g_free(body);
    return TRUE;
 }
+/* A persistent marker is an operator annotation, not a decode. Editing
+ * its coordinates or name must never rewrite the historical RX event. */
+static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
+   if(!marker) return FALSE;
+   GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
+   GtkWidget *dlg=gtk_dialog_new_with_buttons(creating?"Save decoded marker":"Edit saved marker",
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dlg),420,420);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),8);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),grid,TRUE,TRUE,0);
+   const char *titles[]={"Name","Callsign","Maidenhead locator","Latitude","Longitude","Notes"};
+   GtkWidget *name=gtk_entry_new(),*call=gtk_entry_new(),*locator=gtk_entry_new();
+   GtkWidget *lat=gtk_spin_button_new_with_range(-90.,90.,.000001);
+   GtkWidget *lon=gtk_spin_button_new_with_range(-180.,180.,.000001);
+   GtkWidget *note=gtk_text_view_new();
+   gtk_entry_set_max_length(GTK_ENTRY(name),127);
+   gtk_entry_set_max_length(GTK_ENTRY(call),31);
+   gtk_entry_set_max_length(GTK_ENTRY(locator),8);
+   gtk_entry_set_text(GTK_ENTRY(name),marker->name);
+   gtk_entry_set_text(GTK_ENTRY(call),marker->callsign);
+   gtk_entry_set_text(GTK_ENTRY(locator),marker->grid);
+   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(lat),6);
+   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(lon),6);
+   gtk_spin_button_set_value(GTK_SPIN_BUTTON(lat),marker->lat);
+   gtk_spin_button_set_value(GTK_SPIN_BUTTON(lon),marker->lon);
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(note),GTK_WRAP_WORD_CHAR);
+   gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(note)),marker->note,-1);
+   GtkWidget *inputs[]={name,call,locator,lat,lon,note};
+   for(guint i=0;i<G_N_ELEMENTS(inputs);i++) {
+      GtkWidget *label=gtk_label_new(titles[i]);
+      gtk_label_set_xalign(GTK_LABEL(label),0.);
+      gtk_widget_set_halign(label,GTK_ALIGN_START);
+      gtk_grid_attach(GTK_GRID(grid),label,0,(gint)i,1,1);
+      if(i==5) {
+         GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+         gtk_widget_set_size_request(scroll,320,100);
+         gtk_container_add(GTK_CONTAINER(scroll),note);
+         gtk_grid_attach(GTK_GRID(grid),scroll,1,(gint)i,1,1);
+      } else {
+         gtk_widget_set_hexpand(inputs[i],TRUE);
+         gtk_grid_attach(GTK_GRID(grid),inputs[i],1,(gint)i,1,1);
+      }
+   }
+   char *created=map_marker_time(marker->created_at);
+   char *heard=map_marker_time(marker->last_decoded_at);
+   char *provenance=g_strdup_printf(
+      "Source: %s · Mode: %s · RF dial: %s\nCreated: %s\nLast decoded: %s",
+      marker->source[0]?marker->source:"Manual",
+      marker->mode[0]?marker->mode:"—",
+      marker->frequency_hz?"Known":"Unknown",created,heard);
+   GtkWidget *meta=gtk_label_new(provenance);
+   gtk_label_set_xalign(GTK_LABEL(meta),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(meta),TRUE);
+   gtk_grid_attach(GTK_GRID(grid),meta,0,6,2,1);
+   g_free(created);g_free(heard);g_free(provenance);
+   gtk_widget_show_all(dlg);
+   gboolean saved=FALSE;
+   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT) {
+      char *label=g_strdup(gtk_entry_get_text(GTK_ENTRY(name)));
+      char *callsign=g_strdup(gtk_entry_get_text(GTK_ENTRY(call)));
+      char *square=g_strdup(gtk_entry_get_text(GTK_ENTRY(locator)));
+      g_strstrip(label);g_strstrip(callsign);g_strstrip(square);
+      GtkTextBuffer *buf=gtk_text_view_get_buffer(GTK_TEXT_VIEW(note));
+      GtkTextIter first,last;
+      gtk_text_buffer_get_bounds(buf,&first,&last);
+      char *memo=gtk_text_buffer_get_text(buf,&first,&last,FALSE);
+      rr_map_bounds_t bounds={0};
+      gboolean valid=!!*label && g_utf8_validate(label,-1,NULL) &&
+          g_utf8_validate(memo,-1,NULL) && strlen(memo)<sizeof(marker->note) &&
+          (!*square || rr_map_grid_bounds(square,&bounds));
+      if(valid && (!creating || (map_view.user_markers &&
+                     map_view.user_markers->len<MAP_USER_MARKER_LIMIT))) {
+         g_strlcpy(marker->name,label,sizeof(marker->name));
+         g_strlcpy(marker->callsign,callsign,sizeof(marker->callsign));
+         g_strlcpy(marker->grid,square,sizeof(marker->grid));
+         g_strlcpy(marker->note,memo,sizeof(marker->note));
+         marker->lat=gtk_spin_button_get_value(GTK_SPIN_BUTTON(lat));
+         marker->lon=gtk_spin_button_get_value(GTK_SPIN_BUTTON(lon));
+         if(creating) {
+            MapUserMarker *copy=g_new0(MapUserMarker,1);
+            *copy=*marker;
+            char *id=g_uuid_string_random();
+            g_strlcpy(copy->uuid,id,sizeof(copy->uuid));
+            g_free(id);
+            if(!copy->created_at)copy->created_at=(gint64)time(NULL);
+            g_ptr_array_add(map_view.user_markers,copy);
+         }
+         map_user_markers_save();
+         if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+         saved=TRUE;
+      } else {
+         GtkWidget *err=gtk_message_dialog_new(GTK_WINDOW(dlg),GTK_DIALOG_MODAL,
+            GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+            "Invalid name, locator, note, or saved-marker limit reached.");
+         gtk_dialog_run(GTK_DIALOG(err));
+         gtk_widget_destroy(err);
+      }
+      g_free(label);g_free(callsign);g_free(square);g_free(memo);
+   }
+   gtk_widget_destroy(dlg);
+   return saved;
+}
+static void map_saved_marker_edit_clicked(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *uuid=g_object_get_data(G_OBJECT(item),"map-marker-id");
+   MapUserMarker *m=map_user_marker_find(uuid);
+   if(m) (void)map_saved_marker_edit(m,FALSE);
+}
+static void map_callsign_lookup(const char *call) {
+   if(!call || !*call || strlen(call)>24) return;
+   for(const char *p=call;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='/')return;
+   char *escaped=g_uri_escape_string(call,"/",TRUE);
+   char *url=g_strdup_printf("https://www.qrz.com/db/%s",escaped);
+   GError *error=NULL;
+   GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
+   if(!gtk_show_uri_on_window(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,url,
+                              GDK_CURRENT_TIME,&error)) {
+      g_warning("Map callsign lookup: %s",error?error->message:"Unable to open URL");
+      g_clear_error(&error);
+   }
+   g_free(url);g_free(escaped);
+}
+static void map_saved_marker_lookup_clicked(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *uuid=g_object_get_data(G_OBJECT(item),"map-marker-id");
+   MapUserMarker *m=map_user_marker_find(uuid);
+   if(m)map_callsign_lookup(m->callsign);
+}
 static void map_user_marker_rename(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *uuid = g_object_get_data(G_OBJECT(item), "map-marker-id");
