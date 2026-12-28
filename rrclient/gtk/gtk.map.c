@@ -2897,6 +2897,49 @@ static void map_decodes_set_visible(MapView *v, gboolean visible) {
       gtk_button_set_label(GTK_BUTTON(v->decodes_toggle), visible ? "Hide Decodes" : "Show Decodes");
    }
 }
+/* Explicit session reset; do not disconnect receivers, reset decoder
+ * workers, or remove user markers and map geography. Incoming decodes may
+ * immediately repopulate the map after this action. */
+static void map_clear_decodes_clicked(GtkButton *button, gpointer user) {
+   (void)button;
+   MapView *v = user;
+   GtkWidget *parent = v->page ? gtk_widget_get_toplevel(v->page) : NULL;
+   GtkWidget *confirm = gtk_message_dialog_new(
+      GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
+      "Clear all decodes from this map session?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+      "Removes decoded stations, APRS trails, the recent-decodes list and "
+      "optional raw decode history. Saved markers and SDR receivers stay. "
+      "New incoming decodes will appear normally.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm), "_Cancel", GTK_RESPONSE_CANCEL,
+                          "_Clear Decodes", GTK_RESPONSE_ACCEPT, NULL);
+   const gint response = gtk_dialog_run(GTK_DIALOG(confirm));
+   gtk_widget_destroy(confirm);
+   if (response != GTK_RESPONSE_ACCEPT)
+      return;
+   if (!rr_map_store_clear_decodes(&v->store)) {
+      GtkWidget *error = gtk_message_dialog_new(
+         GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
+         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
+         "Could not clear decode history");
+      gtk_dialog_run(GTK_DIALOG(error));
+      gtk_widget_destroy(error);
+      return;
+   }
+   /* Refresh immediately, including when the map was previously filtered.
+    * No UI timer or in-flight flush should display stale history. */
+   v->decode_dirty = FALSE;
+   if (v->decode_refresh_source) {
+      g_source_remove(v->decode_refresh_source);
+      v->decode_refresh_source = 0;
+   }
+   map_decodes_refresh(v);
+   if (v->canvas)
+      gtk_widget_queue_draw(v->canvas);
+}
 static void map_decodes_toggle_clicked(GtkButton *button, gpointer user) {
    (void)button;
    MapView *v = user;
@@ -2950,6 +2993,12 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_tooltip_text(history, "Configure retention of session-only APRS and decoder history");
    g_signal_connect(history, "clicked", G_CALLBACK(map_history_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(options), history, FALSE, FALSE, 1);
+   GtkWidget *clear_decodes = gtk_button_new_with_label("Clear Decodes");
+   gtk_widget_set_tooltip_text(clear_decodes,
+      "Clear this session's decoded markers, APRS trails and recent-decodes feed without disconnecting the SDR");
+   g_signal_connect(clear_decodes, "clicked",
+                    G_CALLBACK(map_clear_decodes_clicked), v);
+   gtk_box_pack_start(GTK_BOX(options), clear_decodes, FALSE, FALSE, 1);
    GtkWidget *install_options = gtk_button_new_with_label("Map Data");
    g_signal_connect(install_options, "clicked", G_CALLBACK(map_dataset_install_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(options), install_options, FALSE, FALSE, 1);
