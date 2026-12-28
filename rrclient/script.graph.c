@@ -349,7 +349,7 @@ rrs_value_t *native_pcm_provenance(rrs_vm_t *vm,int argc,
    const size_t max_edges=(size_t)snap->link_count+snap->node_count;
    rrpb_provenance_edge *edges=g_new0(rrpb_provenance_edge,MAX(max_edges,1));
    rrpb_provenance_origin *roots=g_new0(rrpb_provenance_origin,MAX((size_t)snap->node_count,1));
-   char (*vfo_ids)[128]=g_new0(char[128],MAX((size_t)snap->node_count,1));
+   char (*vfo_ids)[128]=g_malloc0_n(MAX((size_t)snap->node_count,1),sizeof(*vfo_ids));
    if(!edges || !roots || !vfo_ids) {
       g_free(vfo_ids);g_free(roots);g_free(edges);g_free(snap);return NULL;
    }
