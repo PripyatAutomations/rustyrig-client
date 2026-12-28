@@ -575,9 +575,10 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
    if (g_str_has_prefix(source,"local.sdr.") &&
        source[10]>='A' && source[10]<='Z' && !source[11]) {
       uint64_t hz=0;
-      if(!rrclient_local_bridge_state_vfo(source[10],&hz,NULL))return 0;
+      /* VFO association is useful even when its current dial has not
+       * arrived. Keep identity and RF frequency separate. */
       if(vfo && capacity)g_strlcpy(vfo,source,capacity);
-      return hz;
+      return rrclient_local_bridge_state_vfo(source[10],&hz,NULL) ? hz : 0;
    }
    unsigned slot=0,output=0;
    char extra=0;
@@ -617,11 +618,11 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
             }
       }
       if(!streams[i].uuid[0]) return 0;
+      if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
       const dict *frequency=rrclient_object_property(streams[i].uuid,"frequency");
       if(!frequency || !dict_get_bool((dict *)frequency,"property.known",false))
          return 0;
       const long hz=dict_get_long((dict *)frequency,"property.value",0);
-      if(hz>0 && vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
       return hz>0 ? (uint64_t)hz : 0;
    }
    return 0;
@@ -632,7 +633,7 @@ bool rr_local_modem_source_vfo(const char *source,char *vfo_id,size_t capacity,
    if(dial_hz)*dial_hz=0;
    if(!vfo_id || !capacity)return false;
    const uint64_t hz=decoder_source_frequency_chain(source,0,vfo_id,capacity);
-   if(!hz || !vfo_id[0])return false;
+   if(!vfo_id[0])return false;
    if(dial_hz)*dial_hz=hz;
    return true;
 }
