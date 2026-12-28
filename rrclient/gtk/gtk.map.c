@@ -33,11 +33,42 @@
 #include <time.h>
 
 enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
-       MAP_APRS, MAP_DECODES, MAP_SDR, MAP_SAVED, MAP_LAYER_COUNT };
+       MAP_APRS, MAP_DECODES, MAP_SDR, MAP_SAVED, MAP_GRAYLINE,
+       MAP_DRAP, MAP_FOF2, MAP_MUF, MAP_KP, MAP_XRAY, MAP_LIGHTNING,
+       MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
+       MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
-   "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers"
+   "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
+   "Grayline / twilight", "HF absorption (D-RAP)", "Ionosphere foF2",
+   "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
+   "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints"
 };
+/* Missing data-source integrations are never presented as working overlays. */
+static gboolean map_layer_ready(guint id) {
+   return id<=MAP_SAVED || id==MAP_GRAYLINE;
+}
+static guint map_layer_refresh_default(guint id) {
+   switch(id) {
+   case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
+   case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
+   case MAP_WSPR: case MAP_PSKREPORTER: return 5;
+   case MAP_MUF: return 30;
+   case MAP_REPEATERS: return 1440;
+   case MAP_SATELLITES: return 60;
+   default: return 0; /* computed locally or event-driven */
+   }
+}
+static guint map_layer_refresh_floor(guint id) {
+   switch(id) {
+   case MAP_REPEATERS: return 60;
+   case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
+   case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
+   case MAP_WSPR: case MAP_PSKREPORTER: return 5;
+   case MAP_AURORA: case MAP_FOF2: case MAP_KP: case MAP_MUF: return 15;
+   default: return 0;
+   }
+}
 typedef struct {
    char uuid[40], grid[9], name[128], callsign[32], note[1024], mode[32], source[128];
    guint64 frequency_hz;
@@ -1080,6 +1111,57 @@ static void map_aurora_load_cache(MapView *v) {
    g_free(data);g_free(path);
 }
 
+
+/* NOAA-style approximate solar position, calculated locally from UTC.
+ * The terminator is the apparent solar altitude zero contour. Civil,
+ * nautical and astronomical twilight end at -6, -12 and -18 degrees.
+ * All geometry remains in equirectangular lon/lat map coordinates. */
+static void map_solar_subpoint(time_t now,double *latitude,double *longitude) {
+   struct tm utc={0};
+#ifdef G_OS_WIN32
+   gmtime_s(&utc,&now);
+#else
+   gmtime_r(&now,&utc);
+#endif
+   const double day=utc.tm_yday+1.;
+   const double mins=utc.tm_hour*60.+utc.tm_min+utc.tm_sec/60.;
+   const double gamma=2.*M_PI/365.*(day-1.+(mins/60.-12.)/24.);
+   const double eqtime=229.18*(.000075+.001868*cos(gamma)
+      -.032077*sin(gamma)-.014615*cos(2.*gamma)-.040849*sin(2.*gamma));
+   const double dec=.006918-.399912*cos(gamma)+.070257*sin(gamma)
+      -.006758*cos(2.*gamma)+.000907*sin(2.*gamma)
+      -.002697*cos(3.*gamma)+.00148*sin(3.*gamma);
+   *latitude=dec;
+   *longitude=(720.-mins-eqtime)/4.;
+   while(*longitude>180.)*longitude-=360.;
+   while(*longitude< -180.)*longitude+=360.;
+}
+static void map_grayline_draw(MapView *v,cairo_t *cr,int width,int height) {
+   double solar_lat=0.,solar_lon=0.;
+   map_solar_subpoint(time(NULL),&solar_lat,&solar_lon);
+   const double cell=2.;
+   cairo_save(cr);
+   for(int lat=-90;lat<90;lat+=2) {
+      const double radians=(lat+1.)*M_PI/180.;
+      for(int lon=-180;lon<180;lon+=2) {
+         const double ha=(lon+1.-solar_lon)*M_PI/180.;
+         const double altitude=asin(CLAMP(sin(radians)*sin(solar_lat)+
+            cos(radians)*cos(solar_lat)*cos(ha),-1.,1.))*180./M_PI;
+         if(altitude>=0.)continue;
+         /* Night blue, four twilight stages and crisp grayline edge. */
+         double opacity=altitude< -18.?0.52:
+            altitude< -12.?0.43:altitude< -6.?0.32:0.20;
+         double px,py;
+         project(v,(double)lon,(double)(lat+2),width,height,&px,&py);
+         cairo_set_source_rgba(cr,.025,.04,.17,opacity);
+         cairo_rectangle(cr,px,py,
+              cell*width*v->zoom/360.+.5,cell*height*v->zoom/180.+.5);
+         cairo_fill(cr);
+      }
+   }
+   cairo_restore(cr);
+}
+
 static void map_draw_receivers(MapView *v, cairo_t *cr, int w, int h);
 static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LAND110) draw_layer(v, cr, w, h, 0, "land");
@@ -1154,6 +1236,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    }
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
+   if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
    /* Draw reported APRS station trails underneath current markers.
     * A bounded recent history prevents pathological map queries and
     * never connects different callsigns or wraps across the globe. */
@@ -3254,11 +3337,12 @@ static void map_layers_save(MapView *v) {
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
       v->layer_order[i]=i;
-      v->layer_visible[i]=i!=MAP_AURORA;
+      v->layer_visible[i]=i!=MAP_AURORA && map_layer_ready(i);
       v->layer_opacity[i]=100;
+      v->layer_refresh_min[i]=map_layer_refresh_default(i);
    }
-   v->layer_refresh_min[MAP_AURORA]=MAP_AURORA_MIN_REFRESH;
    v->layer_opacity[MAP_GRID]=80;
+   v->layer_opacity[MAP_GRAYLINE]=65;
    v->layer_opacity[MAP_AURORA]=75;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
    gchar *saved=rrclient_database_setting_get(MAP_LAYERS_KEY);
@@ -3365,6 +3449,9 @@ static void map_layers_rebuild(MapView *v) {
       GtkWidget *check=gtk_check_button_new_with_label(map_layer_names[id]);
       gtk_widget_set_size_request(check,144,-1);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),v->layer_visible[id]);
+      gtk_widget_set_sensitive(check,map_layer_ready(id));
+      if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
+        "Source adapter not yet implemented; available in a future build.");
       g_signal_connect(check,"toggled",G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(row),check,FALSE,FALSE,0);
       GtkWidget *scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,0,100,5);
@@ -3374,13 +3461,14 @@ static void map_layers_rebuild(MapView *v) {
       gtk_range_set_value(GTK_RANGE(scale),v->layer_opacity[id]);
       g_signal_connect(scale,"value-changed",G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(row),scale,TRUE,TRUE,0);
-      if(id==MAP_AURORA) {
+      if(map_layer_refresh_floor(id)) {
          GtkWidget *refresh=gtk_spin_button_new_with_range(
-            MAP_AURORA_MIN_REFRESH,MAP_AURORA_MAX_REFRESH,5);
+            map_layer_refresh_floor(id),MAP_AURORA_MAX_REFRESH,5);
          gtk_spin_button_set_value(GTK_SPIN_BUTTON(refresh),
                                   v->layer_refresh_min[id]);
          gtk_widget_set_tooltip_text(refresh,
-            "Minimum minutes between NOAA requests; enforced even after failures.");
+            "Minimum minutes between upstream requests; provider floor enforced.");
+         gtk_widget_set_sensitive(refresh,map_layer_ready(id));
          g_signal_connect(refresh,"value-changed",
                           G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(row),refresh,FALSE,FALSE,0);
