@@ -23,6 +23,9 @@
 #include <cairo.h>
 #include <glib.h>
 #include <math.h>
+#include <errno.h>
+#include <ctype.h>
+#include <glib/gstdio.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +61,10 @@ typedef struct {
    gboolean layer_visible[MAP_LAYER_COUNT];
    guint layer_opacity[MAP_LAYER_COUNT], layer_order[MAP_LAYER_COUNT], active_layer;
    GtkWidget *layer_list;
+   GtkWidget *aurora_status;
+   cairo_surface_t *aurora_surface;
+   guint aurora_refresh;
+   gint64 aurora_updated;
    gboolean sdr_receivers, modem_decodes, saved_markers;
    gboolean legend_visible;
    guint legend_corner;     /* 0=TL, 1=TR, 2=BL, 3=BR */
@@ -909,6 +916,149 @@ static void draw_countries(MapView *v, cairo_t *cr, int w, int h, int index) {
 /* All geometry is rendered in the same continuous longitude coordinate.
  * The caller paints adjacent 360-degree copies when the viewport straddles
  * the antimeridian; data and marker coordinates remain canonical. */
+
+#define MAP_AURORA_URL "https://services.swpc.noaa.gov/json/ovation_aurora_latest.json"
+#define MAP_AURORA_MAX_BYTES (4u * 1024u * 1024u)
+static gchar *map_aurora_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                           "ovation-aurora.json",NULL);
+}
+static void map_aurora_status_update(MapView *v) {
+   if(!v->aurora_status)return;
+   if(!v->aurora_surface) {
+      gtk_label_set_text(GTK_LABEL(v->aurora_status),"Aurora: awaiting NOAA data");
+      return;
+   }
+   gint64 age=MAX((gint64)0,(gint64)time(NULL)-v->aurora_updated);
+   gchar *message=g_strdup_printf("Aurora: %s, %lld min old",
+                   age>3600?"cached / stale":"NOAA OVATION",(long long)(age/60));
+   gtk_label_set_text(GTK_LABEL(v->aurora_status),message);
+   g_free(message);
+}
+/* The NOAA coordinates array has [longitude, latitude, intensity] triples.
+ * Validate the whole bounded grid before replacing the last known good data. */
+static gboolean map_aurora_parse(MapView *v,const gchar *json,gsize size) {
+   if(!json || !size || size>MAP_AURORA_MAX_BYTES)return FALSE;
+   const char *p=strstr(json,"\"coordinates\"");
+   if(!p || !(p=strchr(p,'[')))return FALSE;
+   p++;
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,360,181);
+   if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
+      cairo_surface_destroy(surface);return FALSE;
+   }
+   unsigned char *bytes=cairo_image_surface_get_data(surface);
+   int stride=cairo_image_surface_get_stride(surface);
+   memset(bytes,0,(size_t)stride*181);
+   guint points=0;
+   gboolean valid=TRUE;
+   while(*p) {
+      while(g_ascii_isspace(*p) || *p==',')p++;
+      if(*p==']') {p++;break;}
+      if(*p!='[') {valid=FALSE;break;}
+      p++;
+      long n[3];
+      for(unsigned i=0;i<3;i++) {
+         while(g_ascii_isspace(*p))p++;
+         char *end;
+         errno=0;
+         n[i]=strtol(p,&end,10);
+         if(errno || end==p) {valid=FALSE;break;}
+         p=end;
+         while(g_ascii_isspace(*p))p++;
+         if(i<2 && *p++!=',') {valid=FALSE;break;}
+      }
+      if(!valid || *p!=']') {valid=FALSE;break;}
+      p++;
+      if(n[0]<0 || n[0]>=360 || n[1]<-90 || n[1]>90 ||
+         n[2]<0 || n[2]>100) {valid=FALSE;break;}
+      /* Cairo ARGB32 uses native-endian premultiplied channels. */
+      guint value=(guint)n[2];
+      if(value>=5) {
+         guint alpha=(guint)(MIN(225u,35u+value*2u));
+         guint red=value>=55?MIN(255u,(value-55u)*5u):0u;
+         guint green=value<=65?170u+value:MAX(0,235-(int)(value-65u)*4);
+         guint blue=value<35?120u-value*3u:0u;
+         red=red*alpha/255u;green=green*alpha/255u;blue=blue*alpha/255u;
+         guint32 pixel=(alpha<<24)|(red<<16)|(green<<8)|blue;
+         int col=(int)((n[0]+180)%360);
+         int row=90-(int)n[1];
+         memcpy(bytes+row*stride+col*4,&pixel,sizeof(pixel));
+      }
+      points++;
+      if(points>360u*181u) {valid=FALSE;break;}
+   }
+   if(!valid || points<50000u) {
+      cairo_surface_destroy(surface);return FALSE;
+   }
+   cairo_surface_mark_dirty(surface);
+   if(v->aurora_surface)cairo_surface_destroy(v->aurora_surface);
+   v->aurora_surface=surface;
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   map_aurora_status_update(v);
+   return TRUE;
+}
+static void map_aurora_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->aurora_surface)return;
+   double x,y;
+   project(v,-180.,90.,width,height,&x,&y);
+   cairo_save(cr);
+   cairo_translate(cr,x,y);
+   cairo_scale(cr,width*v->zoom/360.,height*v->zoom/181.);
+   cairo_set_source_surface(cr,v->aurora_surface,0.,0.);
+   cairo_pattern_set_filter(cairo_get_source(cr),CAIRO_FILTER_BILINEAR);
+   cairo_paint(cr);
+   cairo_restore(cr);
+}
+static void map_aurora_received(GObject *source,GAsyncResult *result,gpointer unused) {
+   (void)unused;
+   gchar *body=NULL,*err_text=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source),result,
+                                                   &body,&err_text,&error);
+   if(ok && g_subprocess_get_successful(G_SUBPROCESS(source)) && body &&
+      map_aurora_parse(&map_view,body,strlen(body))) {
+      gchar *path=map_aurora_cache_path();
+      gchar *folder=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(folder,0700)==0)
+         (void)g_file_set_contents(path,body,-1,NULL);
+      map_view.aurora_updated=(gint64)time(NULL);
+      map_aurora_status_update(&map_view);
+      g_free(folder);g_free(path);
+   } else {
+      g_debug("map: NOAA aurora refresh unavailable: %s",
+              error?error->message:err_text?err_text:"invalid data");
+      map_aurora_status_update(&map_view);
+   }
+   g_clear_error(&error);g_free(body);g_free(err_text);
+}
+static gboolean map_aurora_refresh(gpointer unused) {
+   (void)unused;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   GError *error=NULL;
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--max-time","20","--max-filesize","4194304",
+      MAP_AURORA_URL,NULL};
+   GSubprocess *process=g_subprocess_newv(argv,
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   if(process) {
+      g_subprocess_communicate_utf8_async(process,NULL,NULL,map_aurora_received,NULL);
+      g_object_unref(process);
+   } else {
+      g_debug("map: NOAA aurora fetch failed: %s",error?error->message:"unknown");
+      g_clear_error(&error);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void map_aurora_load_cache(MapView *v) {
+   gchar *path=map_aurora_cache_path(),*data=NULL;
+   gsize len=0;
+   if(g_file_get_contents(path,&data,&len,NULL) && map_aurora_parse(v,data,len)) {
+      GStatBuf st;
+      if(g_stat(path,&st)==0)v->aurora_updated=st.st_mtime;
+   }
+   g_free(data);g_free(path);
+}
+
 static void map_draw_receivers(MapView *v, cairo_t *cr, int w, int h);
 static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LAND110) draw_layer(v, cr, w, h, 0, "land");
@@ -982,6 +1132,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       draw_places(v, cr, w, h, label_scale);
    }
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
+   if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    /* Draw reported APRS station trails underneath current markers.
     * A bounded recent history prevents pathological map queries and
     * never connects different callsigns or wraps across the globe. */
@@ -3249,6 +3400,9 @@ void rr_gtk_map_init(void) {
    char *layer=rrclient_database_setting_get(MAP_SAVED_MARKERS_LAYER_KEY);
    if(layer){v->saved_markers=strcmp(layer,"0")!=0;g_free(layer);}
    map_layers_load(v);
+   map_aurora_load_cache(v);
+   v->aurora_refresh=g_timeout_add_seconds(900,map_aurora_refresh,NULL);
+   (void)map_aurora_refresh(NULL);
    v->legend_visible = FALSE;
    v->legend_corner = 1;
    v->label_scale = 1.;
@@ -3311,6 +3465,7 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.decodes_toggle = NULL;
    map_view.decodes_positioned = FALSE;
    map_view.layer_list = NULL;
+   map_view.aurora_status = NULL;
    map_view.dataset_notice = NULL;
    map_view.dataset_label = NULL;
    map_view.dragging = FALSE;
@@ -3575,6 +3730,10 @@ void rr_gtk_map_show(void) {
    gtk_container_add(GTK_CONTAINER(layer_scroll),v->layer_list);
    gtk_box_pack_start(GTK_BOX(filters_box),layer_scroll,FALSE,FALSE,0);
    map_layers_rebuild(v);
+   v->aurora_status=gtk_label_new(NULL);
+   gtk_label_set_xalign(GTK_LABEL(v->aurora_status),0.);
+   gtk_box_pack_start(GTK_BOX(filters_box),v->aurora_status,FALSE,FALSE,0);
+   map_aurora_status_update(v);
    GtkWidget *font_label = gtk_label_new("Map label size");
    gtk_widget_set_halign(font_label, GTK_ALIGN_START);
    gtk_box_pack_start(GTK_BOX(filters_box), font_label, FALSE, FALSE, 0);
