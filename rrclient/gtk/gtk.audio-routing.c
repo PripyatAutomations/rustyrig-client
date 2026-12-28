@@ -1262,6 +1262,99 @@ typedef struct {
    gboolean pending; /* Not yet acknowledged by a runtime snapshot. */
 } routing_wire_intent_t;
 static GPtrArray *routing_wire_intents;
+/* Deleted wires are not ghost wires. Keep a per-lane suppression record
+ * until the authoritative graph stops reporting the deleted connection.
+ * It prevents asynchronous/stale snapshots from visually resurrecting it. */
+static const char *routing_wire_endpoint(const rr_ag_view_node_t *n, char out[64]);
+typedef struct {
+   char from[64], to[64];
+   rr_ag_link_type_t kind;
+   guint8 src_channels, dst_channels, control_pin;
+} routing_wire_delete_t;
+static GPtrArray *routing_wire_deletes;
+static gboolean routing_deleted_wire_matches(const routing_wire_delete_t *deleted,
+      const rr_audio_graph_snapshot_t *g, const rr_ag_view_link_t *link) {
+   if (!g || link->src >= g->node_count || link->dst >= g->node_count ||
+       deleted->kind != link->kind ||
+       (link->kind == RR_AG_NUMBER && deleted->control_pin != link->control_pin))
+      return FALSE;
+   char from[64], to[64];
+   return !strcmp(deleted->from, routing_wire_endpoint(&g->nodes[link->src], from)) &&
+          !strcmp(deleted->to, routing_wire_endpoint(&g->nodes[link->dst], to)) &&
+          (link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS ?
+           (link->src_channels & deleted->src_channels) == deleted->src_channels &&
+           (link->dst_channels & deleted->dst_channels) == deleted->dst_channels : TRUE);
+}
+static void routing_delete_wire_record(const rr_audio_graph_snapshot_t *g,
+      const rr_ag_view_link_t *link, gint channel) {
+   if (!g || link->src >= g->node_count || link->dst >= g->node_count)
+      return;
+   routing_wire_delete_t *deleted = g_new0(routing_wire_delete_t, 1);
+   char from[64], to[64];
+   g_strlcpy(deleted->from, routing_wire_endpoint(&g->nodes[link->src], from), sizeof(deleted->from));
+   g_strlcpy(deleted->to, routing_wire_endpoint(&g->nodes[link->dst], to), sizeof(deleted->to));
+   deleted->kind = link->kind;
+   deleted->control_pin = link->control_pin;
+   if (link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS) {
+      deleted->dst_channels = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+      deleted->src_channels = link->src_channels == RR_AG_CHANNEL_STEREO ?
+         deleted->dst_channels : link->src_channels;
+   }
+   if (!routing_wire_deletes)
+      routing_wire_deletes = g_ptr_array_new_with_free_func(g_free);
+   for (guint i = 0; i < routing_wire_deletes->len; i++) {
+      const routing_wire_delete_t *prior = g_ptr_array_index(routing_wire_deletes, i);
+      if (!strcmp(prior->from, deleted->from) && !strcmp(prior->to, deleted->to) &&
+          prior->kind == deleted->kind && prior->src_channels == deleted->src_channels &&
+          prior->dst_channels == deleted->dst_channels &&
+          prior->control_pin == deleted->control_pin) {
+         g_free(deleted);
+         return;
+      }
+   }
+   g_ptr_array_add(routing_wire_deletes, deleted);
+}
+static void routing_delete_wire_acknowledge(const rr_audio_graph_snapshot_t *incoming) {
+   for (guint i = 0; routing_wire_deletes && i < routing_wire_deletes->len;) {
+      const routing_wire_delete_t *deleted = g_ptr_array_index(routing_wire_deletes, i);
+      gboolean still_present = FALSE;
+      for (guint j = 0; j < incoming->link_count; j++) {
+         if (routing_deleted_wire_matches(deleted, incoming, &incoming->links[j])) {
+            still_present = TRUE;
+            break;
+         }
+      }
+      if (!still_present)
+         g_ptr_array_remove_index(routing_wire_deletes, i);
+      else
+         i++;
+   }
+}
+static void routing_delete_wire_filter(rr_audio_graph_snapshot_t *g) {
+   for (guint i = 0; routing_wire_deletes && i < g->link_count;) {
+      rr_ag_view_link_t *link = &g->links[i];
+      for (guint j = 0; j < routing_wire_deletes->len; j++) {
+         const routing_wire_delete_t *deleted = g_ptr_array_index(routing_wire_deletes, j);
+         if (!routing_deleted_wire_matches(deleted, g, link))
+            continue;
+         if (link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS) {
+            link->dst_channels &= ~deleted->dst_channels;
+            if (link->src_channels == RR_AG_CHANNEL_STEREO)
+               link->src_channels &= ~deleted->src_channels;
+            link->channels = link->src_channels;
+         } else {
+            link->dst_channels = 0;
+         }
+      }
+      if (!link->dst_channels) {
+         memmove(link, link + 1, (g->link_count - i - 1) * sizeof(*link));
+         g->link_count--;
+      } else {
+         i++;
+      }
+   }
+}
+
 /* Old snapshots exposed the modem's private capture FIR as a block.
  * Recognize only the retired, generated IDs; explicit resamplers remain. */
 static gboolean routing_retired_modem_converter(const char *id, char target[64]) {
@@ -14015,6 +14108,10 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
       }
    }
 
+   /* A deleted connection is absent, not a pending/dashed cable, even if
+    * an older core snapshot still reports it while disconnect is in flight. */
+   routing_delete_wire_filter(merged);
+   routing_delete_wire_acknowledge(incoming);
    /* Explicit graph edits survive reconnection independently of worker state. */
    routing_intents_merge(merged, incoming);
    if (topology_changed) {
@@ -21004,7 +21101,7 @@ static gboolean graph_link_at_ex(double x, double y, guint *link_index, gint *ch
 static gboolean graph_link_at(double x,double y,guint *link_index,gint *channel) {
    return graph_link_at_ex(x,y,link_index,channel,FALSE);
 }
-static gboolean routing_disconnect_link(guint index, gint channel) {
+static gboolean routing_disconnect_link_impl(guint index, gint channel) {
    if (!graph_snapshot || index >= graph_snapshot->link_count) {
       return FALSE;
    }
@@ -21329,6 +21426,60 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    routing_blueprint_save(graph_snapshot);
    routing_queue();
 
+   return TRUE;
+}
+
+/* Successful delete is an immediate graph edit, not an inactive link.
+ * The core request above remains asynchronous; a temporary suppression
+ * record prevents older runtime snapshots from undoing the visual edit. */
+static gboolean routing_disconnect_link(guint index, gint channel) {
+   if (!graph_snapshot || index >= graph_snapshot->link_count)
+      return FALSE;
+   rr_ag_view_link_t original = graph_snapshot->links[index];
+   if (original.src >= graph_snapshot->node_count ||
+       original.dst >= graph_snapshot->node_count)
+      return FALSE;
+   char src[64], dst[64];
+   g_strlcpy(src, graph_snapshot->nodes[original.src].id, sizeof(src));
+   g_strlcpy(dst, graph_snapshot->nodes[original.dst].id, sizeof(dst));
+   if (!routing_disconnect_link_impl(index, channel))
+      return FALSE;
+   /* Include the original graph identities, not current array indices,
+    * since a request may already have refreshed or edited the graph. */
+   routing_delete_wire_record(graph_snapshot, &original, channel);
+   for (guint i = 0; i < graph_snapshot->link_count;) {
+      rr_ag_view_link_t *link = &graph_snapshot->links[i];
+      if (link->src >= graph_snapshot->node_count ||
+          link->dst >= graph_snapshot->node_count ||
+          strcmp(src, graph_snapshot->nodes[link->src].id) ||
+          strcmp(dst, graph_snapshot->nodes[link->dst].id) ||
+          link->kind != original.kind ||
+          link->control_pin != original.control_pin ||
+          (link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS ?
+           !(link->src_channels & original.src_channels) ||
+           !(link->dst_channels & (channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT)) : FALSE)) {
+         i++;
+         continue;
+      }
+      if (link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS) {
+         unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+         link->dst_channels &= ~bit;
+         if (link->src_channels == RR_AG_CHANNEL_STEREO)
+            link->src_channels &= ~bit;
+         link->channels = link->src_channels;
+      } else {
+         link->dst_channels = 0;
+      }
+      if (!link->dst_channels) {
+         memmove(link, link + 1,
+                 (graph_snapshot->link_count - i - 1) * sizeof(*link));
+         graph_snapshot->link_count--;
+      } else {
+         i++;
+      }
+   }
+   routing_blueprint_save(graph_snapshot);
+   graph_canvas_update_size();
    return TRUE;
 }
 
