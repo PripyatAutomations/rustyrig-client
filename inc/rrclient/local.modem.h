@@ -90,6 +90,11 @@ typedef struct {
 } rr_local_modem_entry_t;
 /* Snapshot one slot under the decoder lock; safe for RustyScript and UIs. */
 bool rr_local_modem_get(unsigned slot, rr_local_modem_entry_t *out);
+/* Read-only, core-thread source-to-VFO lookup for modem metadata and scripts.
+ * Returns false on missing/ambiguous upstream tuning; never selects a
+ * global/default rig. ID is a stable local VFO path or remote VFO UUID. */
+bool rr_local_modem_source_vfo(const char *source,char *vfo_id,size_t capacity,
+                               uint64_t *dial_hz);
 extern const rr_block_property_provider_t rr_local_modem_property_provider;
 bool rr_local_modem_property_slot(const char *id, unsigned *slot);
 rr_control_result_t rr_local_modem_configure(unsigned slot,const char *engine,const char *mode,unsigned value);
