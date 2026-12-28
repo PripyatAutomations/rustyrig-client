@@ -458,6 +458,38 @@ int main(int argc, char **argv) {
    g_assert_true(gtk_widget_get_visible(first->content_scroller));
    g_assert_cmpint(gtk_widget_get_allocated_height(first_frame), >=, expanded_h);
 
+   /* Repeated dock raises must not remove the focused entry. */
+   GtkWidget *focus_dock = gtk_fixed_new();
+   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), focus_dock);
+   RRFloatPanel *focus_panel = rr_floating_panel_new(GTK_OVERLAY(overlay), GTK_NOTEBOOK(tabs), "focus-test", "Focus");
+   GtkWidget *digit = gtk_entry_new();
+   gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(focus_panel)), digit, FALSE, FALSE, 0);
+   rr_floating_panel_show(focus_panel);
+   GtkWidget *focus_frame = focus_panel->frame;
+   g_object_ref(focus_frame);
+   gtk_container_remove(GTK_CONTAINER(overlay), focus_frame);
+   gtk_fixed_put(GTK_FIXED(focus_dock), focus_frame, 0, 0);
+   g_object_unref(focus_frame);
+   focus_panel->dock_edge = RR_DOCK_LEFT;
+   gtk_widget_show_all(focus_dock);
+   drain_events();
+   gtk_widget_grab_focus(digit);
+   g_assert_true(gtk_window_get_focus(GTK_WINDOW(window)) == digit);
+   panel_raise(focus_panel);
+   g_assert_true(gtk_window_get_focus(GTK_WINDOW(window)) == digit);
+   GtkWidget *peer = gtk_label_new("peer");
+   gtk_fixed_put(GTK_FIXED(focus_dock), peer, 300, 0);
+   gtk_widget_show(peer);
+   panel_raise(focus_panel);
+   g_assert_true(gtk_window_get_focus(GTK_WINDOW(window)) == digit);
+   focus_panel->dock_edge = -1;
+   g_object_ref(focus_frame);
+   gtk_container_remove(GTK_CONTAINER(focus_dock), focus_frame);
+   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), focus_frame);
+   g_object_unref(focus_frame);
+   rr_floating_panel_destroy(focus_panel);
+   gtk_widget_destroy(focus_dock);
+
    /* A utility must stay in the overlay, never become a dock child. */
    RRFloatPanel *utility = rr_floating_panel_new(GTK_OVERLAY(overlay), GTK_NOTEBOOK(tabs), "utility-float-only", "File Editor");
    rr_floating_panel_set_floating_only(utility);

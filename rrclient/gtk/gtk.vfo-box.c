@@ -417,6 +417,13 @@ static void vfo_layout_restore(void) {
    }
    gchar **ids = g_strsplit(stored, ",", -1);
    guint index = 0;
+   GtkWidget *top = gtk_widget_get_toplevel(vfo_controls_row);
+   GtkWidget *focus = GTK_IS_WINDOW(top) ? gtk_window_get_focus(GTK_WINDOW(top)) : NULL;
+   if (focus && gtk_widget_is_ancestor(focus, vfo_controls_row)) {
+      g_object_ref(focus);
+   } else {
+      focus = NULL;
+   }
 
    for (guint i = 0; ids[i]; i++) {
       GList *children = gtk_container_get_children(GTK_CONTAINER(vfo_controls_row));
@@ -430,15 +437,26 @@ static void vfo_layout_restore(void) {
       }
 
       if (found) {
-         g_object_ref(found);
-         gtk_container_remove(GTK_CONTAINER(vfo_controls_row), found);
-         gtk_flow_box_insert(GTK_FLOW_BOX(vfo_controls_row), found, index++);
-         gtk_widget_show(found);
-         g_object_unref(found);
+         if (g_list_index(children, found) != (gint)index) {
+            g_object_ref(found);
+            gtk_container_remove(GTK_CONTAINER(vfo_controls_row), found);
+            gtk_flow_box_insert(GTK_FLOW_BOX(vfo_controls_row), found, index);
+            gtk_widget_show(found);
+            g_object_unref(found);
+         }
+         index++;
       }
       g_list_free(children);
    }
 
+   if (focus) {
+      if (!gtk_widget_in_destruction(focus) && gtk_widget_is_sensitive(focus) &&
+          gtk_widget_get_mapped(focus) && gtk_widget_get_toplevel(focus) == top &&
+          gtk_window_get_focus(GTK_WINDOW(top)) != focus) {
+         gtk_widget_grab_focus(focus);
+      }
+      g_object_unref(focus);
+   }
    g_strfreev(ids);
    g_free(stored);
 }

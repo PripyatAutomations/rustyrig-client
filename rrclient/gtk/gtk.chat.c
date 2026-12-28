@@ -3062,6 +3062,7 @@ static void room_rf_panel_refresh(void) {
 }
 
 static void room_vfo_show(const char *name) {
+   const bool same_room = room_vfo_panel && !g_strcmp0(room_vfo_title_room, name);
    if (!room_vfo_panel) {
       GtkWidget *root = gtk_bin_get_child(GTK_BIN(main_window));
 
@@ -3100,8 +3101,10 @@ static void room_vfo_show(const char *name) {
    rr_floating_panel_set_title(room_vfo_panel, title);
    g_free(title);
    vfo_controls_set_local_sdr(name && !g_ascii_strcasecmp(name, "&local-sdr"));
-   /* Content sizing always follows the actual visible VFO controls. */
-   rr_floating_panel_show(room_vfo_panel);
+   /* A same-room capability refresh is not a presentation request. */
+   if (!same_room || !gtk_widget_get_visible(rr_floating_panel_widget(room_vfo_panel))) {
+      rr_floating_panel_show(room_vfo_panel);
+   }
    room_rf_panel_refresh();
 }
 

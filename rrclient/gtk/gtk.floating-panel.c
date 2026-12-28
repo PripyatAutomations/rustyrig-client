@@ -2548,12 +2548,36 @@ static void panel_raise(RRFloatPanel *p) {
     * called from idle after the press event, never during dispatch. */
    GtkWidget *parent = gtk_widget_get_parent(p->frame);
    if (!p->modal && p->dock_edge >= 0 && GTK_IS_FIXED(parent)) {
+      /* A no-op raise must not unparent the active editor. */
+      GList *children = gtk_container_get_children(GTK_CONTAINER(parent));
+      GList *last = g_list_last(children);
+      gboolean already_top = last && last->data == p->frame;
+      g_list_free(children);
+      if (already_top) {
+         return;
+      }
+      GtkWidget *top = gtk_widget_get_toplevel(p->frame);
+      GtkWidget *focus = GTK_IS_WINDOW(top) ? gtk_window_get_focus(GTK_WINDOW(top)) : NULL;
+      if (focus && (focus == p->frame || gtk_widget_is_ancestor(focus, p->frame))) {
+         g_object_ref(focus);
+      } else {
+         focus = NULL;
+      }
       gint x = p->dock_x, y = p->dock_y;
       gboolean visible = gtk_widget_get_visible(p->frame);
       g_object_ref(p->frame);
       gtk_container_remove(GTK_CONTAINER(parent), p->frame);
       gtk_fixed_put(GTK_FIXED(parent), p->frame, x, y);
-      if (visible) gtk_widget_show(p->frame);
+      if (visible) {
+         gtk_widget_show(p->frame);
+      }
+      if (focus) {
+         if (!gtk_widget_in_destruction(focus) && gtk_widget_is_sensitive(focus) &&
+             gtk_widget_get_mapped(focus) && gtk_widget_get_toplevel(focus) == top) {
+            gtk_widget_grab_focus(focus);
+         }
+         g_object_unref(focus);
+      }
       g_object_unref(p->frame);
       gtk_widget_queue_draw(parent);
       return;
@@ -4707,7 +4731,9 @@ gboolean rr_floating_panel_opacity_named(const char *id, gint percent) {
 void rr_floating_panel_set_title(RRFloatPanel *p, const char *title) {
    if (p && p->title) {
       const char *label=title ? title : p->id;
-      gtk_label_set_text(GTK_LABEL(p->title), label);
+      if (g_strcmp0(gtk_label_get_text(GTK_LABEL(p->title)), label)) {
+         gtk_label_set_text(GTK_LABEL(p->title), label);
+      }
       /* Compact VFO headers ellipsize long site/room identifiers. Keep
        * their full text accessible without allocating extra width. */
       if (!strcmp(p->id,"rig-vfo"))

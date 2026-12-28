@@ -1,6 +1,7 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Preserve VFO digit focus during dock raises and responsive layout refresh.
   * Add per-view AF/RF horizontal waterfall flow with upright frequency
     labels, matching pan/tune hit tests, and shared fullscreen preferences.
   * Consume RF Ctrl-click before starting a tuning/panning gesture.
