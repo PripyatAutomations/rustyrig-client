@@ -16,6 +16,11 @@ rustyrig-fw (1.2.0) testing; urgency=medium
   * Expose persistent Auto follow-input mode and in-place rate edits for
     the output switch, retaining outlet selection, IDs and authored wires.
   * Retire stale input SRC state after successful native switch re-clocking.
+  * Stage replacement mono, stereo, monitor and automatic-selector mixer
+    engines with their registered input formats and channel routes intact.
+  * Change the published mono/stereo mixer output clocks as an atomic group
+    under TX/PTT and source-epoch guards, retaining authored connections.
+  * Serialize direct utility PCM ingress with mixer engine replacement.
 
  -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:16:39 +0000
 
