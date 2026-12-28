@@ -80,8 +80,8 @@ USE_RECORDING_CODECS ?= true
 # Patchbay native runtime is mandatory for all client frontends (GTK/TUI).
 # A missing SDK is a build error, never a silent fallback to old DSP code.
 ifeq ($(filter clean distclean uninstall gmatrix-clean debclean,$(MAKECMDGOALS)),)
-ifeq ($(shell pkg-config --exists librustyrig-patchbay && echo yes),)
-$(error librustyrig-patchbay development SDK is required; install/build it before rustyrig-client)
+ifeq ($(shell pkg-config --atleast-version=0.1.1 librustyrig-patchbay && echo yes),)
+$(error librustyrig-patchbay development SDK >= 0.1.1 is required; install/build it before rustyrig-client)
 endif
 endif
 CFLAGS_RRCLI += -DRR_HAVE_RRPB=1 $(shell pkg-config --cflags librustyrig-patchbay)
