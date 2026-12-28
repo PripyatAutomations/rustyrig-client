@@ -44,4 +44,10 @@ grep -Fq 'util_mixer_rate_set(slot,0.f)' "$src"
 grep -Fq 'strchr("MTEPJ",kind[0])' "$src"
 grep -Fq 'strchr("MTEPJ",u->info.kind)' "$src"
 grep -Fq 'Auto (highest connected input clock)' rrclient/gtk/gtk.audio-routing.c
+# A batch migration must not invoke downstream Auto-clock callbacks while
+# the multiport/mixer owner still holds the module handoff barrier.
+! sed -n '/^bool audio_local_rx_reclock_group(/,/^void audio_pcm_source_epoch_begin(/p' rrclient/audio.c |
+   grep -q 'rr_audio_utility_source_format_changed('
+grep -Fq 'rr_audio_utility_source_format_changed(ids[i],&output_format)' "$src"
+grep -Fq 'rr_audio_utility_source_format_changed(outputs[i],&output_format)' "$src"
 echo 'PASS: one native-rate utility executor with thread-local recursion'
