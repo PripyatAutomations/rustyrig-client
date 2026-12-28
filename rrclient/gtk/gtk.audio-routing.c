@@ -14856,8 +14856,12 @@ static void routing_compact_apply_widget(routing_compact_control_t *control) {
    control->updating = TRUE;
    gtk_range_set_range(GTK_RANGE(control->value), control->minimum, control->maximum);
    gtk_range_set_increments(GTK_RANGE(control->value), control->step, control->step * 5.);
+   /* CV SELECT uses 1.25 V per position on an eight-way switch,
+    * regardless of the widget's displayed or configured step size. */
+   gtk_scale_set_digits(GTK_SCALE(control->value),
+      !strcmp(control->kind, "cvselect") ? 2 :
+      control->step < .01 ? 3 : control->step < 1. ? 2 : 0);
    gtk_range_set_value(GTK_RANGE(control->value), CLAMP(routing_compact_current(control), control->minimum, control->maximum));
-   gtk_scale_set_digits(GTK_SCALE(control->value), control->step < .01 ? 3 : control->step < 1. ? 2 : 0);
 
    if (control->selector) {
       routing_compact_selector_sync(control);
