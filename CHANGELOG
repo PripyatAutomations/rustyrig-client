@@ -21,6 +21,11 @@ rustyrig-fw (1.2.0) testing; urgency=medium
   * Change the published mono/stereo mixer output clocks as an atomic group
     under TX/PTT and source-epoch guards, retaining authored connections.
   * Serialize direct utility PCM ingress with mixer engine replacement.
+  * Stage and hot-swap the 8-to-1 input switch's loadable processing module
+    together with its internal mixer clock, preserving selected input and
+    stable output identity; roll back when any stage refuses the new clock.
+  * Allow in-place 16/44.1/48 kHz rate edits for M/T/E/P/J mixer families
+    in GTK and shared property dispatch, without deleting graph blocks.
 
  -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:16:39 +0000
 
