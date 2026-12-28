@@ -3353,19 +3353,28 @@ static void map_layers_load(MapView *v) {
       gchar **parts=g_strsplit(saved,";",MAP_LAYER_COUNT+2);
       gboolean seen[MAP_LAYER_COUNT]={0},valid=TRUE;
       unsigned order[MAP_LAYER_COUNT],vis[MAP_LAYER_COUNT],opacity[MAP_LAYER_COUNT];
-      for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
+      guint count=0;
+      for(;count<MAP_LAYER_COUNT && parts[count] && *parts[count];count++) {
          unsigned id,visible,alpha; char end;
-         if(!parts[i] || sscanf(parts[i],"%u,%u,%u%c",&id,&visible,&alpha,&end)!=3 ||
+         if(sscanf(parts[count],"%u,%u,%u%c",&id,&visible,&alpha,&end)!=3 ||
             id>=MAP_LAYER_COUNT || visible>1 || alpha>100 || seen[id]) {
-            valid=FALSE; break;
+            valid=FALSE;break;
          }
-         seen[id]=TRUE;order[i]=id;vis[id]=visible;opacity[id]=alpha;
+         seen[id]=TRUE;order[count]=id;vis[id]=visible;opacity[id]=alpha;
       }
-      if(valid && (!parts[MAP_LAYER_COUNT] || !*parts[MAP_LAYER_COUNT])) {
+      /* Preserve settings from the former nine-layer format, appending
+       * new overlays after the user's existing order instead of resetting it. */
+      if(valid && count>0 && (!parts[count] || !*parts[count])) {
+         for(guint id=0;id<MAP_LAYER_COUNT;id++) {
+            if(!seen[id])order[count++]=id;
+         }
          for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
-            v->layer_order[i]=order[i];
-            v->layer_visible[i]=vis[i];
-            v->layer_opacity[i]=opacity[i];
+            guint id=order[i];
+            v->layer_order[i]=id;
+            if(seen[id]) {
+               v->layer_visible[id]=vis[id] && map_layer_ready(id);
+               v->layer_opacity[id]=opacity[id];
+            }
          }
       }
       g_strfreev(parts);
