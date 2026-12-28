@@ -2031,13 +2031,9 @@ static gboolean routing_switch_outlet(const char *id, unsigned *slot,
    return TRUE;
 }
 
-/* Existing output jacks and ONE spare remain visible. Numbered sockets
- * retain their identities if a cable is deleted; an unused jack is offered
- * through the lowest free stable output. No eight-row blank faceplate. */
-/* Each outlet owns an immutable socket ID AND a stable physical row.
- * Do not compact rows when links are deleted: moving socket coordinates
- * makes existing cables wander and causes a newly re-added outlet to land
- * on the wrong wire. Only connected outlets plus one spare are visible. */
+/* Each outlet retains its stable N1..N8 socket identity.
+ * Screen rows are packed from active outputs plus one lowest-free SPARE;
+ * deleted cables shrink the face rather than leaving empty rows. */
 static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
                                           unsigned *row, gboolean *spare) {
    if (!graph_snapshot || !slot || slot > RR_AUDIO_UTILITY_MAX ||
@@ -2062,7 +2058,10 @@ static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
       if (!used[i]) { first_free = i; break; }
    if (!used[output] && output != first_free)
       return FALSE;
-   if (row) *row = output - 1;
+   unsigned visible_row = 0;
+   for (unsigned i = 1; i < output; ++i)
+      if (used[i] || i == first_free) ++visible_row;
+   if (row) *row = visible_row;
    if (spare) *spare = !used[output];
    return TRUE;
 }
@@ -4759,9 +4758,8 @@ static gboolean routing_local_ic_native_pin(const char *id,gboolean output,
 /* The live typed socket inventory determines block height. Use the same
  * renderer geometry for placement, selection, dragging and hit testing. */
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind,unsigned slot,guint *count);
-/* A switch grows down by a full socket row whenever another row becomes
- * visible. The virtual output nodes do not appear in the parent's port
- * array, so include their highest stable row explicitly. */
+/* Height follows the visible OUTn and SPARE rows, not the largest
+ * numbered output. Virtual outlet pins are absent from parent ports. */
 static double routing_multiway_face_height(char kind, unsigned slot, guint count) {
    if (kind == 'Z') {
       unsigned last_row = 0;
@@ -4770,7 +4768,9 @@ static double routing_multiway_face_height(char kind, unsigned slot, guint count
          if (routing_switch_outlet_row(slot, output, &row, NULL))
             last_row = MAX(last_row, row);
       }
-      return 310. + 30. * last_row;
+      /* Include the bottom socket and footer without reserving hidden
+       * outlets. OUT sockets begin at y=146, 30 units per row. */
+      return 218. + 30. * last_row;
    }
    if (kind == 'J') {
       /* SELECT and OUT are fixed; all remaining ports are input rows. */
