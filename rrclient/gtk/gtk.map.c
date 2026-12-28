@@ -106,6 +106,9 @@ typedef struct {
    gint64 aurora_updated;
    gboolean sdr_receivers, modem_decodes, saved_markers;
    gboolean legend_visible;
+   gint64 hf_checked_at;
+   gboolean hf_cached;
+   double hf_sfi,hf_k,hf_a;
    guint legend_corner;     /* 0=TL, 1=TR, 2=BL, 3=BR */
    GPtrArray *user_markers; /* Persisted in client.db, never session spot DB. */
    rr_receiver_directory_snapshot_row_t *receivers;
@@ -2103,12 +2106,39 @@ static void map_draw_scale(MapView *v, cairo_t *cr, int w, int h) {
    cairo_show_text(cr, label);
    cairo_restore(cr);
 }
+
+static gboolean map_hf_xml_number(const char *xml,const char *tag,double *out) {
+   gchar *open=g_strdup_printf("<%s>",tag);
+   const char *p=strstr(xml,open);
+   g_free(open);
+   if(!p)return FALSE;
+   p=strchr(p,'>');
+   if(!p)return FALSE;
+   p++;
+   char *end=NULL;
+   double val=g_ascii_strtod(p,&end);
+   if(end==p || !isfinite(val) || val<0. || val>1000. || *end!='<')
+      return FALSE;
+   *out=val;
+   return TRUE;
+}
+static void map_hf_conditions_refresh(MapView *v) {
+   gint64 now=g_get_monotonic_time();
+   if(v->hf_checked_at && now-v->hf_checked_at<60*G_TIME_SPAN_SECOND)return;
+   v->hf_checked_at=now;
+   gchar *xml=rrclient_database_setting_get("script.hf.cache.xml");
+   v->hf_cached=xml && map_hf_xml_number(xml,"solarflux",&v->hf_sfi)
+      && map_hf_xml_number(xml,"kindex",&v->hf_k)
+      && map_hf_xml_number(xml,"aindex",&v->hf_a);
+   g_free(xml);
+}
+
 /* Overlay legend stays on the map, outside repeated world tiles. */
 static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
-   if (!v->legend_visible || w < 260 || h < 280) {
+   if (!v->legend_visible || w < 260 || h < 330) {
       return;
    }
-   const double width = 244., height = 286., margin = 12.;
+   const double width = 244., height = 326., margin = 12.;
    const double x = (v->legend_corner & 1) ? w - width - margin : margin;
    const double y = (v->legend_corner & 2) ? h - height - margin : margin;
    cairo_save(cr);
@@ -2165,6 +2195,19 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
       cairo_set_source_rgb(cr,1.,1.,1.);
       cairo_show_text(cr,i?"Your call":"Watchlist");
    }
+   /* Global measurements belong in a status strip, not geographic rasters.
+    * Reuse the cached /hf feed without polling HAMQSL from map draws. */
+   map_hf_conditions_refresh(v);
+   cairo_set_font_size(cr,11.);
+   cairo_set_source_rgb(cr,.85,.88,.94);
+   char hf[100];
+   if(v->hf_cached)
+      g_snprintf(hf,sizeof(hf),"HF  SFI %.0f   K %.1f   A %.0f",
+                 v->hf_sfi,v->hf_k,v->hf_a);
+   else
+      g_strlcpy(hf,"HF  Open /hf for conditions",sizeof(hf));
+   cairo_move_to(cr,x+11.,y+305.);
+   cairo_show_text(cr,hf);
    cairo_restore(cr);
 }
 static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
