@@ -4166,6 +4166,12 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
     * must not make each other hit the graph loop guard. */
    const unsigned depth = GPOINTER_TO_UINT(g_private_get(&utility_recursion_depth));
    if (depth >= RR_AUDIO_UTILITY_MAX) return 0;
+   /* A producer can enter the utility mixer directly, without the usual
+    * registered audio.c ingress. Protect its engine pointer/stream set
+    * against core-thread live rate replacement. Recursive source epochs
+    * are allowed for nested graph dispatch. Callers collecting shared
+    * fanout destinations must retain their outer epoch through dispatch. */
+   audio_pcm_source_epoch_begin();
    g_private_set(&utility_recursion_depth, GUINT_TO_POINTER(depth + 1));
    unsigned count = util_feed_mixer(source, pcm, frames, format, destinations);
    count += util_feed_af(source, pcm, frames, format);
@@ -4321,6 +4327,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
       }
    }
    g_private_set(&utility_recursion_depth, GUINT_TO_POINTER(depth));
+   audio_pcm_source_epoch_end();
    return count;
 }
 unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_t frames,
