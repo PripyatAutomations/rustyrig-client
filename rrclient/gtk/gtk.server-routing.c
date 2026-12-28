@@ -2240,9 +2240,15 @@ static void audio_place_finish_cb(gpointer unused, gboolean cancel) {
          srvgpio_block_t *gpio=g_ptr_array_index(srvgpio_model.blocks,i);
          if (strcmp(gpio->id,graph_editor_active->placing_gpio_id))continue;
          if(cancel) {
-            gpio->x=graph_editor_active->placing_gpio_x;
-            gpio->y=graph_editor_active->placing_gpio_y;
-            gpio->moved=FALSE;
+            const guint c=srvgpio_controller_index(gpio->chip);
+            if(c!=G_MAXUINT) {
+               srvgpio_controller_move(c,graph_editor_active->placing_gpio_x,
+                                        graph_editor_active->placing_gpio_y);
+               for(guint j=0;j<srvgpio_controller_lines(c);j++) {
+                  const srvgpio_block_t *line=srvgpio_controller_line(c,j);
+                  if(line) ((srvgpio_block_t *)line)->moved=FALSE;
+               }
+            }
          } else {
             srvgpio_flush_positions();
          }
@@ -2286,7 +2292,15 @@ static void audio_place_new_gpio_if_ready(void) {
    for (guint i=0;i<srvgpio_model.blocks->len;i++) {
       srvgpio_block_t *gpio=g_ptr_array_index(srvgpio_model.blocks,i);
       if (strcmp(gpio->id,graph_editor_active->place_gpio_pending))continue;
-      const guint node=base+i;
+      const guint controller=srvgpio_controller_index(gpio->chip);
+      const srvgpio_block_t *first=srvgpio_controller_line(controller,0);
+      if(!first || strcmp(first->id,gpio->id)) {
+         graph_editor_active->place_gpio_pending[0]=0;
+         audio_status_set("GPIO line added to existing chip controller.");
+         audio_size_canvas();
+         return;
+      }
+      const guint node=base+controller;
       if(node>=AUDIO_SELECTION_CAPACITY) {
          audio_status_set("New GPIO added, but graph selection capacity prevents placement.");
          graph_editor_active->place_gpio_pending[0]=0;
