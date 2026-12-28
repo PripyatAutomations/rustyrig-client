@@ -3712,7 +3712,7 @@ static gboolean graph_pan_dragging;
 static gboolean graph_marquee_active;
 static double graph_marquee_x0, graph_marquee_y0, graph_marquee_x1, graph_marquee_y1;
 static GHashTable *graph_marquee_base, *graph_marquee_marks_base;
-static void routing_select_logic_marquee(const char *id, double x, double y, double w, double h, gpointer user);
+static void routing_select_marquee_blocks(void);
 static void routing_marquee_update(void);
 static void routing_marquee_draw(cairo_t *cr);
 static gboolean routing_marquee_begin(double x, double y, guint modifiers);
@@ -11133,9 +11133,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
                                        routing_capture_graph_wire, (gpointer)&capture);
    routing_multiway_face_draw(cr);
+   cairo_new_path(cr);
    /* Low-cost, view-only affordance. Exact socket/routing validation still
     * happens on drop. Reuse the same typed descriptors used by hit tests. */
-   if (!projection_only && graph_drag_channel >= 0 &&
+   if (!projection_only && !routing_photo_export && graph_drag_channel >= 0 &&
+       graph_drag_moved && !routing_trunk_resolving &&
        rr_gtk_routing_wire_suggestions_get()) {
       const gint origin = graph_drag_mixer ?
          -graph_drag_source - 1 : graph_drag_source;
@@ -11451,6 +11453,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    rr_wire_labels_draw(cr,&label_frame);
    rr_wire_label_frame_clear(&label_frame);
    g_hash_table_unref(effective);
+   cairo_new_path(cr);
    routing_marquee_draw(cr);
    /* Label-maker tape belongs in front of module faceplates and cables.
     * Only text labels are raised; section fills remain behind nodes. */
@@ -12819,6 +12822,7 @@ static void routing_multiway_face_draw(cairo_t *cr) {
       cairo_show_text(cr, shown);
       cairo_move_to(cr, x + w - 15., y + 18.);
       cairo_show_text(cr, "v");
+      cairo_new_path(cr);
       cairo_restore(cr);
       g_free(shown);
       g_free(caption);
@@ -21415,89 +21419,13 @@ static void routing_marquee_update(void) {
       }
    }
 
-   if (graph_snapshot) {
-      for (guint i = 0; i < graph_snapshot->node_count; i++) {
-         const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-
-         if (graph_missing_since[i] || !routing_pcm_node_visible(n)) {
-            continue;
-         }
-
-         if (routing_marquee_contains(routing_node_x(n), routing_node_y(n), RR_GTK_GRAPH_NODE_W, routing_pcm_height(n))) {
-            routing_graph_select(n->id, TRUE);
-         }
-      }
-   }
-
-   routing_trunks_ensure();
-   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
-      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
-      rrui_trunk_block_t shape;
-      if (n && n->page_id == rr_logic_canvas_get_page() &&
-          rrs_patch_trunk_peer(routing_trunk_graph, n->id) &&
-          rrui_trunk_block(routing_trunk_graph, n->id, &shape) &&
-          routing_marquee_contains(shape.x, shape.y, shape.width, shape.height))
-         routing_graph_select(n->id, TRUE);
-   }
-   if (routing_logic_visible) {
-      rr_logic_canvas_foreach_block(routing_select_logic_marquee, NULL);
-   }
-
-   for (guint i = 0; i < routing_serial_count; i++) {
-      const routing_serial_node_t *n = &routing_serial_nodes[i];
-
-      if (!n->modem && routing_marquee_contains(n->x, n->y, ROUTING_SERIAL_W, ROUTING_SERIAL_H)) {
-         routing_graph_select(n->id, TRUE);
-      }
-   }
-
-   if (routing_effects_visible && routing_effect_blocks) {
-      for (guint i = 0; i < routing_effect_blocks->len; i++) {
-         const routing_effect_block_t *b = g_ptr_array_index(routing_effect_blocks, i);
-
-         if (b->standalone) {
-            continue; /* Also present in PCM node list. */
-         }
-         routing_position_t *pos = routing_position(b->id);
-
-         if (pos && routing_marquee_contains(pos->x, pos->y, routing_effect_width(b), routing_effect_height(b))) {
-            routing_graph_select(b->id, TRUE);
-         }
-      }
-   }
-
-   if (routing_controls_visible && routing_compact_controls) {
-      for (guint i = 0; i < routing_compact_controls->len; i++) {
-         const routing_compact_control_t *c = g_ptr_array_index(routing_compact_controls, i);
-         if (!routing_compact_on_page(c)) {
-            continue;
-         }
-         if (routing_marquee_contains(c->x, c->y, ROUTING_CONTROL_WIDTH, ROUTING_CONTROL_HEIGHT)) {
-            routing_graph_select(c->uuid, TRUE);
-         }
-      }
-   }
-   if (onair_visible || ptt_visible) {
-      if (onair_visible && routing_block_on_page("local.ui.onair") && routing_marquee_contains(onair_x, onair_y, ONAIR_W, ONAIR_H)) {
-         routing_graph_select("local.ui.onair", TRUE);
-      }
-
-      if (ptt_visible && routing_block_on_page("local.ui.ptt") && routing_marquee_contains(ptt_x, ptt_y, 150., 70.)) {
-         routing_graph_select("local.ui.ptt", TRUE);
-      }
-   }
+   routing_select_marquee_blocks();
 
    rr_marks_marquee_select(routing_marks, graph_marquee_marks_base,
                            graph_marquee_x0, graph_marquee_y0, graph_marquee_x1, graph_marquee_y1);
    graph_canvas_update_size();
 }
 
-static void routing_select_logic_marquee(const char *id, double x, double y, double w, double h, gpointer user) {
-   (void)user;
-   if (routing_marquee_contains(x, y, w, h)) {
-      routing_graph_select(id, TRUE);
-   }
-}
 static void routing_draw_logic_selection(const char *id, double x, double y, double w, double h, gpointer user) {
    cairo_t *cr = user;
    if (routing_graph_is_selected(id)) {
@@ -21548,7 +21476,9 @@ static void routing_marquee_draw(cairo_t *cr) {
       rr_marks_marquee_draw(cr, graph_marquee_x0, graph_marquee_y0,
                             graph_marquee_x1, graph_marquee_y1, graph_scale);
    }
-   /* Other canvas objects use the same cyan selection emphasis as PCM blocks. */
+   /* Other canvas objects use the same cyan selection emphasis as PCM blocks.
+    * Never stroke paths left by another painter. */
+   cairo_new_path(cr);
    cairo_save(cr);
    cairo_set_source_rgba(cr, .29, .80, 1., .95);
    cairo_set_line_width(cr, 2. / MAX(.01, graph_scale));
@@ -21565,7 +21495,7 @@ static void routing_marquee_draw(cairo_t *cr) {
    for (guint i = 0; i < routing_serial_count; i++) {
       const routing_serial_node_t *n = &routing_serial_nodes[i];
 
-      if (!n->modem && routing_graph_is_selected(n->id)) {
+      if (!n->modem && routing_block_on_page(n->id) && routing_graph_is_selected(n->id)) {
          cairo_rectangle(cr, n->x - 3., n->y - 3., ROUTING_SERIAL_W + 6., ROUTING_SERIAL_H + 6.);
       }
    }
@@ -21574,7 +21504,7 @@ static void routing_marquee_draw(cairo_t *cr) {
       for (guint i = 0; i < routing_effect_blocks->len; i++) {
          const routing_effect_block_t *b = g_ptr_array_index(routing_effect_blocks, i);
 
-         if (b->standalone || !routing_graph_is_selected(b->id)) {
+         if (b->standalone || !routing_block_on_page(b->id) || !routing_graph_is_selected(b->id)) {
             continue;
          }
          routing_position_t *p = routing_position(b->id);
@@ -21600,11 +21530,11 @@ static void routing_marquee_draw(cairo_t *cr) {
       }
    }
    if (onair_visible || ptt_visible) {
-      if (onair_visible && routing_graph_is_selected("local.ui.onair")) {
+      if (onair_visible && routing_block_on_page("local.ui.onair") && routing_graph_is_selected("local.ui.onair")) {
          cairo_rectangle(cr, onair_x - 3., onair_y - 3., ONAIR_W + 6., ONAIR_H + 6.);
       }
 
-      if (ptt_visible && routing_graph_is_selected("local.ui.ptt")) {
+      if (ptt_visible && routing_block_on_page("local.ui.ptt") && routing_graph_is_selected("local.ui.ptt")) {
          cairo_rectangle(cr, ptt_x - 3., ptt_y - 3., 156., 76.);
       }
    }
@@ -24235,6 +24165,17 @@ static GPtrArray *group_collect(void) {
          group_add(list, n->id, GROUP_TRUNK, shape.x, shape.y, shape.width, shape.height);
    }
    return list;
+}
+/* Same visible face inventory as Ctrl+Shift+A and movement. Synthetic
+ * outlet/TX nodes and off-page objects have no selectable rectangle. */
+static void routing_select_marquee_blocks(void) {
+   GPtrArray *blocks = group_collect();
+   for (guint i = 0; i < blocks->len; i++) {
+      const group_block_t *b = g_ptr_array_index(blocks, i);
+      if (routing_marquee_contains(b->x, b->y, b->w, b->h))
+         routing_graph_select(b->id, TRUE);
+   }
+   g_ptr_array_unref(blocks);
 }
 static void group_move_block(const group_block_t *b,double x,double y,gboolean save);
 /* Every Add action uses the same before/after inventory: synchronous

@@ -1,6 +1,8 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Isolate switch and selection paint paths; share marquee and Select All
+    inventories and exclude off-page selection outlines.
   * Keep modem capture rate adaptation inside the decoder; publish direct
     RX cables and retire synthetic converter blocks from saved layouts.
   * Accept numeric SELECT bindings on multiway switches, fix input socket
