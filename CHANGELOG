@@ -41,6 +41,9 @@ rustyrig-fw (1.2.0) testing; urgency=medium
   * Remove the old SDK-less PCM voltage-meter peak calculation; publish
     unavailable meter modules as failed graph nodes instead of substituting
     host-side processing.
+  * Keep the source epoch held through collected PCM fanout so a live mixer
+    re-clock cannot retire a target between enumeration and sample delivery.
+  * Update the standalone audio route test harness for meter module health.
 
  -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:42:45 +0000
 
