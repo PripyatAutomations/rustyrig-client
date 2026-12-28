@@ -1049,28 +1049,19 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    }
    g_mutex_unlock(&pb_mutex);
 }
-/* Common multiport PCM execution. The caller keeps pb_mutex held
- * for the whole logical frame (including chunked input conversion).
- * Sparse ports are intentional: a numbered switch may supply only its
- * selected input or output. Do not substitute a host implementation. */
+/* The caller retains pb_mutex across an entire logical frame, including
+ * chunked input conversion. Shared dispatch lives in librrpb-core. */
 static bool pb_multiport_process_locked(unsigned slot,const float **inputs,
                                         unsigned input_count,float **outputs,
                                         unsigned output_count,size_t frames,
                                         unsigned selected,uint32_t *active) {
-   if(!active)return false;
-   *active=0;
-   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !inputs || !outputs ||
-      !input_count || !output_count || !frames)return false;
-   const rrpb_pcm_multiport_api_v1_t *api=
-      rrpb_lease_multiport(pb_switch_lease[slot-1]);
-   void *instance=pb_switch_instance[slot-1];
-   if(!api || !api->process || !instance)return false;
-   if(!api->process(instance,inputs,input_count,outputs,output_count,
-                    frames,selected,active)) {
-      *active=0;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX) {
+      if(active)*active=0;
       return false;
    }
-   return true;
+   return rrpb_multiport_process(pb_switch_lease[slot-1],
+               pb_switch_instance[slot-1],inputs,input_count,outputs,
+               output_count,frames,selected,active);
 }
 /* A/B routing remains graph-owned. Module owns hysteresis, crossfade,
  * and its saved generation state. Normalized CV uses 0..1000 encoding. */
@@ -1140,30 +1131,17 @@ static bool pb_process_input_switch(unsigned slot,const int16_t *in,
    g_mutex_unlock(&pb_mutex);
    return ok;
 }
-/* Common single-port PCM invocation. The caller owns pb_mutex across
- * property writes, execution and any telemetry reads so the generation
- * cannot be replaced halfway through a frame. No host DSP fallback. */
-typedef struct {
-   const char *key;
-   double value;
-} pb_pcm_property_t;
+/* Host lock covers shared dispatch and any subsequent telemetry reads. */
 static bool pb_pcm_process_locked(const rrpb_live_block *p,
                                   const float *in,float *out,size_t frames,
-                                  float control,const pb_pcm_property_t *props,
+                                  float control,const rrpb_pcm_property *props,
                                   size_t count) {
-   if(!p->lease || !p->instance || !in || !out || !frames)
-      return false;
-   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-   if(!api || !api->process || (count && (!props || !api->set_number)))
-      return false;
-   for(size_t i=0;i<count;i++)
-      if(!api->set_number(p->instance,props[i].key,props[i].value))
-         return false;
-   return api->process(p->instance,in,out,frames,control);
+   return rrpb_pcm_process(p->lease,p->instance,in,out,frames,control,
+                            props,count);
 }
 static bool pb_pcm_process_slot(unsigned slot,const float *in,float *out,
                                 size_t frames,float control,
-                                const pb_pcm_property_t *props,size_t count) {
+                                const rrpb_pcm_property *props,size_t count) {
    if(!slot || slot>RR_AUDIO_UTILITY_MAX)return false;
    g_mutex_lock(&pb_mutex);
    const bool ok=pb_pcm_process_locked(&pb_slots[slot-1],in,out,frames,
@@ -1193,7 +1171,7 @@ static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
                                    bool adaptive,double offset_db,bool comfort) {
    if(!isfinite(threshold) || !isfinite(offset_db) ||
       (is_cng && !isfinite(level_db)))return false;
-   const pb_pcm_property_t props[]={
+   const rrpb_pcm_property props[]={
       {is_cng?"level_db":is_gate?"gate_threshold_db":"squelch_threshold",
        is_cng?level_db:threshold},
       {"adaptive",adaptive?1.:0.},
@@ -1210,7 +1188,7 @@ static bool pb_notch_fast_bypass(unsigned slot) {
       return false;
    const rrpb_live_block *p=&pb_slots[slot-1];
    float zero=0.f, discarded=0.f;
-   const pb_pcm_property_t props[]={{"bypass",1.}};
+   const rrpb_pcm_property props[]={{"bypass",1.}};
    const bool ok=pb_pcm_process_locked(p,&zero,&discarded,1,0.f,
                                        props,G_N_ELEMENTS(props));
    g_mutex_unlock(&pb_mutex);
@@ -1232,7 +1210,7 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
       void *instance=p->instance;
-      const pb_pcm_property_t props[]={
+      const rrpb_pcm_property props[]={
          {"reduction_db",CLAMP(reduction,0.,120.)},
          {"sensitivity",CLAMP(sensitivity,0.,10.)},
          {"bypass",bypass?1.:0.},
@@ -1298,7 +1276,7 @@ static bool pb_render_noise_source(unsigned slot,float *out,size_t frames,
    if(!out || !frames ||
       frames>RR_BLOCK_PLUGIN_MAX_PROCESS_FRAMES || !isfinite(level))
       return false;
-   const pb_pcm_property_t props[]={{"level_db",level}};
+   const rrpb_pcm_property props[]={{"level_db",level}};
    const float zero[RR_BLOCK_PLUGIN_MAX_PROCESS_FRAMES]={0};
    return pb_pcm_process_slot(slot,zero,out,frames,enabled?1.f:0.f,
                                props,G_N_ELEMENTS(props));
@@ -1306,7 +1284,7 @@ static bool pb_render_noise_source(unsigned slot,float *out,size_t frames,
 static bool pb_process_limiter(unsigned slot,const float *in,float *out,
                                size_t frames,unsigned mode,double ceiling_db) {
    if(mode>2 || !isfinite(ceiling_db))return false;
-   const pb_pcm_property_t props[]={
+   const rrpb_pcm_property props[]={
       {"limiter_mode",(double)mode},
       {"ceiling_db",ceiling_db}
    };
@@ -1315,7 +1293,7 @@ static bool pb_process_limiter(unsigned slot,const float *in,float *out,
 static bool pb_process_filter(unsigned slot,const float *in,float *out,
                               size_t frames,double hz,double q,bool reset) {
    if(!isfinite(hz) || !isfinite(q))return false;
-   const pb_pcm_property_t props[]={
+   const rrpb_pcm_property props[]={
       {"reset",1.},
       {"frequency_hz",hz},
       {"q",q}
@@ -1336,7 +1314,7 @@ static bool pb_process_tone(unsigned slot,const float *in,float *out,
    const rrpb_live_block *p=&pb_slots[slot-1];
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-      const pb_pcm_property_t props[]={
+      const rrpb_pcm_property props[]={
          {"frequency_hz",u->tone_effective_hz},
          {"tolerance_hz",u->tone_effective_tolerance},
          {"minimum_dbfs",u->tone_effective_minimum_dbfs},

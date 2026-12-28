@@ -1,6 +1,8 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Delegate PCM utility execution to librustyrig-patchbay 0.1.1; retain
+    graph-owned locking, rate policy, telemetry and output publication.
   * Consolidate leased single-port and multiport PCM invocation, preserving
     generation locking, sparse switch ports and fail-closed execution.
   * Stabilize graph routing, controls, GTK and device transport.
