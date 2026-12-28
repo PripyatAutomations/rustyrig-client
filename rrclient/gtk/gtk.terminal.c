@@ -15,6 +15,7 @@
 #include "gtk.serial.h"
 #include "gtk.decoders.h"
 #include "gtk.modem-terminal.h"
+#include "gtk.terminal-scroll.h"
 #include <rrclient/gtk/gtk.chat.h>
 #ifdef RR_HAVE_VTE
 #include <vte/vte.h>
@@ -57,6 +58,9 @@ static gboolean terminal_key_press(GtkWidget *view, GdkEventKey *event, gpointer
 
    if (!event || event->type != GDK_KEY_PRESS) {
       return FALSE;
+   }
+   if (rr_gtk_terminal_scroll_key(view, event, NULL)) {
+      return TRUE;
    }
    GdkModifierType modifiers = event->state & gtk_accelerator_get_default_mod_mask();
 
