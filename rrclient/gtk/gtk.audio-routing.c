@@ -1626,14 +1626,15 @@ static void routing_intents_activate(const rr_audio_graph_snapshot_t *graph) {
       if(wire->signal_type==RR_SIGNAL_PCM &&
          routing_native_dsp_wire_rate_invalid(graph,(guint)a,(guint)b,
                            wire->dst_channels == RR_AG_CHANNEL_RIGHT ? 1 : 0)) {
-         /* Auto Beep Buster must learn the selected source before it can
-          * retune; a saved fixed-rate mismatch stays inactive. */
+         /* Auto-clock loadable PCM modules must be allowed to learn their
+          * newly connected source before retuning. Fixed-clock mismatch
+          * remains an inactive dashed-red wire, never a hidden SRC. */
          unsigned slot=0;
          char extra=0;
          rr_audio_utility_info_t info={0};
          if(sscanf(dst->id,"proc.utility.%u%c",&slot,&extra)!=1 ||
-            !rr_audio_utility_get(slot,&info) || info.kind!='F' ||
-            !info.rate_auto)
+            !rr_audio_utility_get(slot,&info) ||
+            !strchr("FGSLVCYlbhZ",info.kind) || !info.rate_auto)
             continue;
       }
       if (routing_intent_activate_supported(wire, src, dst)) {
@@ -8103,8 +8104,9 @@ static gboolean routing_pcm_clock_supported(unsigned rate) {
 /* Common mono PCM connection planner. Sink adapters identify how an
  * actual input is bound, not which block families may produce samples.
  * Keep stereo and non-PCM routing in their channel-aware handlers. */
-/* Native Beep Buster PCM has no implicit rate conversion. Keep saved
- * incompatible cables visible but pending (dashed red), not live. */
+/* Loadable PCM processors and native multiport blocks never receive
+ * hidden SRC. Incompatible fixed-clock wires stay dashed red. The
+ * input-switch mixer is a separate intentional rate boundary. */
 static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
                                                  guint src, guint dst,
                                                  gint dst_pin) {
@@ -8116,12 +8118,12 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
    const gboolean beep_source=
       sscanf(a->id,"proc.utility.%u%c",&slot_a,&extra)==1 &&
       rr_audio_utility_get(slot_a,&info_a) &&
-       strchr("FGSLVCYlbh",info_a.kind)!=NULL;
+       strchr("FGSLVCYlbhWDZ",info_a.kind)!=NULL;
    extra=0;
    const gboolean beep_sink=
       sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
       rr_audio_utility_get(slot_b,&info_b) &&
-       strchr("FGSLVCYlbh",info_b.kind)!=NULL;
+       strchr("FGSLVCYlbhWDZ",info_b.kind)!=NULL;
    if(!beep_source && !beep_sink)return FALSE;
    const unsigned from=beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
