@@ -281,6 +281,19 @@ static void map_saved_marker_heard(const char *call,const char *grid,gint64 when
    }
    if(changed) map_user_markers_save();
 }
+static void map_saved_markers_heard_in_text(const char *message,gint64 when) {
+   if(!message || !*message || when<=0 || !map_view.user_markers)return;
+   gboolean changed=FALSE;
+   for(guint i=0;i<map_view.user_markers->len;i++) {
+      MapUserMarker *m=g_ptr_array_index(map_view.user_markers,i);
+      if(!m->callsign[0] || when<=m->last_decoded_at)continue;
+      if(rr_modem_callsign_in_text(message,m->callsign)) {
+         m->last_decoded_at=when;
+         changed=TRUE;
+      }
+   }
+   if(changed)map_user_markers_save();
+}
 static char *map_marker_time(gint64 when) {
    if(when<=0) return g_strdup("Never / unknown");
    GDateTime *dt=g_date_time_new_from_unix_utc(when);
@@ -2546,6 +2559,9 @@ static void decoded(const rr_event_message_t *event, void *unused) {
       g_strfreev(tokens);
    }
    rr_map_observation_add(&map_view.store, d->source, d->engine, d->frequency_hz, plain, timestamp, located, has_snr ? &snr : NULL);
+   /* Last heard is tied to the callsign appearing in a complete decode,
+    * not to whether that decode carried a valid geographical locator. */
+   map_saved_markers_heard_in_text(plain,timestamp);
    g_free(plain);
    map_decode_schedule(&map_view);
 }
