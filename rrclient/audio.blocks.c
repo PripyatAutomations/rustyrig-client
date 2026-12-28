@@ -1394,9 +1394,15 @@ static void pb_stop(void) {
    g_mutex_unlock(&pb_mutex);
    if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
 }
-/* Meter callbacks run on the PCM capture thread. Never block that thread
- * behind a module upgrade; a generation lease pins executable code until the
- * graph shuts down. The legacy measurement remains for SDK-less builds. */
+/* Meter callbacks run on the PCM capture thread. A leased provider is
+ * the only PCM meter executor; missing modules never use shadow DSP. */
+bool rr_audio_utility_meter_available(void) {
+   g_mutex_lock(&pb_mutex);
+   const rrpb_meter_api_v1 *api=rrpb_lease_meter(pb_meter_lease);
+   const bool ready=api && api->pcm_s16;
+   g_mutex_unlock(&pb_mutex);
+   return ready;
+}
 bool rr_audio_utility_meter_pcm_peak(const int16_t *samples, size_t frames,
                                       unsigned channels, unsigned channel,
                                       double *volts) {
