@@ -11,6 +11,9 @@
 #include <rrclient/audio.engine.h>
 /* Zero-copy native meter measurement when the optional module is leased.
  * Returns false when unavailable; caller may retain compatibility behavior. */
+/* A missing meter module is visible as failed graph health, not a
+ * second SDK-less host-side measurement implementation. */
+bool rr_audio_utility_meter_available(void);
 bool rr_audio_utility_meter_pcm_peak(const int16_t *samples, size_t frames,
                                       unsigned channels, unsigned channel,
                                       double *volts);
