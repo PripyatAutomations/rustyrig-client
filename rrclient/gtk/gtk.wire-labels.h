@@ -222,6 +222,23 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
    }
    return FALSE;
 }
+/* Multiple legacy channel records can resolve to one physical cable.
+ * Keep their topology intact, but annotate coincident paths only once.
+ * Distinct L/R sockets or separate inactive lanes retain their labels. */
+static inline gboolean rr_wire_label_same_path(const cairo_path_t *a,const cairo_path_t *b) {
+   if (!a || !b || a->status!=CAIRO_STATUS_SUCCESS ||
+       b->status!=CAIRO_STATUS_SUCCESS || a->num_data!=b->num_data) return FALSE;
+   for (int i=0;i<a->num_data;) {
+      const cairo_path_data_t *x=&a->data[i], *y=&b->data[i];
+      if (x->header.type!=y->header.type || x->header.length!=y->header.length ||
+          x->header.length<=0 || x->header.length>a->num_data-i) return FALSE;
+      for (int k=1;k<x->header.length;k++)
+         if (fabs(x[k].point.x-y[k].point.x)>.01 ||
+             fabs(x[k].point.y-y[k].point.y)>.01) return FALSE;
+      i+=x->header.length;
+   }
+   return TRUE;
+}
 static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
    gboolean values=rr_wire_label_pref(0), endpoints=rr_wire_label_pref(1);
    if ((!values && !endpoints) || f->scale<.3) return;
@@ -236,6 +253,17 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
       for (guint i=0;i<f->wires->len && placed<48 && attempted<96;i++) {
          rr_wire_label_entry_t e=g_array_index(f->wires,rr_wire_label_entry_t,i);
          if (!e.path || e.path->status!=CAIRO_STATUS_SUCCESS) continue;
+         gboolean duplicate=FALSE;
+         for (guint j=0;j<i;j++) {
+            rr_wire_label_entry_t p=g_array_index(f->wires,rr_wire_label_entry_t,j);
+            if ((pass ? (!g_strcmp0(e.source,p.source) && !g_strcmp0(e.target,p.target))
+                      : !g_strcmp0(e.value,p.value)) &&
+                rr_wire_label_same_path(e.path,p.path)) {
+               duplicate=TRUE;
+               break;
+            }
+         }
+         if (duplicate) continue;
          char label[512], alternate[512] = "";
          gboolean has_alternate = FALSE;
          if (!pass) {
