@@ -5,6 +5,7 @@
 #include "gtk.profile.h"
 #include <rrclient/audio.h>
 #include <rrclient/config.layers.h>
+#include <rrclient/api.keys.h>
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/config.h>
@@ -487,4 +488,205 @@ void rrclient_cfg_editor_bind_search(GtkWidget *panel, GtkWidget *search) {
    cfg_list_state_t *state = g_object_get_data(G_OBJECT(panel), "cfg-list-state");
    g_return_if_fail(state != NULL);
    g_signal_connect(search, "changed", G_CALLBACK(cfg_editor_filter_changed), state);
+}
+
+
+/* Central provider credentials manager. The store is deliberately separate
+ * from client.db, config overrides, and portable JSON exports. */
+typedef struct {
+   GtkWidget *dialog,*rows,*custom,*status;
+} ApiKeysDialog;
+typedef struct {
+   ApiKeysDialog *manager;
+   gchar *id;
+} ApiKeysRow;
+
+static void api_keys_row_free(gpointer data) {
+   ApiKeysRow *row=data;
+   if(!row)return;
+   g_free(row->id);
+   g_free(row);
+}
+static void api_keys_message(ApiKeysDialog *manager,const char *message) {
+   gtk_label_set_text(GTK_LABEL(manager->status),message?message:"");
+}
+static void api_keys_refresh(ApiKeysDialog *manager);
+static void api_keys_edit(GtkButton *button,gpointer user) {
+   (void)button;
+   ApiKeysRow *row=user;
+   ApiKeysDialog *manager=row->manager;
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("Set API key",
+         GTK_WINDOW(manager->dialog),
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+   gchar *title=g_strdup_printf("Provider: %s",row->id);
+   GtkWidget *label=gtk_label_new(title);
+   g_free(title);
+   gtk_label_set_xalign(GTK_LABEL(label),0.);
+   gtk_box_pack_start(GTK_BOX(area),label,FALSE,FALSE,5);
+   GtkWidget *entry=gtk_entry_new();
+   gtk_entry_set_visibility(GTK_ENTRY(entry),FALSE);
+   gtk_entry_set_input_purpose(GTK_ENTRY(entry),GTK_INPUT_PURPOSE_PASSWORD);
+   gtk_entry_set_max_length(GTK_ENTRY(entry),8192);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(entry),
+                                   "Enter replacement key (not displayed)");
+   gtk_entry_set_activates_default(GTK_ENTRY(entry),TRUE);
+   gtk_box_pack_start(GTK_BOX(area),entry,FALSE,FALSE,5);
+   gtk_dialog_set_default_response(GTK_DIALOG(dlg),GTK_RESPONSE_ACCEPT);
+   gtk_widget_show_all(dlg);
+   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT) {
+      const char *value=gtk_entry_get_text(GTK_ENTRY(entry));
+      if(value && *value) {
+         GError *error=NULL;
+         if(rrclient_api_key_set(row->id,value,&error)) {
+            api_keys_message(manager,"API credential saved in private local store.");
+         } else {
+            api_keys_message(manager,error?error->message:"Unable to save API key.");
+         }
+         g_clear_error(&error);
+      } else {
+         api_keys_message(manager,"Empty key ignored; use Remove to clear a key.");
+      }
+   }
+   gtk_entry_set_text(GTK_ENTRY(entry),"");
+   gtk_widget_destroy(dlg);
+   api_keys_refresh(manager);
+}
+static void api_keys_remove(GtkButton *button,gpointer user) {
+   (void)button;
+   ApiKeysRow *row=user;
+   GtkWidget *question=gtk_message_dialog_new(GTK_WINDOW(row->manager->dialog),
+        GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+        GTK_MESSAGE_QUESTION,GTK_BUTTONS_YES_NO,
+        "Remove the saved credential for %s?",row->id);
+   gint answer=gtk_dialog_run(GTK_DIALOG(question));
+   gtk_widget_destroy(question);
+   if(answer!=GTK_RESPONSE_YES)return;
+   GError *error=NULL;
+   if(rrclient_api_key_remove(row->id,&error))
+      api_keys_message(row->manager,"Credential removed.");
+   else
+      api_keys_message(row->manager,error?error->message:"Unable to remove key.");
+   g_clear_error(&error);
+   api_keys_refresh(row->manager);
+}
+static void api_keys_append_row(ApiKeysDialog *manager,const char *id,
+                                GHashTable *saved) {
+   GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,7);
+   ApiKeysRow *info=g_new0(ApiKeysRow,1);
+   info->manager=manager;
+   info->id=g_strdup(id);
+   g_object_set_data_full(G_OBJECT(row),"api-keys-row",info,api_keys_row_free);
+   GtkWidget *label=gtk_label_new(id);
+   gtk_widget_set_halign(label,GTK_ALIGN_START);
+   gtk_widget_set_hexpand(label,TRUE);
+   gtk_label_set_xalign(GTK_LABEL(label),0.);
+   gtk_label_set_ellipsize(GTK_LABEL(label),PANGO_ELLIPSIZE_END);
+   gtk_widget_set_tooltip_text(label,id);
+   gtk_box_pack_start(GTK_BOX(row),label,TRUE,TRUE,3);
+   gboolean present=g_hash_table_contains(saved,id);
+   GtkWidget *state=gtk_label_new(present?"Saved":"Not set");
+   gtk_widget_set_size_request(state,70,-1);
+   gtk_box_pack_start(GTK_BOX(row),state,FALSE,FALSE,2);
+   GtkWidget *edit=gtk_button_new_with_label(present?"Replace…":"Set…");
+   g_signal_connect(edit,"clicked",G_CALLBACK(api_keys_edit),info);
+   gtk_box_pack_start(GTK_BOX(row),edit,FALSE,FALSE,2);
+   GtkWidget *remove=gtk_button_new_with_label("Remove");
+   gtk_widget_set_sensitive(remove,present);
+   g_signal_connect(remove,"clicked",G_CALLBACK(api_keys_remove),info);
+   gtk_box_pack_start(GTK_BOX(row),remove,FALSE,FALSE,2);
+   gtk_box_pack_start(GTK_BOX(manager->rows),row,FALSE,FALSE,2);
+}
+static void api_keys_refresh(ApiKeysDialog *manager) {
+   GList *children=gtk_container_get_children(GTK_CONTAINER(manager->rows));
+   for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
+   g_list_free(children);
+   gchar **ids=rrclient_api_key_list();
+   GHashTable *saved=g_hash_table_new(g_str_hash,g_str_equal);
+   for(guint i=0;ids[i];i++)g_hash_table_add(saved,ids[i]);
+   /* These IDs are suggestions, not a claim that every provider already
+    * has a working client integration or that it necessarily requires a key. */
+   static const char *const builtins[]={
+      "nasa.donki","openweathermap","weatherapi",
+      "qrz.xml.username","qrz.xml.password",
+      "giro.username","giro.password",NULL
+   };
+   GHashTable *added=g_hash_table_new(g_str_hash,g_str_equal);
+   for(guint i=0;builtins[i];i++) {
+      api_keys_append_row(manager,builtins[i],saved);
+      g_hash_table_add(added,(gpointer)builtins[i]);
+   }
+   for(guint i=0;ids[i];i++)
+      if(rrclient_api_key_valid_id(ids[i]) &&
+         !g_hash_table_contains(added,ids[i])) {
+         api_keys_append_row(manager,ids[i],saved);
+         g_hash_table_add(added,ids[i]);
+      }
+   g_hash_table_destroy(added);
+   g_hash_table_destroy(saved);
+   g_strfreev(ids);
+   gtk_widget_show_all(manager->rows);
+}
+static void api_keys_custom_add(GtkButton *button,gpointer user) {
+   (void)button;
+   ApiKeysDialog *manager=user;
+   const char *id=gtk_entry_get_text(GTK_ENTRY(manager->custom));
+   if(!rrclient_api_key_valid_id(id)) {
+      api_keys_message(manager,
+         "Use a provider ID up to 80 characters (letters, digits, . _ -).");
+      return;
+   }
+   /* The value is never stored until explicitly entered in the masked editor. */
+   ApiKeysRow temporary={.manager=manager,.id=g_strdup(id)};
+   api_keys_edit(NULL,&temporary);
+   g_free(temporary.id);
+   gtk_entry_set_text(GTK_ENTRY(manager->custom),"");
+}
+void rrclient_cfg_api_keys_show(GtkWidget *parent) {
+   GtkWindow *window=GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL;
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("API Keys",
+      window,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close",GTK_RESPONSE_CLOSE,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dlg),560,430);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+   gtk_container_set_border_width(GTK_CONTAINER(area),10);
+   GtkWidget *intro=gtk_label_new(
+      "Manage credentials for all local data providers. Values are masked; "
+      "saving a key does not enable a provider that is not implemented.");
+   gtk_label_set_line_wrap(GTK_LABEL(intro),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(intro),0.);
+   gtk_box_pack_start(GTK_BOX(area),intro,FALSE,FALSE,5);
+   ApiKeysDialog manager={.dialog=dlg};
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                  GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   manager.rows=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
+   gtk_container_add(GTK_CONTAINER(scroll),manager.rows);
+   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,5);
+   GtkWidget *add=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+   manager.custom=gtk_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(manager.custom),
+                                  "Custom provider ID");
+   gtk_widget_set_hexpand(manager.custom,TRUE);
+   gtk_box_pack_start(GTK_BOX(add),manager.custom,TRUE,TRUE,2);
+   GtkWidget *add_button=gtk_button_new_with_label("Add key…");
+   gtk_box_pack_start(GTK_BOX(add),add_button,FALSE,FALSE,2);
+   g_signal_connect(add_button,"clicked",G_CALLBACK(api_keys_custom_add),&manager);
+   gtk_box_pack_start(GTK_BOX(area),add,FALSE,FALSE,4);
+   manager.status=gtk_label_new("");
+   gtk_label_set_xalign(GTK_LABEL(manager.status),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(manager.status),TRUE);
+   gtk_box_pack_start(GTK_BOX(area),manager.status,FALSE,FALSE,4);
+   GtkWidget *notice=gtk_label_new(
+      "Stored in a per-user 0600 file, outside client.db and regular exports. "
+      "This local file is not encrypted at rest; protect your user account.");
+   gtk_label_set_line_wrap(GTK_LABEL(notice),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(notice),0.);
+   gtk_box_pack_start(GTK_BOX(area),notice,FALSE,FALSE,4);
+   api_keys_refresh(&manager);
+   gtk_widget_show_all(dlg);
+   gtk_dialog_run(GTK_DIALOG(dlg));
+   gtk_widget_destroy(dlg);
 }
