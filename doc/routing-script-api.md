@@ -370,3 +370,39 @@ its legacy shared-model ownership is resolved.
 The headless `rrclient/tests/logic_macro.c` regression exercises actual
 model commits, grouped layout transactions, RustyScript replay, validation,
 persistence rollback, privacy and incomplete recordings.
+
+## Read-only PCM provenance and associated VFO
+
+RustyScript can query a PCM stream using the published, immutable core graph
+snapshot. These helpers never rewire the graph or authorize a transmitter:
+
+```javascript
+let source = "proc.utility.7.N2"; // exact PCM stream ID, not display title
+let path = pcm.provenance(source);
+if (path.status == "unique") {
+    let vfo_id = pcm.vfo(source);
+    let dial_hz = pcm.frequency(source);  // null if tuning not yet published
+}
+```
+
+- `pcm.provenance(stream_id)` returns `requested`, `status`, `vfo`,
+  `frequency_hz`, `origins_found`, `visited`, `unresolved_leaves`,
+  `complete`, and `ptt_authorized=false`.
+- `pcm.vfo(stream_id)` returns the uniquely associated VFO identity, or
+  `null` for unresolved, mixed, cyclic, unavailable, or unknown sources.
+- `pcm.frequency(stream_id)` returns the uniquely associated VFO dial
+  frequency in Hz, or `null` if unknown. This is not a demodulator offset,
+  FFT-bin frequency, nor permission to transmit.
+
+Statuses include `unique`, `ambiguous`, `unresolved`, `cycle`,
+`limit`, and `unknown`. Multiple active PCM origins never silently choose
+the first VFO. Source identities and snapshots are read-only; a missing
+connection means unknown even if a similarly named rig is currently selected.
+
+**Current integration boundary:** client-local core PCM snapshot edges and
+source-associated VFO metadata. The shared `rrpb_provenance_trace` engine
+supports arbitrary typed and boundary edges, but host publication of every
+Remote Trunk / Complex Block boundary and remote VFO association is not yet
+complete. Queries crossing unrepresented host boundaries must not claim a
+verified VFO. Scripts run against the current snapshot, not an historical
+routing profile. Call `routing.graph.ready()` before these queries.
