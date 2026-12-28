@@ -2680,6 +2680,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       /* Permanent deletion owns the entire slot namespace, including
        * future block properties; stopping a worker does not reach here. */
+      /* Retire the module before reusing the deleted slot. */
+      pb_clear_slot(slot);
       util_delete_settings(slot);
       rr_audio_graph_pcm_account_reset(id);
       char lane_id[80];
@@ -4198,6 +4200,20 @@ static gboolean noise_tick(gpointer unused) {
    }
    return G_SOURCE_CONTINUE;
 }
+/* Persisted graph nodes remain visible when their executable module is
+ * absent. Their audio must fail closed until a compatible module loads. */
+static bool util_module_ready(unsigned slot, const utility_t *u) {
+   if (!slot || slot > RR_AUDIO_UTILITY_MAX || !u || !u->info.active)
+      return false;
+   const unsigned index = slot - 1;
+   if (rr_audio_utility_testgen(u->info.kind))
+      return pb_gen_lease[index] && pb_gen_instance[index];
+   if (strchr("ZJWD", u->info.kind))
+      return pb_switch_lease[index] && pb_switch_instance[index];
+   if (strchr("FVYSGLCNlbh", u->info.kind))
+      return pb_slots[index].lease && pb_slots[index].instance;
+   return true; /* Routing/recording/visualization orchestration. */
+}
 void rr_audio_utility_publish(rr_audio_graph_t *graph) {
    if (!graph) {
       return;
@@ -4227,7 +4243,8 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
                               rr_audio_utility_testgen(u->info.kind) ? 0 : u->info.rate_hz;
          rr_audio_graph_set_pcm_rates(graph, id, input_rate, u->info.rate_hz);
       }
-      rr_audio_graph_set_health(graph, id, RR_AG_HEALTHY);
+      const bool executable = util_module_ready(slot, u);
+      rr_audio_graph_set_health(graph, id, executable ? RR_AG_HEALTHY : RR_AG_FAILED);
       rr_audio_graph_set_route(graph, id, u->info.route);
       if (u->info.kind == 'Z') {
          for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
@@ -4235,7 +4252,8 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
             rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane));
             if (rr_audio_graph_add_node(graph, lane, RR_AG_SOURCE)) {
                rr_audio_graph_set_pcm_rates(graph, lane, 0, u->info.rate_hz);
-               rr_audio_graph_set_health(graph, lane, RR_AG_HEALTHY);
+               rr_audio_graph_set_health(graph, lane,
+                                         executable ? RR_AG_HEALTHY : RR_AG_FAILED);
             }
          }
       }
