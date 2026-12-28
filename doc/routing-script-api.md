@@ -376,12 +376,14 @@ persistence rollback, privacy and incomplete recordings.
 RustyScript can query a PCM stream using the published, immutable core graph
 snapshot. These helpers never rewire the graph or authorize a transmitter:
 
-```javascript
-let source = "proc.utility.7.N2"; // exact PCM stream ID, not display title
-let path = pcm.provenance(source);
-if (path.status == "unique") {
-    let vfo_id = pcm.vfo(source);
-    let dial_hz = pcm.frequency(source);  // null if tuning not yet published
+```c
+void show_pcm_origin() {
+    string source = "proc.utility.7.N2"; // exact stream ID
+    dict path = pcm.provenance(source);
+    if (path.status == "unique") {
+        auto vfo_id = pcm.vfo(source);        // stable VFO identity
+        auto dial_hz = pcm.frequency(source); // null if unknown
+    }
 }
 ```
 
