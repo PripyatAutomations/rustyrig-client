@@ -68,6 +68,54 @@ void srvgpio_controller_move(guint controller,double x,double y) {
       }
    }
 }
+/* Source pin numbers (1/3/4) match the existing persisted Boolean
+ * GPIO wire format. A disabled SET socket is not created for inputs. */
+static guint gpio_line_port_count(const srvgpio_block_t *line) {
+   if (!line) return 0;
+   return (line->output ? 2u : 1u) +
+      (!strcmp(line->klass,"relay") ? 2u : 0u);
+}
+guint srvgpio_controller_port_count(guint controller) {
+   guint count=0;
+   for(guint i=0;i<srvgpio_controller_lines(controller);i++)
+      count+=gpio_line_port_count(srvgpio_controller_line(controller,i));
+   return count;
+}
+gboolean srvgpio_controller_port_decode(guint controller,guint port,
+                                        const srvgpio_block_t **line,guint *line_pin) {
+   for(guint i=0;i<srvgpio_controller_lines(controller);i++) {
+      const srvgpio_block_t *b=srvgpio_controller_line(controller,i);
+      const guint n=gpio_line_port_count(b);
+      if (port<n) {
+         if (line) *line=b;
+         if (line_pin) {
+            if (b->output) *line_pin=port==0 ? 0u :
+               port==1 ? 1u : port==2 ? 3u : 4u;
+            else *line_pin=port==0 ? 1u : port==1 ? 3u : 4u;
+         }
+         return TRUE;
+      }
+      port-=n;
+   }
+   return FALSE;
+}
+guint srvgpio_controller_port_for_line(guint controller,const char *id,guint line_pin) {
+   guint port=0;
+   for(guint i=0;i<srvgpio_controller_lines(controller);i++) {
+      const srvgpio_block_t *b=srvgpio_controller_line(controller,i);
+      if (id && !strcmp(b->id,id)) {
+         for(guint k=0;k<gpio_line_port_count(b);k++) {
+            const srvgpio_block_t *found=NULL;
+            guint native=G_MAXUINT;
+            if(srvgpio_controller_port_decode(controller,port+k,&found,&native) &&
+               found==b && native==line_pin) return port+k;
+         }
+         return G_MAXUINT;
+      }
+      port+=gpio_line_port_count(b);
+   }
+   return G_MAXUINT;
+}
 void srvgpio_model_ensure(void) {
    if (!srvgpio_model.chips) srvgpio_model.chips=g_ptr_array_new_with_free_func(g_free);
    if (!srvgpio_model.lines) srvgpio_model.lines=g_ptr_array_new_with_free_func(g_free);
