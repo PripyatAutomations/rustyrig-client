@@ -4,6 +4,7 @@
 #include "gtk.server-gpio.model.h"
 #include "gtk.server-gpio.paint.h"
 static char srvgpio_profile[128];
+static char srvgpio_preferred_chip[256];
 static gboolean srvgpio_refreshing;
 static gboolean srvgpio_send(const char *action,const char *text);
 static guint srvgpio_status_timer;
@@ -131,6 +132,8 @@ static void srvgpio_output_direction_changed(GtkToggleButton *output,gpointer se
    if (is_output) gtk_combo_box_set_active_id(GTK_COMBO_BOX(bias),"0");
 }
 static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
+   srvgpio_block_t snapshot={0};
+   if(existing) {snapshot=*existing;existing=&snapshot;}
    if (!*audio_profile || g_strcmp0(audio_profile,selected())) return;
    if (!srvgpio_model.chips || !srvgpio_model.chips->len) {
       srvgpio_refresh();
@@ -139,7 +142,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    }
    GtkWidget *dialog=gtk_dialog_new_with_buttons(existing?"GPIO Properties":"Select GPIO Chip and Line",
                    NULL,GTK_DIALOG_MODAL,"Cancel",GTK_RESPONSE_CANCEL,
-                   existing?"Close":"Create",GTK_RESPONSE_OK,NULL);
+                   existing?(!strcmp(existing->source,"routing")?"Apply":"Close"):"Create",GTK_RESPONSE_OK,NULL);
    GtkWidget *grid=gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid),6);
    gtk_grid_set_column_spacing(GTK_GRID(grid),9);
@@ -190,6 +193,8 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
       g_signal_connect(chip,"changed",G_CALLBACK(srvgpio_fill_lines),line);
    }
    gtk_combo_box_set_active(GTK_COMBO_BOX(chip),0);
+   if (!existing && *srvgpio_preferred_chip)
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(chip),srvgpio_preferred_chip);
    if (existing) {
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(chip),existing->chip);
       /* A claimed line is intentionally hidden from the add dialog. Show
@@ -217,7 +222,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    gtk_grid_attach(GTK_GRID(grid),bias_label,0,6,1,1);
    gtk_grid_attach(GTK_GRID(grid),bias,1,6,1,1);
    GtkWidget *note=gtk_label_new(existing?
-      "Existing mappings are protected from accidental reassignment. Remove and recreate to change a line.":
+      "Edit the named pin in place. Line offset and chip are locked to preserve existing wires; the server checks and safely reconfigures direction, bias and polarity.":
       "Select an available GPIO by chip-relative offset. Outputs start at their safe value; the server validates input pull bias when claiming the line.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
    gtk_grid_attach(GTK_GRID(grid),note,0,7,2,1);
@@ -236,22 +241,35 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
       gtk_widget_set_sensitive(name,FALSE);
       gtk_widget_set_sensitive(chip,FALSE);
       gtk_widget_set_sensitive(line,FALSE);
-      gtk_widget_set_sensitive(output,FALSE);
-      gtk_widget_set_sensitive(invert,FALSE);
-      gtk_widget_set_sensitive(safe,FALSE);
-      gtk_widget_set_sensitive(bias,FALSE);
+      const gboolean editable=!strcmp(existing->source,"routing");
+      gtk_widget_set_sensitive(output,editable);
+      gtk_widget_set_sensitive(invert,editable);
+      gtk_widget_set_sensitive(safe,editable);
+      gtk_widget_set_sensitive(bias,editable && !existing->output);
    }
    gtk_widget_show_all(dialog);
    const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
    if (response==GTK_RESPONSE_OK && existing && !strcmp(existing->source,"routing")) {
       const char *alias=gtk_entry_get_text(GTK_ENTRY(pin_label));
-      if (alias && *alias && strcmp(alias,existing->pin_label)) {
+      const gboolean out=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(output));
+      const gboolean low=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(invert));
+      const gboolean initial=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(safe));
+      const char *pull=gtk_combo_box_get_active_id(GTK_COMBO_BOX(bias));
+      const guint bias_value=pull?(guint)atoi(pull):0;
+      if(alias && *alias && (strcmp(alias,existing->pin_label) ||
+         out!=existing->output || low!=existing->active_low ||
+         initial!=existing->safe || bias_value!=existing->bias)) {
          dict *arg=dict_new();
          dict_add(arg,"name",existing->id);
          dict_add(arg,"pin_label",alias);
+         dict_add_bool(arg,"output",out);
+         dict_add_bool(arg,"active_low",low);
+         dict_add_bool(arg,"safe",initial);
+         dict_add(arg,"bias",pull?pull:"0");
          char *json=dict2json(arg);
-         if (!srvgpio_send("gpio-pin-label",json))
-            audio_status_set("GPIO pin label update not sent");
+         if(!srvgpio_send("gpio-update",json))
+            audio_status_set("Unable to send GPIO pin settings update");
+         else audio_status_set("GPIO pin reconfiguration requested; awaiting server confirmation.");
          free(json);dict_free(arg);
       }
    } else if (response==GTK_RESPONSE_OK && !existing) {
@@ -384,8 +402,11 @@ static void srvgpio_controller_dialog(guint controller) {
    const char *selected=gtk_combo_box_get_active_id(GTK_COMBO_BOX(picker));
    char *id=g_strdup(selected);
    gtk_widget_destroy(dialog);
-   if(answer==GTK_RESPONSE_ACCEPT)
+   if(answer==GTK_RESPONSE_ACCEPT) {
+      g_strlcpy(srvgpio_preferred_chip,chip,sizeof(srvgpio_preferred_chip));
       srvgpio_dialog("gpio",NULL);
+      srvgpio_preferred_chip[0]=0;
+   }
    else if(answer==GTK_RESPONSE_APPLY && id) {
       for(guint i=0;srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
          const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
