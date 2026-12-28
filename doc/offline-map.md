@@ -340,6 +340,48 @@ PSKReporter paths, repeaters, satellite footprints) are *disabled
 placeholders* pending validated source adapters; they are not silently
 represented by fake or old data.
 
+### Recently added RF and propagation layers
+
+**Locally heard paths** draw short, time-faded paths from the client's
+validated station grid to stations whose transmitted Maidenhead locators
+were actually decoded by the local modem. These are received-observation
+paths, *not* PSKReporter or WSPRNet reports, and the station grid center is
+approximate. This overlay is disabled by default.
+
+**Great-circle distance rings** calculate 1,000, 3,000, 5,000 and 10,000 km
+geodesic circles around the station locator. **Station antipode** marks
+the point directly opposite the station on Earth. Both are calculated
+locally, without a remote provider or credentials. They are disabled by
+default and can be independently ordered and faded.
+
+**City and country names** remain an independent layer and default to the
+front of the composition stack, including on maps upgraded from before
+the separate-label layer existed. Explicitly saved user order is respected.
+
+### Global propagation data
+
+The optional map legend reuses the cached HAMQSL /hf SFI, K and A values.
+It now also shows observed **NOAA planetary Kp** and the **GOES 0.1–0.8 nm
+X-ray flux class**, with their observation ages and stale indications.
+These are global measurements, not spatial heatmaps; they are managed
+as legend feeds instead of painted on the globe.
+
+Kp and GOES feed fetching is implemented by a dedicated headless
+`rrclient/space.weather.c` GLib provider: HTTPS requests only when the map
+legend is enabled and visible, bounded responses, fail-closed persistent
+attempt timestamps, provider-specific minimum refresh (Kp 15 minutes,
+GOES X-ray 5 minutes), and validated per-user last-good-data caches under
+`$XDG_CACHE_HOME/rustyrig/space-weather`. The refresh intervals are
+editable in **Layers & Filters → Global legend feeds**. Missing observations
+are shown as unavailable rather than estimated from geographic data.
+The provider is frontend-independent, but rrserver cache federation and
+shared upstream fetches have **not yet been implemented**.
+
+The map catalog also contains placeholders for foF2, MUF, lightning,
+WSPRNet/PSKReporter reception reports, repeater directories, and
+satellite footprints. Those entries remain disabled until their source
+adapters, usage terms, and data-validation rules are implemented.
+
 ### Server-cache contract (planned; not yet served)
 
 - A **headless** rrserver provider should own upstream fetches for its
