@@ -928,6 +928,11 @@ static void decode_sstv_line(decode_tab_t *tab, const char *payload) {
    }
    if (offset + count == width) {
       tab->sstv_rows = MAX(tab->sstv_rows, row + 1);
+      /* GtkImage may cache the rendered surface for a GdkPixbuf.
+       * Queueing a draw alone does not invalidate that cached content
+       * after we modify pixels in place. Rebind the storage at completed
+       * scan lines so live SSTV actually appears, not just its progress. */
+      gtk_image_set_from_pixbuf(GTK_IMAGE(tab->sstv_image), tab->sstv_pix);
       gtk_widget_queue_draw(tab->sstv_image);
    }
    if (started) {
