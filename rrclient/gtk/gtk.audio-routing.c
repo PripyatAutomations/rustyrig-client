@@ -1262,6 +1262,17 @@ typedef struct {
    gboolean pending; /* Not yet acknowledged by a runtime snapshot. */
 } routing_wire_intent_t;
 static GPtrArray *routing_wire_intents;
+/* Old snapshots exposed the modem's private capture FIR as a block.
+ * Recognize only the retired, generated IDs; explicit resamplers remain. */
+static gboolean routing_retired_modem_converter(const char *id, char target[64]) {
+   unsigned slot = 0;
+   int end = 0;
+   if (!id || sscanf(id, "auto.resample.modem%u.rx%n", &slot, &end) != 1 ||
+       !end || id[end] || !slot || slot > RR_LOCAL_MODEM_MAX)
+      return FALSE;
+   if (target) g_snprintf(target, 64, "modem%u.rx", slot);
+   return TRUE;
+}
 static void routing_intents_ensure(void) {
    if (!routing_wire_intents)
       routing_wire_intents = g_ptr_array_new_with_free_func(g_free);
@@ -1376,7 +1387,34 @@ static void routing_intents_restore(GKeyFile *file, const rr_audio_graph_snapsho
          intent->kind == RR_AG_CONTROL ? RR_SIGNAL_BOOL : RR_SIGNAL_PCM;
       intent->state = RRUI_PATCH_WIRE_PENDING;
       intent->pending = TRUE;
-      if (*intent->from && *intent->to && !g_str_has_prefix(intent->to, "meter.voltage.") &&
+      /* An old source -> converter intent is the actual authored RX
+       * cable. The converter -> modem leg was never a separate edit. */
+      char target[64];
+      if (routing_retired_modem_converter(intent->from, NULL)) {
+         g_free(intent);
+         continue;
+      }
+      if (routing_retired_modem_converter(intent->to, target)) {
+         if (intent->kind != RR_AG_NORMAL) {
+            g_free(intent);
+            continue;
+         }
+         g_strlcpy(intent->to, target, sizeof(intent->to));
+         intent->dst_channels = RR_AG_CHANNEL_LEFT;
+         intent->destination_port = 0;
+         intent->control_pin = 0;
+      }
+      gboolean duplicate = FALSE;
+      for (guint j = 0; j < routing_wire_intents->len; j++) {
+         const routing_wire_intent_t *prior = g_ptr_array_index(routing_wire_intents, j);
+         if (!strcmp(prior->from, intent->from) && !strcmp(prior->to, intent->to) &&
+             prior->kind == intent->kind && prior->src_channels == intent->src_channels &&
+             prior->dst_channels == intent->dst_channels && prior->control_pin == intent->control_pin) {
+            duplicate = TRUE;
+            break;
+         }
+      }
+      if (!duplicate && *intent->from && *intent->to && !g_str_has_prefix(intent->to, "meter.voltage.") &&
           intent->kind >= RR_AG_NORMAL &&
           intent->kind <= RR_AG_NUMBER && intent->src_channels <= 3 &&
           intent->dst_channels <= 3)
@@ -1750,6 +1788,26 @@ static void routing_blueprint_text(GKeyFile *file, const char *group, const char
    g_strlcpy(out, value ? value : "", size);
    g_free(value);
 }
+/* Reconnect the original source directly to the modem in old offline
+ * blueprints before removing their generated FIR nodes. */
+static void routing_migrate_modem_converter_links(rr_audio_graph_snapshot_t *graph) {
+   for (guint i = 0; i < graph->link_count; i++) {
+      rr_ag_view_link_t *edge = &graph->links[i];
+      char target[64];
+      if (edge->kind != RR_AG_NORMAL || edge->src >= graph->node_count ||
+          edge->dst >= graph->node_count ||
+          routing_retired_modem_converter(graph->nodes[edge->src].id, NULL) ||
+          !routing_retired_modem_converter(graph->nodes[edge->dst].id, target))
+         continue;
+      for (guint j = 0; j < graph->node_count; j++) {
+         if (strcmp(graph->nodes[j].id, target)) continue;
+         edge->dst = j;
+         edge->dst_channels = RR_AG_CHANNEL_LEFT;
+         edge->control_pin = 0;
+         break;
+      }
+   }
+}
 static rr_audio_graph_snapshot_t *routing_blueprint_restore(void) {
    char *saved = rrclient_database_setting_get(ROUTING_BLUEPRINT_KEY);
    if (!saved || !*saved || strlen(saved) > 512 * 1024) {
@@ -1834,10 +1892,12 @@ static rr_audio_graph_snapshot_t *routing_blueprint_restore(void) {
        * Older saved blueprints could resurrect it as an AUDIO source with
        * fake MUTE/gain sockets. Remove only this stale presentation record;
        * its real control source is drawn by local.ui.ptt. */
+      routing_migrate_modem_converter_links(graph);
       guint remap[RR_AUDIO_GRAPH_MAX_NODES];
       guint count = 0;
       for (guint i = 0; i < graph->node_count; i++) {
-         if (!strcmp(graph->nodes[i].id, RRCLIENT_ROUTING_PTT_LOCAL)) {
+         if (!strcmp(graph->nodes[i].id, RRCLIENT_ROUTING_PTT_LOCAL) ||
+             routing_retired_modem_converter(graph->nodes[i].id, NULL)) {
             remap[i] = G_MAXUINT;
             continue;
          }
@@ -2007,7 +2067,7 @@ static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
    return TRUE;
 }
 static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
-   if (!node) {
+   if (!node || routing_retired_modem_converter(node->id, NULL)) {
       return FALSE;
    }
    unsigned slot = 0, output = 0;
@@ -10444,7 +10504,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                               (n->resampling && n->rate_hz > 16000 &&
                                                n->downstream_rate_hz &&
                                                ((n->downstream_rate_hz <= 16000 &&
-                                                 !g_str_has_prefix(n->id, "auto.resample.modem")) ||
+                                                 !g_str_has_prefix(n->id, "modem")) ||
                                                 (g_str_has_prefix(n->id, "room.audio.") &&
                                                  g_str_has_suffix(n->id, ".transport.hq") &&
                                                  n->downstream_rate_hz != n->rate_hz))) ? 2
@@ -13787,6 +13847,11 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
             memcpy(uuid, old_id + strlen("room.audio."), 36);
             uuid[36] = 0;
             retired_room_ptt = g_uuid_string_is_valid(uuid);
+         }
+         if (routing_retired_modem_converter(old_id, NULL)) {
+            routing_intent_drop_node(&graph_snapshot->nodes[i]);
+            topology_changed = TRUE;
+            continue;
          }
          if (force_prune || retired_room_ptt ||
              !strcmp(old_id, RRCLIENT_ROUTING_PTT_LOCAL) ||

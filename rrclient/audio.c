@@ -9742,9 +9742,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       g_snprintf(tx_id, sizeof(tx_id), "modem%u.tx", modems[i].slot);
 
       if (rr_audio_graph_add_node(graph, rx_id, RR_AG_SINK)) {
-         /* A worker may consume native 44.1/48 kHz PCM; publish its real
-          * input clock rather than incorrectly labeling every RX pin 16 kHz. */
-         rr_audio_graph_set_pcm_rates(graph, rx_id, modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000, 0);
+         /* The graph pin is the capture boundary, not the decoder's
+          * internal processing clock. Its owned FIR is not a graph block. */
+         const unsigned capture_rate = audio_modem_capture_source_rate(modems[i].source);
+         rr_audio_graph_set_pcm_rates(graph, rx_id,
+            capture_rate ? capture_rate : modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000, 0);
          rr_audio_graph_set_health(graph, rx_id, RR_AG_HEALTHY);
 
 
@@ -10120,32 +10122,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             playback_channel = !strcmp(source, RECORDING_PLAYBACK_R) ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
             source = RECORDING_PLAYBACK_ID;
          }
-         /* Mirror the actual modem capture FIR in the published graph.
-          * Native-rate workers have a direct edge; legacy 16k workers
-          * fed by HQ PCM expose a real, inspectable implicit converter. */
-         const unsigned source_rate = audio_modem_capture_source_rate(modems[i].source);
-         const unsigned worker_rate = modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000;
-         const bool convert = (source_rate == 44100 || source_rate == 48000) &&
-                              worker_rate == 16000 &&
-                              !g_str_has_prefix(modems[i].source,"local.sdr.");
-         char converter[64];
-         const char *destination = rx_id;
-         if (convert) {
-            g_snprintf(converter, sizeof(converter), "auto.resample.modem%u.rx", modems[i].slot);
-            if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR) &&
-                rr_audio_graph_set_pcm_rates(graph, converter, source_rate, worker_rate)) {
-               rr_audio_graph_set_health(graph, converter, RR_AG_HEALTHY);
-               destination = converter;
-            }
-         }
+         /* Publish the authored cable directly to the capture boundary.
+          * The per-modem FIR runs inside that sink, not as an editable
+          * synthetic node with its own placement or cable identity. */
          const unsigned source_pin = board_source ? (bp ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT)
                                      : (os && op) ? RR_AG_CHANNEL_RIGHT : playback_channel;
-         if (rr_audio_graph_add_port_link(graph, source, destination, RR_AG_NORMAL,
-                                          source_pin, RR_AG_CHANNEL_LEFT) &&
-             destination == converter && convert) {
-            rr_audio_graph_add_port_link(graph, converter, rx_id, RR_AG_NORMAL,
-                                         RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
-         }
+         rr_audio_graph_add_port_link(graph, source, rx_id, RR_AG_NORMAL,
+                                      source_pin, RR_AG_CHANNEL_LEFT);
       }
    }
    /* Snapshot the two real post-mixer pin gain stages. */
@@ -10275,23 +10258,6 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             g_snprintf(node->rig, sizeof(node->rig),
                        "Runtime inline FX resampler: %u -> %u Hz",
                        node->rate_hz, node->downstream_rate_hz);
-            continue;
-         }
-         if (g_str_has_prefix(node->id, "auto.resample.modem")) {
-            unsigned slot = 0;
-            if (sscanf(node->id, "auto.resample.modem%u.rx", &slot) == 1) {
-               for (size_t m = 0; m < modem_count; m++) {
-                  if (modems[m].slot != slot) continue;
-                  node->rate_hz = audio_modem_capture_source_rate(modems[m].source);
-                  node->downstream_rate_hz = modems[m].input_rate_hz;
-                  node->resampling = TRUE;
-                  node->channels = 1;
-                  node->sample_format = RR_PCM_S16LE;
-                  node->read_only = TRUE;
-                  g_strlcpy(node->rig, "Automatic modem RX resampler", sizeof(node->rig));
-                  break;
-               }
-            }
             continue;
          }
          if (g_str_has_prefix(node->id, "proc.lv2.")) {
@@ -10486,7 +10452,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   }
                   g_snprintf(node->rig, sizeof(node->rig), "%s-%u %s",
                              modems[m].engine, instance, tx ? "TX / PTT" : "RX");
-                  node->rate_hz = modems[m].input_rate_hz ? modems[m].input_rate_hz : 16000;
+                  const unsigned worker_rate = modems[m].input_rate_hz ? modems[m].input_rate_hz : 16000;
+                  const unsigned capture_rate = tx ? 0 :
+                     audio_modem_capture_source_rate(modems[m].source);
+                  node->rate_hz = capture_rate ? capture_rate : worker_rate;
+                  node->resampling = !tx && worker_rate == 16000 &&
+                     (capture_rate == 44100 || capture_rate == 48000);
+                  node->downstream_rate_hz = node->resampling ? worker_rate : 0;
                   node->channels = 1;
                   node->sample_format = RR_PCM_S16LE;
                   node->read_only = TRUE;

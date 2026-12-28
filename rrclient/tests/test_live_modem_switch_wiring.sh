@@ -19,8 +19,14 @@ echo 'PASS: modem patch validation uses authoritative core state and PCM socket 
 # All real producer nodes must precede modem RX edge construction.
 audio=rrclient/audio.c
 publish=$(grep -nF 'rr_audio_utility_publish(graph);' "$audio" | cut -d: -f1)
-rxedge=$(grep -nF 'rr_audio_graph_add_port_link(graph, source, destination, RR_AG_NORMAL,' "$audio" | cut -d: -f1)
+rxedge=$(grep -nF 'rr_audio_graph_add_port_link(graph, source, rx_id, RR_AG_NORMAL,' "$audio" | cut -d: -f1)
 [ "$publish" -lt "$rxedge" ]
 grep -Fq 'RR_LOCAL_MODEM_ROUTE_RESULT' rrclient/local.modem.c
 grep -Fq 'result->cookie != routing_modem_pending_cookie' "$src"
 echo 'PASS: utility nodes precede modem RX links and local routes have correlated results'
+
+# The modem FIR is a capture-boundary implementation, never an editable node.
+! grep -Fq 'auto.resample.modem' "$audio"
+grep -Fq 'routing_migrate_modem_converter_links(graph);' "$src"
+grep -Fq 'node->rate_hz = capture_rate ? capture_rate : worker_rate;' "$audio"
+echo 'PASS: direct modem cable and legacy converter blueprint migration'

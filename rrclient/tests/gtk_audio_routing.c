@@ -558,6 +558,27 @@ int main(int argc, char **argv) {
    g_ptr_array_unref(routing_wire_intents);
    routing_wire_intents = prior_intents;
 
+   /* A previous build's automatic modem converter is not an authored
+    * block. Keep the source-to-modem cable and the selected source lane. */
+   rr_audio_graph_snapshot_t *legacy = g_new0(rr_audio_graph_snapshot_t, 1);
+   legacy->node_count = 3;
+   g_strlcpy(legacy->nodes[0].id, "proc.utility.4.N2", sizeof(legacy->nodes[0].id));
+   g_strlcpy(legacy->nodes[1].id, "auto.resample.modem2.rx", sizeof(legacy->nodes[1].id));
+   g_strlcpy(legacy->nodes[2].id, "modem2.rx", sizeof(legacy->nodes[2].id));
+   legacy->link_count = 2;
+   legacy->links[0] = (rr_ag_view_link_t){.src=0,.dst=1,.kind=RR_AG_NORMAL,
+      .src_channels=RR_AG_CHANNEL_LEFT,.dst_channels=RR_AG_CHANNEL_LEFT};
+   legacy->links[1] = (rr_ag_view_link_t){.src=1,.dst=2,.kind=RR_AG_NORMAL,
+      .src_channels=RR_AG_CHANNEL_LEFT,.dst_channels=RR_AG_CHANNEL_LEFT};
+   assert(routing_retired_modem_converter(legacy->nodes[1].id, NULL));
+   assert(!routing_retired_modem_converter("auto.resample.modem2.rx.extra", NULL));
+   assert(!routing_retired_modem_converter("local.resample.rx.hq", NULL));
+   assert(!routing_pcm_node_reserved(&legacy->nodes[1]));
+   routing_migrate_modem_converter_links(legacy);
+   assert(legacy->links[0].src==0 && legacy->links[0].dst==2);
+   assert(legacy->links[0].src_channels==RR_AG_CHANNEL_LEFT);
+   g_free(legacy);
+
    /* An unknown plugin kind has no bespoke GTK type case: the typed
     * descriptor controls its named socket order, payload and direction. */
    rr_audio_graph_snapshot_t *prior_plugin_view = graph_snapshot;
