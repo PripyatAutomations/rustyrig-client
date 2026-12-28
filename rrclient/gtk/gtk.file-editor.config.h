@@ -7,4 +7,5 @@
 GtkWidget *rrclient_cfg_editor_panel(GtkWidget **list_out);
 GtkWidget *rrclient_cfg_editor_widget(const defconfig_t *definition, const char *value);
 void rrclient_cfg_editor_bind_search(GtkWidget *panel, GtkWidget *search);
+void rrclient_cfg_api_keys_show(GtkWidget *parent);
 #endif
