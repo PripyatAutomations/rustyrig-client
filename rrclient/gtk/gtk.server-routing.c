@@ -4965,65 +4965,84 @@ static void server_audio_view_build(server_audio_view_t *v) {
          }
       }
    }
-   /* Physical GPIO blocks are appended after trunk pairs so the fixed
-    * rig/SDR/audio indices never change when hardware is added or removed. */
-   for (guint i=0; srvgpio_model.blocks && i<srvgpio_model.blocks->len; i++) {
-      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
-      guint n=existing+trunks*2u+i;
+   /* One graph node per kernel chip. Native server records remain
+    * per-line leases and stable IDs; their saved Boolean wires are mapped
+    * back to typed controller terminals without renumbering line offsets. */
+   for (guint c=0;c<srvgpio_controller_count();c++) {
+      const guint n=existing+trunks*2u+c;
+      const srvgpio_block_t *first=srvgpio_controller_line(c,0);
+      if(!first) continue;
       rr_gtk_graph_port_t *pins=&v->ports[n*256u];
-      v->ids[n]=g_strdup_printf("gpio.%s",b->id);
-      v->titles[n]=g_strdup_printf("%s · %s · GPIO %u",b->klass,b->pin_label[0]?b->pin_label:b->id,b->offset);
-      v->details[n]=g_strdup_printf("%s:%u • %s • %s%s",b->chip,b->offset,
-                         b->output?"OUTPUT":"INPUT",b->online?"AVAILABLE":"OFFLINE",
-                         b->fault?" • FAULT":"");
-      gboolean high=b->observed && b->value>0 && !b->fault;
-      gboolean low=b->observed && b->value==0 && !b->fault;
-      /* Each socket names the real chip-relative offset and logical
-       * function. These strings live as long as this graph snapshot. */
-      v->port_labels[n*256u]=g_strdup_printf("%s · GPIO %u · SET",b->pin_label[0]?b->pin_label:b->id,b->offset);
-      v->port_labels[n*256u+1]=g_strdup_printf("%s · GPIO %u · %s",b->pin_label[0]?b->pin_label:b->id,b->offset,
-                                               high?"HIGH":low?"LOW":"VALUE");
-      pins[0]=(rr_gtk_graph_port_t){.name=v->port_labels[n*256u],
-            .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-            .output=FALSE,.disabled=!b->output,.x=0.,.y=72.};
-      pins[1]=(rr_gtk_graph_port_t){.name=v->port_labels[n*256u+1],
-            .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,.output=TRUE,
-            .x=RR_GTK_GRAPH_NODE_W,.y=72.};
-      pins[2]=(rr_gtk_graph_port_t){.name=b->fault?"FAULT ●":"FAULT ○",
-            .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,.output=TRUE,
-            .x=RR_GTK_GRAPH_NODE_W,.y=110.};
-      guint ports=3;
-      if (!g_strcmp0(b->klass,"relay")) {
-         pins[3]=(rr_gtk_graph_port_t){.name=high?"NO ●":"NO ○",
-               .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,.output=TRUE,
-               .x=RR_GTK_GRAPH_NODE_W,.y=146.};
-         pins[4]=(rr_gtk_graph_port_t){.name=low?"NC ●":"NC ○",
-               .signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,.output=TRUE,
-               .x=RR_GTK_GRAPH_NODE_W,.y=182.};
-         ports=5;
+      const guint available=srvgpio_controller_lines(c);
+      guint count=0, rows=0;
+      gboolean fault=FALSE, stale=FALSE;
+      v->ids[n]=g_strdup_printf("gpio.controller.%s",first->chip);
+      v->titles[n]=g_strdup_printf("GPIO Controller · %s",first->chip);
+      v->details[n]=g_strdup_printf("%u configured GPIO line%s · edit pin labels and direction in Properties",
+                                    available,available==1?"":"s");
+      for(guint line=0;line<available;line++) {
+         const srvgpio_block_t *b=srvgpio_controller_line(c,line);
+         const char *label=b->pin_label[0]?b->pin_label:b->id;
+         const gboolean high=b->observed && b->value>0 && !b->fault;
+         const guint y=92u+rows*28u;
+         stale|=!b->online;
+         fault|=b->fault;
+         if(b->output) {
+            v->port_labels[n*256u+count]=g_strdup_printf("%s · GPIO %u · SET",label,b->offset);
+            pins[count]=(rr_gtk_graph_port_t){
+               .name=v->port_labels[n*256u+count],.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+               .output=FALSE,.socket_id=b->offset+1u,.x=0.,.y=y};
+            count++;
+         }
+         v->port_labels[n*256u+count]=g_strdup_printf("%s · GPIO %u · VALUE",label,b->offset);
+         pins[count]=(rr_gtk_graph_port_t){
+            .name=v->port_labels[n*256u+count],.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+            .output=TRUE,.socket_id=b->offset+1u,.x=RR_GTK_GRAPH_NODE_W,.y=y,
+            .show_boolean_state=TRUE,.boolean_valid=b->online && b->observed && !b->fault,
+            .boolean_high=high};
+         count++;
+         rows++;
+         if(!strcmp(b->klass,"relay")) {
+            for(guint k=0;k<2;k++) {
+               const gboolean value=k?!high:high;
+               v->port_labels[n*256u+count]=g_strdup_printf("%s · GPIO %u · %s",label,b->offset,k?"NC":"NO");
+               pins[count]=(rr_gtk_graph_port_t){
+                  .name=v->port_labels[n*256u+count],.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+                  .output=TRUE,.socket_id=b->offset+1u,
+                  .x=RR_GTK_GRAPH_NODE_W,.y=92.+rows*28.,
+                  .show_boolean_state=TRUE,
+                  .boolean_valid=b->online && b->observed && !b->fault,
+                  .boolean_high=value};
+               count++;rows++;
+            }
+         }
       }
-      const char *subtitle=!g_strcmp0(b->klass,"relay")?
-              (high?"Relay · NO closed":low?"Relay · NC closed":"Relay · UNKNOWN"):
-              high?"ACTIVE":low?"INACTIVE":"UNKNOWN";
-      v->nodes[n]=(rr_gtk_graph_node_t){.x=b->x,
-            .y=b->y,.title=v->titles[n],.subtitle=subtitle,
-            .detail=v->details[n],.shape=RR_GTK_GRAPH_SHAPE_RECT,
-            .io=RR_GTK_GRAPH_IO_BOTH,.ports=pins,.port_count=ports,
-            .stale=!b->online,.failed=b->fault};
+      v->nodes[n]=(rr_gtk_graph_node_t){
+         .x=first->x,.y=first->y,.title=v->titles[n],.subtitle=v->details[n],
+         .shape=RR_GTK_GRAPH_SHAPE_RECT,.io=RR_GTK_GRAPH_IO_BOTH,
+         .ports=pins,.port_count=count,.compound_height=MAX(155.,112.+rows*28.),
+         .stale=stale,.failed=fault};
    }
-   /* Persisted logical GPIO wiring is not PCM and does not touch TX.
-    * Render only server-confirmed connections; a queued request is not ACK. */
-   for (guint k=0;srvgpio_model.links && k<srvgpio_model.links->len;k++) {
+   for(guint k=0;srvgpio_model.links && k<srvgpio_model.links->len;k++) {
       const srvgpio_link_t *l=g_ptr_array_index(srvgpio_model.links,k);
-      guint from=v->count,to=v->count;
-      for (guint i=0;srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
+      const srvgpio_block_t *source=NULL,*target=NULL;
+      for(guint i=0;srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
          const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
-         if (!strcmp(b->id,l->source)) from=existing+trunks*2u+i;
-         if (!strcmp(b->id,l->target)) to=existing+trunks*2u+i;
+         if(!strcmp(b->id,l->source)) source=b;
+         if(!strcmp(b->id,l->target)) target=b;
       }
-      if (from<v->count && to<v->count && l->pin<v->nodes[from].port_count)
-         v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
-             .from=from,.to=to,.exact_ports=TRUE,.from_port=l->pin,.to_port=0u};
+      if(!source || !target) continue;
+      const guint src=srvgpio_controller_index(source->chip);
+      const guint dst=srvgpio_controller_index(target->chip);
+      if(src==G_MAXUINT || dst==G_MAXUINT) continue;
+      const guint from_port=srvgpio_controller_port_for_line(src,source->id,l->pin);
+      const guint to_port=srvgpio_controller_port_for_line(dst,target->id,0);
+      if(from_port==G_MAXUINT || to_port==G_MAXUINT) continue;
+      const guint from=existing+trunks*2u+src;
+      const guint to=existing+trunks*2u+dst;
+      v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
+         .from=from,.to=to,.exact_ports=TRUE,
+         .from_port=(guint16)from_port,.to_port=(guint16)to_port};
    }
    for (guint i = 0; audio_document && i < audio_document->tone_count; i++) {
       const rr_audio_route_tone_t *t = &audio_document->tones[i];
