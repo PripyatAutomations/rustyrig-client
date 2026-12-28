@@ -1204,6 +1204,14 @@ static void map_receiver_sources_changed(const rr_event_message_t *msg, void *un
       gtk_widget_queue_draw(map_view.canvas);
    }
 }
+static void map_saved_markers_toggled(GtkToggleButton *toggle,gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   v->saved_markers=gtk_toggle_button_get_active(toggle);
+   (void)rrclient_database_setting_set(MAP_SAVED_MARKERS_LAYER_KEY,
+                                      v->saved_markers?"1":"0");
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
 static void map_modem_decodes_toggled(GtkToggleButton *toggle, gpointer unused) {
    (void)unused;
    map_view.modem_decodes = gtk_toggle_button_get_active(toggle);
@@ -1318,9 +1326,14 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
    if (!m) {
       return FALSE;
    }
-   char *body = g_strdup_printf("%s (%s)\nCenter: %.6f°, %.6f°\n"
-                                "Approximate Maidenhead square center",
-                                m->name, m->grid, m->lat, m->lon);
+   char *created=map_marker_time(m->created_at);
+   char *heard=map_marker_time(m->last_decoded_at);
+   char *body=g_strdup_printf("%s%s%s\n%s: %.6f°, %.6f°\n"
+      "Created: %s\nLast decoded: %s%s%s",
+      m->name,m->callsign[0]?" / ":"",m->callsign,
+      m->grid[0]?"Grid center":"Saved coordinates",m->lat,m->lon,
+      created,heard,m->note[0]?"\nNote: ":"",m->note);
+   g_free(created);g_free(heard);
    gtk_tooltip_set_text(tooltip, body);
    g_free(body);
    return TRUE;
@@ -1542,10 +1555,15 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
       const char *name;
       GCallback callback;
    } actions[] = {
-      {"Rename", G_CALLBACK(map_user_marker_rename)}, {"Delete", G_CALLBACK(map_user_marker_delete)}, {"Change Color", G_CALLBACK(map_user_marker_color)}};
+      {"Edit Marker…",G_CALLBACK(map_saved_marker_edit_clicked)},
+      {"Lookup Callsign",G_CALLBACK(map_saved_marker_lookup_clicked)},
+      {"Rename",G_CALLBACK(map_user_marker_rename)},
+      {"Clear Marker",G_CALLBACK(map_user_marker_delete)},
+      {"Change Color",G_CALLBACK(map_user_marker_color)}};
    for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {
       GtkWidget *action = gtk_menu_item_new_with_label(actions[i].name);
       g_object_set_data_full(G_OBJECT(action), "map-marker-id", g_strdup(m->uuid), g_free);
+      if(i==1 && !m->callsign[0])gtk_widget_set_sensitive(action,FALSE);
       g_signal_connect(action, "activate", actions[i].callback, NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), action);
    }
@@ -3362,6 +3380,11 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_tooltip_text(modem, "Show decoded modem station markers; APRS positions have their own toggle");
    g_signal_connect(modem, "toggled", G_CALLBACK(map_modem_decodes_toggled), NULL);
    gtk_box_pack_start(GTK_BOX(filters_box), modem, FALSE, FALSE, 0);
+   GtkWidget *saved=gtk_check_button_new_with_label("Saved markers");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(saved),v->saved_markers);
+   gtk_widget_set_tooltip_text(saved,"Persistent operator markers, independent of modem decodes and Clear Decodes");
+   g_signal_connect(saved,"toggled",G_CALLBACK(map_saved_markers_toggled),NULL);
+   gtk_box_pack_start(GTK_BOX(filters_box),saved,FALSE,FALSE,0);
    GtkWidget *sdr = gtk_check_button_new_with_label("SDR receivers");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sdr), v->sdr_receivers);
    gtk_widget_set_tooltip_text(sdr, "Show SDR receivers at approximate Maidenhead grid centers");
