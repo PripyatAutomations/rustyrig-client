@@ -3119,8 +3119,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if(!strcmp(r->property,"rate_hz") &&
          (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='N' ||
           rr_audio_utility_testgen(u->info.kind))) {
-         const bool changed=u->info.kind=='N' ?
-            util_noise_rate_set(slot,r->value) :
+         const bool changed=rr_audio_utility_testgen(u->info.kind) ?
+            util_generator_rate_set(slot,r->value) :
+            u->info.kind=='N' ? util_noise_rate_set(slot,r->value) :
             util_native_rate_set(slot,r->value);
          if(changed && !utility_restoring)
             utility_confirmed_emit(r);
