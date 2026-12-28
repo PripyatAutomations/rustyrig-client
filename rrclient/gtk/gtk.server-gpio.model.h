@@ -15,7 +15,7 @@ typedef struct {
    gboolean used;
 } srvgpio_line_t;
 typedef struct {
-   char id[72], chip[256], klass[24], source[24], owner[64];
+   char id[72], chip[256], klass[24], source[24], owner[64], pin_label[64];
    unsigned offset, bias;
    double x,y;
    gboolean moved;
