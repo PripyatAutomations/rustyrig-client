@@ -26,8 +26,7 @@
 
 typedef struct {
    rr_audio_utility_info_t info;
-   /* Inline gate/limiter/VAD state exists only in SDK-less builds. */
-   /* Native builds keep no second Beep Buster DSP history. */
+   /* DSP history belongs exclusively to loaded module instances. */
    /* Resolved CV values; tone spectrum and detection history live in DSO. */
    float tone_effective_hz, tone_effective_tolerance;
    float tone_effective_minimum_dbfs, tone_effective_purity;
@@ -78,6 +77,11 @@ static GSource *noise_timer;
  * globally across independent SDR, audio and DSP ingress threads. */
 static GPrivate utility_recursion_depth = G_PRIVATE_INIT(NULL);
 static bool utility_restoring;
+/* Missing or stalled detector modules must not publish valid LOW values. */
+static bool util_detector_fresh(gint64 updated_us, gint64 timeout_us) {
+   return updated_us > 0 &&
+      g_get_monotonic_time() - updated_us <= timeout_us;
+}
 static bool util_bypass(const utility_t *u) {
    double value = 0.;
    if (!u->info.bypass_source[0]) {
@@ -312,7 +316,10 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                        (audio_numeric_source_value(u->info.tone_sources[k], &p->current) &&
                         isfinite(p->current) && p->current >= p->minimum && p->current <= p->maximum);
          } else if (pins[i].bit == RR_UTILITY_COS || pins[i].bit == RR_UTILITY_VALUE) {
-            p->valid = u->info.kind == 'Y' ? u->info.tone_valid : u->info.kind == 'F' ? true : u->speech_updated_us > 0;
+            p->valid = u->info.kind == 'Y' ?
+               u->info.tone_valid && util_detector_fresh(u->tone_updated_us,100000) :
+               u->info.kind == 'F' ? util_detector_fresh(u->notch_updated_us,200000) :
+               util_detector_fresh(u->speech_updated_us,200000);
             p->current = u->info.kind == 'Y' ? (u->info.tone_detected ? 1. : 0.) : u->info.kind == 'F' ? (u->info.notch_active ? 1. : 0.) : pins[i].bit == RR_UTILITY_COS ? (u->info.speech_detected ? 1. : 0.) : u->info.score;
          } else if (pins[i].bit == RR_UTILITY_THRESHOLD) {
             p->current = u->info.threshold;
@@ -3771,12 +3778,12 @@ bool rr_audio_utility_score(const char *id, double *out) {
       return false;
    }
    if (u->info.kind == 'F') {
+      if (!util_detector_fresh(u->notch_updated_us,200000)) return false;
       *out = u->info.notch_active ? 1.0 : 0.0;
       return true;
    }
    if (u->info.kind == 'Y') {
-      if (!u->info.tone_valid || !u->tone_updated_us ||
-          g_get_monotonic_time() - u->tone_updated_us > 100000) {
+      if (!u->info.tone_valid || !util_detector_fresh(u->tone_updated_us,100000)) {
          return false;
       }
       *out = u->info.tone_detected ? 1. : 0.;
@@ -3785,7 +3792,7 @@ bool rr_audio_utility_score(const char *id, double *out) {
    if (u->info.kind != 'V') return false;
    /* A stale VAD score isn't a live COS. In particular, don't leave a
     * downstream squelch open after the detector's PCM source disappears. */
-   if (!u->speech_updated_us || g_get_monotonic_time() - u->speech_updated_us > 200000) {
+   if (!util_detector_fresh(u->speech_updated_us,200000)) {
       return false;
    }
    /* Expose only the current graph block's thresholded speech decision. */
@@ -3928,14 +3935,16 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                memcpy(out, samples, n * sizeof(*out));
                /* The module owns its detector history; deliver a bypass
                 * frame to clear it before the next active window. */
-               if(!pb_process_notch((unsigned)(u-utilities)+1u,
-                     samples,out,n,db,u->info.sensitivity,true,&u->info))
-                  util_notch_clear_telemetry(&u->info);
-               else {
-                  g_atomic_int_set(&u->notch_module_bypass_synced,1);
-                  g_atomic_int_set(&u->notch_fast_bypass_active,1);
-               }
-               rr_logic_signal(id, true, false);
+               const bool processed=pb_process_notch((unsigned)(u-utilities)+1u,
+                      samples,out,n,db,u->info.sensitivity,true,&u->info);
+                if(!processed) {
+                   util_notch_clear_telemetry(&u->info);
+                   memcpy(out,samples,n*sizeof(*out));
+                }
+                g_atomic_int_set(&u->notch_module_bypass_synced,processed);
+                g_atomic_int_set(&u->notch_fast_bypass_active,1);
+                u->notch_updated_us=processed ? g_get_monotonic_time() : 0;
+                rr_logic_signal(id,processed,false);
                break;
             }
             /* A newer active module must not reuse detector state from
@@ -3952,6 +3961,8 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             if(!pb_process_notch((unsigned)(u-utilities)+1u,
                    samples,out,n,db,sensitivity,false,&u->info)) {
                memset(out,0,n*sizeof(float));
+               util_notch_clear_telemetry(&u->info);
+               u->notch_updated_us=0;
                rr_logic_signal(id,false,false);
                break;
             }
@@ -3996,8 +4007,8 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                memcpy(out,samples,n*sizeof(float));
             }
             u->info.speech_detected=processed && plugin_score>=control;
+            u->speech_updated_us=processed ? g_get_monotonic_time() : 0;
             rr_logic_signal(id,processed,u->info.speech_detected);
-            u->speech_updated_us=g_get_monotonic_time();
             break;
          }
          case 'D': {
@@ -4336,14 +4347,15 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                g_atomic_int_set(&u->notch_module_bypass_synced,1);
             util_notch_clear_telemetry(&u->info);
             u->notch_input_us = g_get_monotonic_time();
-            u->notch_updated_us = u->notch_input_us;
+            const bool detector_valid=g_atomic_int_get(&u->notch_module_bypass_synced)!=0;
+             u->notch_updated_us = detector_valid ? u->notch_input_us : 0;
             if (u->notch_input_stalled) {
                Log(LOG_INFO, "audio.autonotch", "%s input PCM resumed from %s",
                    id, u->info.source_a);
                u->notch_input_stalled = false;
             }
-            rr_logic_signal(id, true, false);
-            rr_audio_graph_pcm_account(id, FALSE, frames);
+            rr_logic_signal(id,detector_valid,false);
+             rr_audio_graph_pcm_account(id, FALSE, frames);
             if (!u->info.muted_pcm && !audio_local_rx_push_pcm(id, samples, frames))
                Log(LOG_WARN, "audio.autonotch", "%s bypass output rejected by graph engine", id);
             count++;
@@ -4476,13 +4488,13 @@ static gboolean noise_tick(gpointer unused) {
              registered ? "yes" : "no", u->info.muted_pcm ? "yes" : "no");
          u->notch_input_stalled = true;
       }
-      if (u->info.kind == 'F' && u->info.notch_active &&
-          (!u->notch_updated_us || g_get_monotonic_time() - u->notch_updated_us > 200000)) {
-         u->info.notch_active = false;
-         u->info.notch_hz = u->info.notch_width_hz = 0.f;
+      if (u->info.kind == 'F' && u->notch_updated_us &&
+          !util_detector_fresh(u->notch_updated_us,200000)) {
+         u->notch_updated_us=0;
+         util_notch_clear_telemetry(&u->info);
          char id[64];
          util_id(s, id, sizeof(id));
-         rr_logic_signal(id, true, false);
+         rr_logic_signal(id,false,false);
       }
       if (u->info.kind == 'Y' && u->tone_updated_us && g_get_monotonic_time() - u->tone_updated_us > 100000) {
          char id[64];
