@@ -2259,21 +2259,45 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
    event_emit("client.audio.route.changed",NULL,NULL);
    return true;
 }
+/* A mixer's native output clock is unambiguous even with multiple
+ * inputs: follow the highest supported connected producer rate so an HQ
+ * source is not silently reduced to LQ by the mixer. Lower-rate inputs
+ * remain legal, explicit mixer inputs. Offline Auto retains its clock. */
+static unsigned util_mixer_auto_rate(const utility_t *u) {
+   unsigned rate=0;
+   if (!u) return 0;
+   for (unsigned i=0;i<RR_AUDIO_MIX_INPUT_MAX;i++) {
+      if (!u->mix_masks[i] || !u->mix_sources[i][0])
+         continue;
+      const unsigned offered=audio_modem_capture_source_rate(u->mix_sources[i]);
+      if (offered==16000 || offered==44100 || offered==48000)
+         rate=MAX(rate,offered);
+   }
+   return rate ? rate : u->info.rate_hz;
+}
 /* A live mixer changes clocks without losing its saved input sockets.
  * Stage all currently registered inputs on a new worker before touching
  * the public PCM outputs. The group migration handles M/P (one outlet)
  * and T/E (two independent L/R outlet streams) atomically. */
 static bool util_mixer_rate_set(unsigned slot,float requested) {
-   if (!slot || slot>RR_AUDIO_UTILITY_MAX || !isfinite(requested) ||
-       (requested!=16000.f && requested!=44100.f && requested!=48000.f))
+   if (!slot || slot>RR_AUDIO_UTILITY_MAX || !isfinite(requested))
       return false;
    utility_t *u=&utilities[slot-1];
    if (!u->info.active || !strchr("MTEPJ",u->info.kind) || !u->mixer ||
        u->info.tx_mask || u->info.generator_mic_src)
       return false;
-   const unsigned rate=(unsigned)requested;
-   if (rate==u->info.rate_hz)
+   const bool automatic=requested==0.f;
+   const unsigned rate=automatic ? util_mixer_auto_rate(u) :
+                                  (unsigned)requested;
+   if ((rate!=16000 && rate!=44100 && rate!=48000) ||
+       (!automatic && (float)rate!=requested))
+      return false;
+   if (rate==u->info.rate_hz) {
+      u->info.rate_auto=automatic;
+      if (automatic) util_save(slot,"rate","auto");
+      else util_save_num(slot,"rate",(float)rate);
       return true;
+   }
    char id[64],second[64];
    util_id(slot,id,sizeof(id));
    g_snprintf(second,sizeof(second),"%s.B",id);
@@ -2352,8 +2376,9 @@ static bool util_mixer_rate_set(unsigned slot,float requested) {
    g_mutex_unlock(&u->mix_lock);
    g_atomic_int_set(&u->mix_rate_swapping,0);
    pb_resume(NULL);
-   u->info.rate_auto=false;
-   util_save_num(slot,"rate",(float)rate);
+   u->info.rate_auto=automatic;
+   if (automatic) util_save(slot,"rate","auto");
+   else util_save_num(slot,"rate",(float)rate);
    audio_pcm_source_epoch_end();
    Log(LOG_INFO,"audio.graph.rate",
        "%s mixer clock %u -> %u Hz (%u PCM outlets), saved wires retained",
