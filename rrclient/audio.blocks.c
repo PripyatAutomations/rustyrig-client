@@ -1484,7 +1484,7 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
          u->info.rate_hz != 48000)))
       return false;
    g_mutex_lock(&u->input_src_lock);
-   if (u->info.kind != 'F' &&
+   if (!strchr("FGSLVCYlbh",u->info.kind) &&
        source_rate && source_rate != u->info.rate_hz &&
        u->input_src[input] && u->input_src_rate[input] == source_rate) {
       g_mutex_unlock(&u->input_src_lock);
@@ -1494,7 +1494,7 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
    const char *source=input ? u->info.source_b : u->info.source_a;
    /* Native Beep Buster does not implicitly convert its input clock.
     * Incompatible saved wires stay visible but inactive. */
-   const bool deferred=u->info.kind=='F' ||
+   const bool deferred=strchr("FGSLVCYlbh",u->info.kind)!=NULL ||
       util_sdr_hq_deferred(source,source_rate,u->info.rate_hz);
    rr_ag_rate_transition_t *next=deferred ? NULL : util_input_src_prepare(u,source_rate);
    if (source_rate && source_rate != u->info.rate_hz && !next && !deferred) return false;
@@ -1549,7 +1549,7 @@ rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
       utility_t *u = &utilities[i];
       if (!u->info.active || u->mixer || u->info.kind == 'N' ||
           (u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)) continue;
-      if(u->info.kind=='F')continue; /* No implicit notch SRC. */
+      if(strchr("FGSLVCYlbh",u->info.kind))continue; /* No implicit native DSP SRC. */
       for (unsigned input = 0; input < 2; input++) {
          const char *wanted = input ? u->info.source_b : u->info.source_a;
          if (strcmp(source, wanted)) continue;
@@ -3961,8 +3961,8 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
             continue;
          }
          const bool needs_src = u->info.rate_hz != format->sample_rate_hz;
-         if(u->info.kind=='F' && needs_src) {
-            /* Clock-invalid wire is visually retained but must not execute. */
+         if(strchr("FGSLVCYlbh",u->info.kind) && needs_src) {
+            /* Clock-invalid native DSP wire is retained but cannot execute. */
             continue;
          }
          /* Lifetime and FIR history are serialized with connection edits.
