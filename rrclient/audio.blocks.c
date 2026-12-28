@@ -2611,6 +2611,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                audio_local_rx_stop(second);
             }
             g_mutex_clear(&u->input_src_lock);
+            /* An unsuccessful block creation must also retire the module
+             * lease acquired by util_init_slot. Do not strand an executable
+             * provider in an inactive slot or reuse it for another block. */
+            pb_clear_slot(slot);
             memset(u, 0, sizeof(*u));
             return;
          }
