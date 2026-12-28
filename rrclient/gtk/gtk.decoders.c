@@ -39,6 +39,8 @@ static void decoder_system_sync_response(GObject *source, GAsyncResult *result, 
 
 typedef struct {
    GtkWidget *page, *list, *scroll, *compose, *send, *tx_status, *tx_box, *sstv_status, *packet_status;
+   GtkWidget *tab_label;
+   char tab_engine[48], tab_source[96];
    GtkWidget *sstv_level, *sstv_level_text, *sstv_progress;
    gboolean sstv_failed;
    unsigned rows;
@@ -93,6 +95,28 @@ static decode_tab_t decode_tabs[RR_DECODER_TABS];
 static rr_event_token_t decode_token, decode_snapshot_token, decode_reset_token, packet_status_token;
 static rr_event_token_t decoder_graph_token;
 static char decode_highlight_call[32];
+
+/* Slot IDs belong to the modem registry, not the number of tabs of a
+ * particular mode. Hide IDs unless two active tabs share the same name. */
+static void decode_refresh_tab_labels(void) {
+   for (unsigned i = 0; i < RR_DECODER_TABS; i++) {
+      decode_tab_t *tab = &decode_tabs[i];
+      if (!tab->page || !tab->tab_label || !tab->tab_engine[0]) continue;
+      unsigned count = 0, rank = 0;
+      for (unsigned j = 0; j < RR_DECODER_TABS; j++) {
+         const decode_tab_t *other = &decode_tabs[j];
+         if (!other->page || !other->tab_engine[0] ||
+             g_ascii_strcasecmp(tab->tab_engine, other->tab_engine)) continue;
+         count++;
+         if (j <= i) rank++;
+      }
+      gchar *label = count > 1 ?
+         g_strdup_printf("%s #%u", tab->tab_engine, rank) :
+         g_strdup(tab->tab_engine);
+      gtk_label_set_text(GTK_LABEL(tab->tab_label), label);
+      g_free(label);
+   }
+}
 
 static void decoder_graph_received(const rr_event_message_t *message, void *user) {
    (void)user;
@@ -150,6 +174,7 @@ static void decode_tab_closed(GtkWidget *page, gpointer user) {
    g_clear_object(&tab->time_authorizer_cancel);
    g_clear_object(&tab->time_authorizer);
    memset(tab, 0, sizeof(*tab));
+   decode_refresh_tab_labels();
 }
 
 /* Compose and send over the same core-owned request path as Routing's
@@ -201,6 +226,14 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
    }
    tab->page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
    tab->follow = TRUE;
+   /* Engine identifies the tab; the slot remains an internal stable key. */
+   if (!g_ascii_strcasecmp(d->engine, "sstv"))
+      g_strlcpy(tab->tab_engine, "SSTV", sizeof(tab->tab_engine));
+   else
+      g_strlcpy(tab->tab_engine, d->engine, sizeof(tab->tab_engine));
+   if (tab->tab_engine[0])
+      tab->tab_engine[0] = g_ascii_toupper(tab->tab_engine[0]);
+   g_strlcpy(tab->tab_source, d->source, sizeof(tab->tab_source));
 
    if (!g_ascii_strcasecmp(d->engine, "ft8") || !g_ascii_strcasecmp(d->engine, "ft4") || !g_ascii_strcasecmp(d->engine, "wspr")) {
       GtkWidget *header = gtk_label_new(!g_ascii_strcasecmp(d->engine, "wspr") ? "UTC       DT       Audio Hz   SNR    Message"
@@ -344,15 +377,17 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(tab->scroll));
    g_signal_connect(adj, "value-changed", G_CALLBACK(decode_scroll_changed), tab);
    GtkWidget *title = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-   gchar *name = d->slot > RR_LOCAL_MODEM_MAX ? g_strdup_printf("%s (%s)", d->engine, d->source) : g_strdup_printf("%s #%u", !g_ascii_strcasecmp(d->engine, "sstv") ? "SSTV" : d->engine, d->slot);
-   gtk_box_pack_start(GTK_BOX(title), gtk_label_new(name), FALSE, FALSE, 0);
-   g_free(name);
+   tab->tab_label = gtk_label_new(tab->tab_engine);
+   gtk_box_pack_start(GTK_BOX(title), tab->tab_label, FALSE, FALSE, 0);
+   if (tab->tab_source[0])
+      gtk_widget_set_tooltip_text(tab->tab_label, tab->tab_source);
    GtkWidget *close = gtk_button_new_from_icon_name("window-close", GTK_ICON_SIZE_MENU);
    gtk_button_set_relief(GTK_BUTTON(close), GTK_RELIEF_NONE);
    gtk_box_pack_start(GTK_BOX(title), close, FALSE, FALSE, 0);
    g_signal_connect(close, "clicked", G_CALLBACK(decode_close_clicked), tab);
    g_signal_connect(tab->page, "destroy", G_CALLBACK(decode_tab_closed), tab);
    gtk_notebook_append_page(GTK_NOTEBOOK(decode_notebook), tab->page, title);
+   decode_refresh_tab_labels();
    gtk_widget_show_all(title);
    gtk_widget_show_all(tab->page);
    if (tab->tx_box) {
