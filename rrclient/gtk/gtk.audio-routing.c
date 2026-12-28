@@ -22241,7 +22241,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          : kind == 'N' ? "CNG outputs LQ 16 kHz or HQ 44.1/48 kHz. "
                           "Live rate changes stage a replacement module and preserve "
                           "the node and wires; incompatible PCM cables remain inactive."
-         : kind == 'N' ? "16 kHz LQ or 44.1/48 kHz HQ. The generated PCM follows this clock without implicit resampling."
+         : kind == 'Z' ? "Auto follows the input PCM clock. All eight stable output "
+                          "streams switch clocks atomically with the module, "
+                          "keeping the selected outlet and saved wires unchanged."
          : mixer ? "Connect and remove individual inputs on the canvas."
                  : "Native FX use their selected clock; incompatible inputs receive a prepared automatic SRC.");
       gtk_label_set_line_wrap(GTK_LABEL(rate_note), TRUE);
