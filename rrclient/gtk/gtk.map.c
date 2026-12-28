@@ -37,18 +37,18 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_APRS, MAP_DECODES, MAP_SDR, MAP_SAVED, MAP_GRAYLINE,
        MAP_DRAP, MAP_FOF2, MAP_MUF, MAP_KP, MAP_XRAY, MAP_LIGHTNING,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
-       MAP_PLACE_LABELS, MAP_LAYER_COUNT };
+       MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
    "Grayline / twilight", "HF absorption (D-RAP)", "Ionosphere foF2",
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
    "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
-   "City & country labels"
+   "City & country labels", "Locally heard paths"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
-   return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS;
+   return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -124,6 +124,8 @@ typedef struct {
    gboolean decode_dirty;
    rr_event_token_t locator_token;
    gboolean center_pending, manual_pan, follow_rig;
+   gboolean station_valid;
+   double station_lat,station_lon;
    double center_lat, center_lon;
    gdouble zoom, pan_x, pan_y, render_offset_x;
    double label_scale; /* User preference, independent of geographic zoom. */
@@ -1362,6 +1364,53 @@ static void map_drap_load_cache(MapView *v) {
    }
 }
 
+
+/* Local modem reception paths use only this client's validated station
+ * locator and the grids from actual received decodes. They are NOT remote
+ * PSKReporter/WSPRNet reception reports. */
+static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->station_valid || !v->store.spots)return;
+   sqlite3_stmt *stmt=NULL;
+   const char *sql="SELECT lat,lon,received_at,frequency_hz FROM spots "
+       "WHERE grid<>'' AND received_at>=?1 "
+       "ORDER BY received_at DESC LIMIT 160";
+   if(sqlite3_prepare_v2(v->store.spots,sql,-1,&stmt,NULL)!=SQLITE_OK)return;
+   const gint64 now=(gint64)time(NULL);
+   sqlite3_bind_int64(stmt,1,now-24*3600);
+   double source_x,source_y;
+   project(v,v->station_lon,v->station_lat,width,height,&source_x,&source_y);
+   guint plotted=0;
+   while(sqlite3_step(stmt)==SQLITE_ROW && plotted<100) {
+      double lat=sqlite3_column_double(stmt,0);
+      double lon=sqlite3_column_double(stmt,1);
+      if(!isfinite(lat) || !isfinite(lon) || lat< -90. || lat>90. ||
+         lon< -180. || lon>180.)continue;
+      gint64 received=sqlite3_column_int64(stmt,2);
+      if(received>now+60)continue;
+      double age=MAX((gint64)0,now-received);
+      /* Older paths stay faint, but retain their geographical provenance. */
+      double alpha=.08+.55*exp(-age/(8.*3600.));
+      double shortest=lon-v->station_lon;
+      if(shortest>180.)lon-=360.;
+      if(shortest< -180.)lon+=360.;
+      double x,y;
+      project(v,lon,lat,width,height,&x,&y);
+      if(hypot(x-source_x,y-source_y)<5.)continue;
+      double mx=(source_x+x)*.5, my=(source_y+y)*.5;
+      double rise=MIN(65.,hypot(x-source_x,y-source_y)*.12);
+      GdkRGBA color=map_band_color(v,
+          (guint64)sqlite3_column_int64(stmt,3));
+      cairo_save(cr);
+      map_source(cr,color,alpha);
+      cairo_set_line_width(cr,1.4);
+      cairo_move_to(cr,source_x,source_y);
+      cairo_curve_to(cr,mx,my-rise,mx,my-rise,x,y);
+      cairo_stroke(cr);
+      cairo_restore(cr);
+      plotted++;
+   }
+   sqlite3_finalize(stmt);
+}
 static void map_draw_receivers(MapView *v, cairo_t *cr, int w, int h);
 static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LAND110) draw_layer(v, cr, w, h, 0, "land");
@@ -1445,6 +1494,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
+   if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h);
    /* Draw reported APRS station trails underneath current markers.
     * A bounded recent history prevents pathological map queries and
     * never connects different callsigns or wraps across the globe. */
@@ -3116,6 +3166,9 @@ static gboolean map_center_grid(MapView *v, const char *grid, gboolean force) {
    if (!rr_map_grid_bounds(grid, &bounds)) {
       return FALSE;
    }
+   v->station_lon=bounds.lon;
+   v->station_lat=bounds.lat;
+   v->station_valid=TRUE;
    if (v->manual_pan && !force) {
       return FALSE;
    }
@@ -3160,6 +3213,7 @@ static void map_station_reload(MapView *v) {
    char *grid = rrclient_database_setting_get("station.gridsquare");
    const char *configured = grid ? grid : cfg_get("site:gridsquare");
    v->follow_rig = !configured || !*configured;
+   v->station_valid = FALSE;
    v->manual_pan = FALSE;
    if (v->follow_rig) {
       event_emit(RRCLIENT_LOCATOR_REQUEST_EVENT, NULL, NULL);
@@ -3613,7 +3667,7 @@ static void map_layers_save(MapView *v) {
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
       v->layer_order[i]=i;
-      v->layer_visible[i]=i!=MAP_AURORA && map_layer_ready(i);
+      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_LOCAL_PATHS && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
    }
@@ -3621,7 +3675,9 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_GRAYLINE]=65;
    v->layer_opacity[MAP_PLACE_LABELS]=100;
    v->layer_opacity[MAP_AURORA]=75;
+   v->layer_opacity[MAP_LOCAL_PATHS]=75;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
+   gboolean place_order_preference=FALSE;
    gchar *saved=rrclient_database_setting_get(MAP_LAYERS_KEY);
    if(saved) {
       gchar **parts=g_strsplit(saved,";",MAP_LAYER_COUNT+2);
@@ -3635,6 +3691,7 @@ static void map_layers_load(MapView *v) {
             valid=FALSE;break;
          }
          seen[id]=TRUE;order[count]=id;vis[id]=visible;opacity[id]=alpha;
+         if(id==MAP_PLACE_LABELS)place_order_preference=TRUE;
       }
       /* Preserve settings from the former nine-layer format, appending
        * new overlays after the user's existing order instead of resetting it. */
@@ -3653,6 +3710,18 @@ static void map_layers_load(MapView *v) {
       }
       g_strfreev(parts);
       g_free(saved);
+   }
+   /* By default, map names are painted above all weather and RF overlays.
+    * Once an operator has saved a place-label position, honor their choice. */
+   if(!place_order_preference) {
+      guint position=0;
+      while(position<MAP_LAYER_COUNT && v->layer_order[position]!=MAP_PLACE_LABELS)
+         position++;
+      if(position<MAP_LAYER_COUNT) {
+         for(guint k=position;k+1<MAP_LAYER_COUNT;k++)
+            v->layer_order[k]=v->layer_order[k+1];
+         v->layer_order[MAP_LAYER_COUNT-1]=MAP_PLACE_LABELS;
+      }
    }
    gchar *refresh=rrclient_database_setting_get(MAP_LAYERS_REFRESH_KEY);
    if(refresh) {
