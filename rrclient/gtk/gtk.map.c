@@ -2107,6 +2107,62 @@ static gboolean map_receiver_context(GtkWidget *widget, GdkEventButton *event, g
    return TRUE;
 }
 
+typedef struct {
+   MapUserMarker marker;
+   char *details;
+} MapDecodedContext;
+static void map_decode_context_free(gpointer data) {
+   MapDecodedContext *ctx=data;
+   if(ctx){g_free(ctx->details);g_free(ctx);}
+}
+static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   MapDecodedContext *ctx=user;
+   if(!ctx || !ctx->details)return;
+   GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
+   GtkWidget *dlg=gtk_message_dialog_new(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",ctx->details);
+   gtk_window_set_title(GTK_WINDOW(dlg),"Decoded station position");
+   gtk_dialog_run(GTK_DIALOG(dlg));
+   gtk_widget_destroy(dlg);
+}
+static void map_decoded_save_action(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   MapDecodedContext *ctx=user;
+   if(ctx) (void)map_saved_marker_edit(&ctx->marker,TRUE);
+}
+static void map_decoded_lookup_action(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   MapDecodedContext *ctx=user;
+   if(ctx)map_callsign_lookup(ctx->marker.callsign);
+}
+static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   MapDecodedContext *ctx=user;
+   if(!ctx || !map_view.store.spots)return;
+   GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
+   GtkWidget *confirm=gtk_message_dialog_new(
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,GTK_DIALOG_MODAL,
+      GTK_MESSAGE_QUESTION,GTK_BUTTONS_NONE,
+      "Clear plotted decodes for %s at this position?",ctx->marker.callsign);
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+      "Saved markers and the Recent Decodes feed are unaffected.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm),"_Cancel",GTK_RESPONSE_CANCEL,
+                          "_Clear Marker",GTK_RESPONSE_ACCEPT,NULL);
+   gint response=gtk_dialog_run(GTK_DIALOG(confirm));
+   gtk_widget_destroy(confirm);
+   if(response!=GTK_RESPONSE_ACCEPT)return;
+   sqlite3_stmt *stmt=NULL;
+   const char *sql="DELETE FROM spots WHERE callsign=?1 AND grid=?2";
+   if(sqlite3_prepare_v2(map_view.store.spots,sql,-1,&stmt,NULL)==SQLITE_OK) {
+      sqlite3_bind_text(stmt,1,ctx->marker.callsign,-1,SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt,2,ctx->marker.grid,-1,SQLITE_TRANSIENT);
+      (void)sqlite3_step(stmt);
+   }
+   sqlite3_finalize(stmt);
+   if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+}
 /* Right-click a decoded marker for its provenance and precision.
  * Grid positions remain approximate; packet coordinates are reported fixes.
  * No external geolocation or callsign database is consulted. */
