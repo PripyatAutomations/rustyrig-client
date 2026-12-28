@@ -2533,7 +2533,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
       gchar **tokens = g_strsplit_set(plain, " \t\r\n", 0);
       for (int i = 1; tokens[i]; i++) {
          rr_map_bounds_t bounds;
-         if (strlen(tokens[i]) < 4 || !rr_map_grid_bounds(tokens[i], &bounds) || !valid_call(tokens[i - 1])) {
+         if (strlen(tokens[i]) < 4 || !rr_map_decode_grid_token(d->engine,tokens[i], &bounds) || !valid_call(tokens[i - 1])) {
             continue;
          }
          located = rr_map_spot_add(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp);
