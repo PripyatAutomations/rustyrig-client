@@ -22074,9 +22074,12 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    GtkWidget *control = gtk_combo_box_text_new_with_entry();
    GtkWidget *output = gtk_combo_box_text_new();
    GtkWidget *rate = gtk_combo_box_text_new();
-   if (kind == 'R' || kind == 'Z' || strchr("FGSLVCYlbh",kind)) {
+   if (kind == 'R' || kind == 'Z' || strchr("MTEPJ",kind) ||
+        strchr("FGSLVCYlbh",kind)) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "auto",
-         kind == 'R' ? "Automatic (HQ sink clock)" : "Auto (follow input PCM clock)");
+         kind == 'R' ? "Automatic (HQ sink clock)" :
+          strchr("MTEPJ",kind) ? "Auto (highest connected input clock)" :
+          "Auto (follow input PCM clock)");
    } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
               (RR_AG_RATE_441K | RR_AG_RATE_48K)) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "source",
@@ -22221,7 +22224,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    unsigned row = 0;
    if (clocked) {
       if (!existing) {
-         if (kind == 'R' || kind == 'Z' || strchr("FGSLVCYlbh",kind)) {
+         if (kind == 'R' || kind == 'Z' || strchr("MTEPJ",kind) ||
+             strchr("FGSLVCYlbh",kind)) {
             gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "auto");
          } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
                     (RR_AG_RATE_441K | RR_AG_RATE_48K)) {
@@ -22397,7 +22401,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             };
             if (rate_choice &&
                 (!strcmp(rate_choice, "source") ||
-                 ((strchr("FGSLVCYlbh",kind) || kind=='Z') && !strcmp(rate_choice, "auto"))))
+                 ((strchr("FGSLVCYlbh",kind) || kind=='Z' ||
+          strchr("MTEPJ",kind)) && !strcmp(rate_choice, "auto"))))
                g_strlcpy(add.source,
                   gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(source)))),
                   sizeof(add.source));
@@ -22413,7 +22418,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
             rr_audio_utility_info_t old={0};
             if(choice && rr_audio_utility_get(existing,&old)) {
-               const gboolean automatic=(strchr("FGSLVCYlbh",kind) || kind=='Z') && !strcmp(choice,"auto");
+               const gboolean automatic=(strchr("FGSLVCYlbh",kind) || kind=='Z' ||
+                   strchr("MTEPJ",kind)) && !strcmp(choice,"auto");
                const unsigned selected_rate=automatic ? old.rate_hz :
                   (unsigned)g_ascii_strtoull(choice,NULL,10);
                if((automatic!=old.rate_auto) ||
