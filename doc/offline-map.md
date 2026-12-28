@@ -287,6 +287,23 @@ suspension, server-side limits, or unchanged upstream data may defer updates.
 Future network layers should use the same per-source persisted refresh
 contract, with provider-defined lower bounds and a shared server cache.
 
+### API keys and global conditions
+
+**Config → API Keys** is the single local credential manager for all
+external service integrations. It supports known provider IDs and custom
+provider identifiers (for future plug-ins) with masked replacement and
+explicit removal. Values are kept outside client.db and portable settings
+exports in `$XDG_CONFIG_HOME/rustyrig/api-keys.ini` (0600 on POSIX).
+This file is *not encrypted at rest*; OS keyring integration remains future
+work. Existing credentials from unrelated settings are not silently migrated.
+Providing a credential does not enable or implement an unavailable provider.
+
+Global indices such as Kp, A, SFI and solar X-ray flux are **status legends**,
+not geographic overlays. The existing `/hf` window already displays cached
+HAMQSL SFI/K/A and day/night band conditions. Reuse that data for future map
+status legends rather than pretending a single global index is spatial data.
+Spatial overlays (aurora, D-RAP, ionospheric maps, grayline) remain map layers.
+
 ### Server-cache contract (planned; not yet served)
 
 - A **headless** rrserver provider should own upstream fetches for its
