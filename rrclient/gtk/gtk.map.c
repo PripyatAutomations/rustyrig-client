@@ -6,6 +6,7 @@
 #include "gtk.receiver-directory.h"
 #include <gio/gio.h>
 #include <rrclient/map.store.h>
+#include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
 #include <rrclient/receiver.favorite-groups.h>
@@ -2156,10 +2157,10 @@ static void map_hf_conditions_refresh(MapView *v) {
 
 /* Overlay legend stays on the map, outside repeated world tiles. */
 static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
-   if (!v->legend_visible || w < 260 || h < 330) {
+   if (!v->legend_visible || w < 260 || h < 380) {
       return;
    }
-   const double width = 244., height = 326., margin = 12.;
+   const double width = 244., height = 373., margin = 12.;
    const double x = (v->legend_corner & 1) ? w - width - margin : margin;
    const double y = (v->legend_corner & 2) ? h - height - margin : margin;
    cairo_save(cr);
@@ -2229,6 +2230,28 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
       g_strlcpy(hf,"HF  Open /hf for conditions",sizeof(hf));
    cairo_move_to(cr,x+11.,y+305.);
    cairo_show_text(cr,hf);
+   rr_space_weather_snapshot_t weather={0};
+   rr_space_weather_snapshot(&weather);
+   const gint64 now=(gint64)time(NULL);
+   char global[100];
+   if(weather.kp_valid) {
+      gint64 age=MAX((gint64)0,now-weather.kp_observed)/60;
+      g_snprintf(global,sizeof(global),"NOAA Kp %.2f   %lldm%s",
+                 weather.kp,(long long)age,age>360?" stale":"");
+   } else {
+      g_strlcpy(global,"NOAA Kp: unavailable",sizeof(global));
+   }
+   cairo_move_to(cr,x+11.,y+324.);
+   cairo_show_text(cr,global);
+   if(weather.xray_valid) {
+      gint64 age=MAX((gint64)0,now-weather.xray_observed)/60;
+      g_snprintf(global,sizeof(global),"GOES X-ray %s   %lldm%s",
+                 weather.xray_class,(long long)age,age>60?" stale":"");
+   } else {
+      g_strlcpy(global,"GOES X-ray: unavailable",sizeof(global));
+   }
+   cairo_move_to(cr,x+11.,y+343.);
+   cairo_show_text(cr,global);
    cairo_restore(cr);
 }
 static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
@@ -2298,6 +2321,10 @@ static gboolean retention_schedule(gpointer unused) {
 }
 static gboolean age_redraw(gpointer unused) {
    (void)unused;
+   if (map_view.legend_visible && map_view.canvas &&
+       gtk_widget_get_mapped(map_view.canvas))
+      rr_space_weather_refresh(map_view.layer_refresh_min[MAP_KP],
+                               map_view.layer_refresh_min[MAP_XRAY]);
    if (map_view.canvas && gtk_widget_get_mapped(map_view.canvas)) {
       gtk_widget_queue_draw(map_view.canvas);
    }
@@ -3718,6 +3745,7 @@ static void map_layers_rebuild(MapView *v) {
    g_list_free(children);
    for(guint position=0;position<MAP_LAYER_COUNT;position++) {
       guint id=v->layer_order[position];
+      if(id==MAP_KP || id==MAP_XRAY)continue; /* Global indices are legend feeds. */
       GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
       GtkWidget *check=gtk_check_button_new_with_label(map_layer_names[id]);
       gtk_widget_set_size_request(check,144,-1);
@@ -3760,6 +3788,27 @@ static void map_layers_rebuild(MapView *v) {
          gtk_box_pack_start(GTK_BOX(row),move,FALSE,FALSE,0);
       }
       gtk_box_pack_start(GTK_BOX(v->layer_list),row,FALSE,FALSE,1);
+   }
+   /* Global conditions are not geospatial rasters; expose their independent
+    * fetch ceilings below the geographic layer stack. */
+   GtkWidget *heading=gtk_label_new("Global legend feeds (minimum refresh)");
+   gtk_label_set_xalign(GTK_LABEL(heading),0.);
+   gtk_box_pack_start(GTK_BOX(v->layer_list),heading,FALSE,FALSE,5);
+   for(guint k=0;k<2;k++) {
+      const guint id=k?MAP_XRAY:MAP_KP;
+      GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+      GtkWidget *label=gtk_label_new(k?"GOES X-ray":"NOAA planetary Kp");
+      gtk_widget_set_size_request(label,144,-1);
+      gtk_label_set_xalign(GTK_LABEL(label),0.);
+      gtk_box_pack_start(GTK_BOX(row),label,FALSE,FALSE,1);
+      GtkWidget *spin=gtk_spin_button_new_with_range(
+         map_layer_refresh_floor(id),MAP_AURORA_MAX_REFRESH,5);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin),v->layer_refresh_min[id]);
+      g_signal_connect(spin,"value-changed",
+          G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
+      gtk_box_pack_start(GTK_BOX(row),spin,FALSE,FALSE,1);
+      gtk_box_pack_start(GTK_BOX(row),gtk_label_new("min"),FALSE,FALSE,1);
+      gtk_box_pack_start(GTK_BOX(v->layer_list),row,FALSE,FALSE,2);
    }
    gtk_widget_show_all(v->layer_list);
 }
@@ -3924,6 +3973,9 @@ static void map_legend_toggled(GtkToggleButton *toggle, gpointer user) {
    MapView *v = user;
    v->legend_visible = gtk_toggle_button_get_active(toggle);
    map_legend_save(v);
+   if(v->legend_visible)
+      rr_space_weather_refresh(v->layer_refresh_min[MAP_KP],
+                               v->layer_refresh_min[MAP_XRAY]);
    if (v->canvas) {
       gtk_widget_queue_draw(v->canvas);
    }
