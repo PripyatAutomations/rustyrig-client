@@ -1133,6 +1133,37 @@ static bool pb_process_input_switch(unsigned slot,const int16_t *in,
    g_mutex_unlock(&pb_mutex);
    return ok;
 }
+/* Common single-port PCM invocation. The caller owns pb_mutex across
+ * property writes, execution and any telemetry reads so the generation
+ * cannot be replaced halfway through a frame. No host DSP fallback. */
+typedef struct {
+   const char *key;
+   double value;
+} pb_pcm_property_t;
+static bool pb_pcm_process_locked(const rrpb_live_block *p,
+                                  const float *in,float *out,size_t frames,
+                                  float control,const pb_pcm_property_t *props,
+                                  size_t count) {
+   if(!p->lease || !p->instance || !in || !out || !frames)
+      return false;
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+   if(!api || !api->process || (count && (!props || !api->set_number)))
+      return false;
+   for(size_t i=0;i<count;i++)
+      if(!api->set_number(p->instance,props[i].key,props[i].value))
+         return false;
+   return api->process(p->instance,in,out,frames,control);
+}
+static bool pb_pcm_process_slot(unsigned slot,const float *in,float *out,
+                                size_t frames,float control,
+                                const pb_pcm_property_t *props,size_t count) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX)return false;
+   g_mutex_lock(&pb_mutex);
+   const bool ok=pb_pcm_process_locked(&pb_slots[slot-1],in,out,frames,
+                                       control,props,count);
+   g_mutex_unlock(&pb_mutex);
+   return ok;
+}
 static bool pb_process_speech(unsigned slot,const float *in,float *out,
                               size_t frames,float *score) {
    bool processed=false;
@@ -1142,7 +1173,7 @@ static bool pb_process_speech(unsigned slot,const float *in,float *out,
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
       double value=0.;
-      if(api && api->process(p->instance,in,out,frames,0.f) &&
+      if(api && pb_pcm_process_locked(p,in,out,frames,0.f,NULL,0) &&
          api->get_number && api->get_number(p->instance,"score",&value) &&
          isfinite(value)) {*score=(float)value;processed=true;}
    }
@@ -1153,26 +1184,16 @@ static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
                                    size_t frames,float control,bool is_cng,
                                    bool is_gate,double level_db,double threshold,
                                    bool adaptive,double offset_db,bool comfort) {
-   bool processed=false;
-   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
-      !frames || !isfinite(threshold) || !isfinite(offset_db) ||
+   if(!isfinite(threshold) || !isfinite(offset_db) ||
       (is_cng && !isfinite(level_db)))return false;
-   g_mutex_lock(&pb_mutex);
-   const rrpb_live_block *p=&pb_slots[slot-1];
-   if(p->lease && p->instance) {
-      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-      if(api && api->set_number &&
-         (is_cng || api->set_number(p->instance,
-             is_gate?"gate_threshold_db":"squelch_threshold",threshold)) &&
-         (!is_cng || api->set_number(p->instance,"level_db",level_db)) &&
-         api->set_number(p->instance,"adaptive",adaptive?1.:0.) &&
-         api->set_number(p->instance,"offset_db",offset_db) &&
-         api->set_number(p->instance,"comfort",comfort?1.:0.) &&
-         api->process(p->instance,in,out,frames,control))
-         processed=true;
-   }
-   g_mutex_unlock(&pb_mutex);
-   return processed;
+   const pb_pcm_property_t props[]={
+      {is_cng?"level_db":is_gate?"gate_threshold_db":"squelch_threshold",
+       is_cng?level_db:threshold},
+      {"adaptive",adaptive?1.:0.},
+      {"offset_db",offset_db},
+      {"comfort",comfort?1.:0.}
+   };
+   return pb_pcm_process_slot(slot,in,out,frames,control,props,G_N_ELEMENTS(props));
 }
 /* A direct PCM bypass skips the ordinary module processor. Reset the
  * current leased notch history once, before the next active frame. Never
@@ -1181,11 +1202,10 @@ static bool pb_notch_fast_bypass(unsigned slot) {
    if(!slot || slot>RR_AUDIO_UTILITY_MAX || !g_mutex_trylock(&pb_mutex))
       return false;
    const rrpb_live_block *p=&pb_slots[slot-1];
-   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
    float zero=0.f, discarded=0.f;
-   const bool ok=api && p->instance && api->set_number &&
-      api->set_number(p->instance,"bypass",1.) &&
-      api->process(p->instance,&zero,&discarded,1,0.f);
+   const pb_pcm_property_t props[]={{"bypass",1.}};
+   const bool ok=pb_pcm_process_locked(p,&zero,&discarded,1,0.f,
+                                       props,G_N_ELEMENTS(props));
    g_mutex_unlock(&pb_mutex);
    return ok;
 }
@@ -1205,7 +1225,7 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
       void *instance=p->instance;
-      const struct {const char *key;double value;} props[]={
+      const pb_pcm_property_t props[]={
          {"reduction_db",CLAMP(reduction,0.,120.)},
          {"sensitivity",CLAMP(sensitivity,0.,10.)},
          {"bypass",bypass?1.:0.},
@@ -1218,10 +1238,9 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
          {"max_cw",info->notch_max_cw},
          {"max_carriers",info->notch_max_carriers}
       };
-      bool valid=api && api->set_number && api->get_number;
-      for(guint k=0;valid && k<G_N_ELEMENTS(props);k++)
-         valid=api->set_number(instance,props[k].key,props[k].value);
-      if(valid && api->process(instance,in,out,frames,0.f)) {
+      bool valid=api && api->get_number;
+      if(valid && pb_pcm_process_locked(p,in,out,frames,0.f,
+                                       props,G_N_ELEMENTS(props))) {
          double n=0.,hz=0.;
          valid=api->get_number(instance,"notch_count",&n) &&
                api->get_number(instance,"notch_hz",&hz) &&
@@ -1269,57 +1288,34 @@ static bool pb_process_notch(unsigned slot,const float *in,float *out,
  * remain in the leased module; graph routing and mute remain host-owned. */
 static bool pb_render_noise_source(unsigned slot,float *out,size_t frames,
                                    bool enabled,double level) {
-   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !out || !frames ||
+   if(!out || !frames ||
       frames>RR_BLOCK_PLUGIN_MAX_PROCESS_FRAMES || !isfinite(level))
       return false;
-   bool ok=false;
-   g_mutex_lock(&pb_mutex);
-   const rrpb_live_block *p=&pb_slots[slot-1];
-   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-   if(api && p->instance && api->set_number && api->process &&
-      api->set_number(p->instance,"level_db",level)) {
-      const float zero[RR_BLOCK_PLUGIN_MAX_PROCESS_FRAMES]={0};
-      ok=api->process(p->instance,zero,out,frames,enabled?1.f:0.f);
-   }
-   g_mutex_unlock(&pb_mutex);
-   return ok;
+   const pb_pcm_property_t props[]={{"level_db",level}};
+   const float zero[RR_BLOCK_PLUGIN_MAX_PROCESS_FRAMES]={0};
+   return pb_pcm_process_slot(slot,zero,out,frames,enabled?1.f:0.f,
+                               props,G_N_ELEMENTS(props));
 }
 static bool pb_process_limiter(unsigned slot,const float *in,float *out,
                                size_t frames,unsigned mode,double ceiling_db) {
-   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out || !frames ||
-      mode>2 || !isfinite(ceiling_db))return false;
-   bool processed=false;
-   g_mutex_lock(&pb_mutex);
-   const rrpb_live_block *p=&pb_slots[slot-1];
-   if(p->lease && p->instance) {
-      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-      if(api && api->set_number &&
-         api->set_number(p->instance,"limiter_mode",(double)mode) &&
-         api->set_number(p->instance,"ceiling_db",ceiling_db) &&
-         api->process(p->instance,in,out,frames,0.f))
-         processed=true;
-   }
-   g_mutex_unlock(&pb_mutex);
-   return processed;
+   if(mode>2 || !isfinite(ceiling_db))return false;
+   const pb_pcm_property_t props[]={
+      {"limiter_mode",(double)mode},
+      {"ceiling_db",ceiling_db}
+   };
+   return pb_pcm_process_slot(slot,in,out,frames,0.f,props,G_N_ELEMENTS(props));
 }
 static bool pb_process_filter(unsigned slot,const float *in,float *out,
                               size_t frames,double hz,double q,bool reset) {
-   bool processed=false;
-   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
-      !frames || !isfinite(hz) || !isfinite(q))return false;
-   g_mutex_lock(&pb_mutex);
-   const rrpb_live_block *p=&pb_slots[slot-1];
-   if(p->lease && p->instance) {
-      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-      if(api && api->set_number &&
-         (!reset || api->set_number(p->instance,"reset",1.)) &&
-         api->set_number(p->instance,"frequency_hz",hz) &&
-         api->set_number(p->instance,"q",q) &&
-         api->process(p->instance,in,out,frames,0.f))
-         processed=true;
-   }
-   g_mutex_unlock(&pb_mutex);
-   return processed;
+   if(!isfinite(hz) || !isfinite(q))return false;
+   const pb_pcm_property_t props[]={
+      {"reset",1.},
+      {"frequency_hz",hz},
+      {"q",q}
+   };
+   const size_t skip=reset?0u:1u;
+   return pb_pcm_process_slot(slot,in,out,frames,0.f,
+                               props+skip,G_N_ELEMENTS(props)-skip);
 }
 /* The owner resolves CV and COS policy. Spectral processing belongs to
  * the leased, independently replaceable detector generation. */
@@ -1333,12 +1329,14 @@ static bool pb_process_tone(unsigned slot,const float *in,float *out,
    const rrpb_live_block *p=&pb_slots[slot-1];
    if(p->lease && p->instance) {
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
-      if(api && api->set_number && api->get_number &&
-         api->set_number(p->instance,"frequency_hz",u->tone_effective_hz) &&
-         api->set_number(p->instance,"tolerance_hz",u->tone_effective_tolerance) &&
-         api->set_number(p->instance,"minimum_dbfs",u->tone_effective_minimum_dbfs) &&
-         api->set_number(p->instance,"minimum_purity",u->tone_effective_purity) &&
-         api->process(p->instance,in,out,frames,0.f)) {
+      const pb_pcm_property_t props[]={
+         {"frequency_hz",u->tone_effective_hz},
+         {"tolerance_hz",u->tone_effective_tolerance},
+         {"minimum_dbfs",u->tone_effective_minimum_dbfs},
+         {"minimum_purity",u->tone_effective_purity}
+      };
+      if(api && api->get_number &&
+         pb_pcm_process_locked(p,in,out,frames,0.f,props,G_N_ELEMENTS(props))) {
          double is_valid=0.,detected=0.,hz=0.,level=0.,purity=0.;
          valid=api->get_number(p->instance,"valid",&is_valid) &&
                api->get_number(p->instance,"detected",&detected) &&

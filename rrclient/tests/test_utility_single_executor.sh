@@ -77,4 +77,10 @@ grep -Fq 'if (!util_detector_fresh(u->notch_updated_us,200000)) return false;' "
 grep -Fq 'u->notch_updated_us = detector_valid ? u->notch_input_us : 0;' "$src"
 grep -Fq 'rr_logic_signal(id,detector_valid,false);' "$src"
 grep -Fq 'u->notch_updated_us=processed ? g_get_monotonic_time() : 0;' "$src"
+# Single-port PCM utility execution uses one lease-protected property /
+# process boundary; telemetry readers retain the lock through readback.
+grep -Fq 'static bool pb_pcm_process_locked(' "$src"
+grep -Fq 'static bool pb_pcm_process_slot(' "$src"
+[ "$(sed -n '/^static bool pb_pcm_process_locked(/,/^static void pb_reset_tone(/p' "$src" | grep -Fc 'api->process(')" -eq 1 ]
+[ "$(sed -n '/^static bool pb_pcm_process_locked(/,/^static void pb_reset_tone(/p' "$src" | grep -Fc 'pb_pcm_process_slot(slot,')" -eq 4 ]
 echo 'PASS: one native-rate utility executor with thread-local recursion'
