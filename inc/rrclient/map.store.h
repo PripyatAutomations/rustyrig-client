@@ -60,6 +60,9 @@ typedef struct {
 bool rr_map_retention_get(rr_map_store_t *store, rr_map_retention_t *out);
 bool rr_map_retention_set(rr_map_store_t *store, const rr_map_retention_t *value);
 bool rr_map_store_prune(rr_map_store_t *store, int64_t now);
+/* Clear session decode markers, APRS trails, recent feed and optional raw
+ * logs. Leave basemap, saved user markers, settings and SDR catalog intact. */
+bool rr_map_store_clear_decodes(rr_map_store_t *store);
 bool rr_map_store_maintain_at(const char *directory, int64_t now);
 bool rr_map_log_all_decodes(rr_map_store_t *store);
 bool rr_map_set_log_all_decodes(rr_map_store_t *store, bool enabled);
