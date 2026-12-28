@@ -1,6 +1,7 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Publish modem RX links after utility outlets and acknowledge local modem routes.
   * Render numbered switch spares as labeled directional sockets and clear
     stale cable plans and abandoned drag previews.
   * Persist inactive PCM cables, including SDR to switch and modem RX.

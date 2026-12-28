@@ -1476,7 +1476,7 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
 static const char *routing_modem_active_engine(unsigned slot);
 static guint routing_switch_outlet_rate(const char *id);
 static gboolean routing_modem_source_compatible(const char *engine, const char *id);
-static void routing_modem_connect(unsigned slot, const char *source, unsigned pin);
+static void routing_modem_connect(unsigned slot, const char *source, unsigned pin, gboolean report);
 static gboolean routing_is_native_dsp_utility(const char *id) {
    unsigned slot=0;
    char extra=0;
@@ -1501,7 +1501,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        wire->src_channels != RR_AG_CHANNEL_STEREO) {
       if (!routing_modem_source_compatible(routing_modem_active_engine(modem), from))
          return FALSE;
-      routing_modem_connect(modem, from, wire->src_channels == RR_AG_CHANNEL_RIGHT);
+      routing_modem_connect(modem, from, wire->src_channels == RR_AG_CHANNEL_RIGHT, FALSE);
       return TRUE;
    }
    /* Revalidate saved native DSP cables whenever the PCM clocks become
@@ -5157,7 +5157,8 @@ static double routing_serial_dx, routing_serial_dy, routing_serial_end_x, routin
 static gboolean routing_serial_moved;
 static rr_event_token_t routing_serial_result_token, routing_serial_wire_token;
 static void routing_serial_refresh(void);
-static rr_event_token_t routing_modem_result_token;
+static rr_event_token_t routing_modem_result_token, routing_modem_route_result_token;
+static uint64_t routing_modem_cookie, routing_modem_pending_cookie;
 static gboolean routing_modem_tx_enabled[RR_LOCAL_MODEM_MAX + 1];
 static char routing_modem_engine[RR_LOCAL_MODEM_MAX + 1][16];
 static char routing_modem_mode[RR_LOCAL_MODEM_MAX + 1][24];
@@ -5165,6 +5166,24 @@ static char routing_modem_source_id[RR_LOCAL_MODEM_MAX + 1][64];
 static unsigned routing_modem_parameter[RR_LOCAL_MODEM_MAX + 1];
 static gboolean routing_modem_running[RR_LOCAL_MODEM_MAX + 1];
 static gboolean routing_modem_busy_tx[RR_LOCAL_MODEM_MAX + 1];
+static void routing_modem_route_result_received(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || !message->payload || message->length != sizeof(rr_local_modem_route_result_t))
+      return;
+   const rr_local_modem_route_result_t *result = message->payload;
+   if (!result->cookie || result->cookie != routing_modem_pending_cookie) return;
+   routing_modem_pending_cookie = 0;
+   if (GTK_IS_LABEL(routing_connection_status)) {
+      const char *status = result->accepted ? "Local modem route applied" : "Local modem route rejected";
+      gtk_label_set_text(GTK_LABEL(routing_connection_status), status);
+      gtk_widget_set_tooltip_text(routing_connection_status,
+         memchr(result->status, 0, sizeof(result->status)) && result->status[0] ? result->status : status);
+   }
+   if (!result->accepted && memchr(result->status, 0, sizeof(result->status)))
+      Log(LOG_WARN, "gtk.routing", "Local modem %u route rejected: %s", result->slot, result->status);
+   routing_queue();
+}
+
 static void routing_modem_snapshot_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -7602,7 +7621,7 @@ static const char *routing_modem_active_engine(unsigned slot) {
    return routing_modem_engine[slot][0] ? routing_modem_engine[slot] : NULL;
 }
 static gboolean routing_modem_source_compatible(const char *engine, const char *id);
-static void routing_modem_connect(unsigned slot, const char *source, unsigned pin) {
+static void routing_modem_connect(unsigned slot, const char *source, unsigned pin, gboolean report) {
    const char *actual = routing_real_source(source);
 
    if (!actual || slot < 1 || slot > RR_LOCAL_MODEM_MAX ||
@@ -7624,6 +7643,14 @@ static void routing_modem_connect(unsigned slot, const char *source, unsigned pi
       g_snprintf(req.source, sizeof(req.source), "%s.R", actual);
    } else {
       g_strlcpy(req.source, actual, sizeof(req.source));
+   }
+   if (report) {
+      if (++routing_modem_cookie == 0) ++routing_modem_cookie;
+      req.route_cookie = routing_modem_pending_cookie = routing_modem_cookie;
+      if (GTK_IS_LABEL(routing_connection_status)) {
+         gtk_label_set_text(GTK_LABEL(routing_connection_status), "Applying local modem route");
+         gtk_widget_set_tooltip_text(routing_connection_status, "Applying local modem route");
+      }
    }
    rr_local_modem_request(&req);
    routing_queue();
@@ -26666,7 +26693,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
       }
    } else if (graph_drag_modem_target > 0) {
       routing_modem_connect((unsigned)graph_drag_modem_target, graph_snapshot->nodes[source_index].id,
-                            graph_drag_modem_source_pin);
+                            graph_drag_modem_source_pin, TRUE);
    } else {
       const rr_ag_view_node_t *src = &graph_snapshot->nodes[source_index];
       if (g_str_has_prefix(src->id, "soundboard.") && graph_drag_board_bus[0]) {
@@ -27409,10 +27436,15 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
    gboolean hit = graph_pointer(event->x, event->y, &gx, &gy) && routing_drag_target(gx, gy, &source_index, &snap_x, &snap_y);
 
    if (graph_drag_moved && hit && source_index >= 0) {
+      const gboolean modem_drop = graph_drag_modem_target > 0;
+      const gboolean offline_drop = routing_offline_target >= 0;
       routing_graph_commit_connected_target(source_index);
-      if (GTK_IS_LABEL(routing_connection_status))
-         gtk_label_set_text(GTK_LABEL(routing_connection_status),
-                            "Connection request sent; awaiting graph confirmation");
+      if (GTK_IS_LABEL(routing_connection_status) && !modem_drop) {
+         const char *status = offline_drop ? "Connection saved; endpoint inactive" :
+            "Local connection requested";
+         gtk_label_set_text(GTK_LABEL(routing_connection_status), status);
+         gtk_widget_set_tooltip_text(routing_connection_status, status);
+      }
    } else if (graph_drag_moved && graph_snapshot) {
       const gint origin = graph_drag_mixer ? -graph_drag_source - 1 : graph_drag_source;
       const rr_ag_view_node_t *src = origin >= 0 && (guint)origin < graph_snapshot->node_count
@@ -29283,6 +29315,7 @@ void gtk_audio_graph_present(void) {
 
    if (!routing_modem_result_token) {
       routing_modem_result_token = event_on_message_domain_token(RR_LOCAL_MODEM_RESULT, routing_modem_snapshot_received, NULL, "gtk");
+      routing_modem_route_result_token = event_on_message_domain_token(RR_LOCAL_MODEM_ROUTE_RESULT, routing_modem_route_result_received, NULL, "gtk");
    }
    rr_local_modem_request_t modem_req = {.action = RR_LOCAL_MODEM_SNAPSHOT};
    rr_local_modem_request(&modem_req);
@@ -29932,6 +29965,11 @@ void gtk_audio_routing_shutdown(void) {
       event_off_token(routing_modem_result_token);
       routing_modem_result_token = 0;
    }
+   if (routing_modem_route_result_token) {
+      event_off_token(routing_modem_route_result_token);
+      routing_modem_route_result_token = 0;
+   }
+   routing_modem_pending_cookie = 0;
 
    if (routing_serial_result_token) {
       event_off_token(routing_serial_result_token);

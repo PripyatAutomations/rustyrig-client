@@ -15,3 +15,12 @@ grep -Fq 'routing_offline_pin_target(x, y, origin' "$src"
 grep -Fq 'graph_drag_modem_source_pin = (unsigned)src_pin;' "$src"
 grep -Fq 'if (!has_pcm_input && *count < ROUTING_PLUGIN_PORTS_PER_NODE)' "$src"
 echo 'PASS: modem patch validation uses authoritative core state and PCM socket identity'
+
+# All real producer nodes must precede modem RX edge construction.
+audio=rrclient/audio.c
+publish=$(grep -nF 'rr_audio_utility_publish(graph);' "$audio" | cut -d: -f1)
+rxedge=$(grep -nF 'rr_audio_graph_add_port_link(graph, source, destination, RR_AG_NORMAL,' "$audio" | cut -d: -f1)
+[ "$publish" -lt "$rxedge" ]
+grep -Fq 'RR_LOCAL_MODEM_ROUTE_RESULT' rrclient/local.modem.c
+grep -Fq 'result->cookie != routing_modem_pending_cookie' "$src"
+echo 'PASS: utility nodes precede modem RX links and local routes have correlated results'

@@ -2215,6 +2215,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
       return;
    }
    const rr_local_modem_request_t *req = message->payload;
+   bool route_accepted = false;
 
    if (req->action == RR_LOCAL_MODEM_SET_TIME_OFFSET) {
       if (req->time_offset_ms < -30000 || req->time_offset_ms > 30000) {
@@ -2405,6 +2406,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
       }
    } else if (req->action == RR_LOCAL_MODEM_ROUTE) {
       if (req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX &&
+          decoders[req->slot-1].engine[0] &&
           memchr(req->source, 0, sizeof(req->source)) &&
           (!req->source[0] ||
            (source_present(req->source) &&
@@ -2422,7 +2424,8 @@ static void request_received(const rr_event_message_t *message, void *unused) {
             g_strlcpy(restart.engine, d->engine, sizeof(restart.engine));
             g_strlcpy(restart.option, d->option, sizeof(restart.option));
             g_strlcpy(restart.source, req->source, sizeof(restart.source));
-            if (!start_one(&restart)) {
+            route_accepted = start_one(&restart);
+            if (!route_accepted) {
                Log(LOG_WARN, "modem", "Failed to change modem %u to %u Hz", req->slot, rate);
             }
          } else {
@@ -2439,6 +2442,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
                   d->rx_resampler_source_rate = 0;
                }
                g_strlcpy(d->source, req->source, sizeof(d->source));
+               route_accepted = true;
                g_snprintf(last_status, sizeof(last_status),
                           "Decoder %u RX routed to %s%s", req->slot,
                           req->source, d->active ? "" : " (worker stopped)");
@@ -2498,6 +2502,15 @@ static void request_received(const rr_event_message_t *message, void *unused) {
 
    publish_snapshot();
 
+   if (req->action == RR_LOCAL_MODEM_ROUTE && req->route_cookie) {
+      rr_local_modem_route_result_t result = {
+         .cookie = req->route_cookie, .slot = req->slot, .accepted = route_accepted
+      };
+      g_strlcpy(result.status, last_status, sizeof(result.status));
+      event_emit_message(&(rr_event_message_t){
+         .name = RR_LOCAL_MODEM_ROUTE_RESULT, .payload = &result, .length = sizeof(result)
+      });
+   }
    if (req->action == RR_LOCAL_MODEM_RECONFIGURE || req->action == RR_LOCAL_MODEM_START || req->action == RR_LOCAL_MODEM_STOP || req->action == RR_LOCAL_MODEM_ROUTE ||
        req->action == RR_LOCAL_MODEM_TX_ROUTE || req->action == RR_LOCAL_MODEM_PTT_ROUTE) {
       event_emit("client.audio.route.changed", NULL, NULL);

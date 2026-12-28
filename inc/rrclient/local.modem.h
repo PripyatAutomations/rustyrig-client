@@ -14,6 +14,7 @@
 #define RR_LOCAL_MODEM_TEXT 2048
 #define RR_LOCAL_MODEM_REQUEST "client.modem.decoder.request"
 #define RR_LOCAL_MODEM_RESULT "client.modem.decoder.snapshot"
+#define RR_LOCAL_MODEM_ROUTE_RESULT "client.modem.decoder.route-result"
 #define RR_LOCAL_MODEM_DECODE "client.modem.decoder.decode"
 #define RR_LOCAL_MODEM_STREAM_RX "client.modem.stream.rx"
 #define RR_LOCAL_MODEM_PACKET_RX "client.modem.packet.rx"
@@ -68,7 +69,14 @@ typedef struct {
    int time_offset_ms; /* SET_TIME_OFFSET: signed local FT8 slot correction */
    bool tx_enabled;    /* Opt-in TX routing; does not authorize PTT */
    char text[256];     /* SEND_TEXT / STREAM_DATA: bounded UTF-8 payload */
+   uint64_t route_cookie; /* Optional local RX route acknowledgement. */
 } rr_local_modem_request_t;
+typedef struct {
+   uint64_t cookie;
+   unsigned slot;
+   bool accepted;
+   char status[192];
+} rr_local_modem_route_result_t;
 typedef struct {
    unsigned slot, value;
    bool running, tx_enabled, stream_active, tx_on;

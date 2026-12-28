@@ -9747,52 +9747,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_set_pcm_rates(graph, rx_id, modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000, 0);
          rr_audio_graph_set_health(graph, rx_id, RR_AG_HEALTHY);
 
-         if (modems[i].source[0]) {
-            unsigned os = 0, op = 0;
-            char parent[64];
-            const char *source = modems[i].source;
-            if (audio_osc_source_port(source, &os, &op)) {
-               g_snprintf(parent, sizeof(parent), "osc.%u", os);
-               source = parent;
-            }
-            unsigned bs = 0, bp = 0;
-            bool board_source = soundboard_port(source, &bs, &bp);
-            if (board_source) {
-               g_snprintf(parent, sizeof(parent), "soundboard.%u", bs);
-               source = parent;
-            }
-            unsigned playback_channel = RR_AG_CHANNEL_LEFT;
-            if (!strcmp(source, RECORDING_PLAYBACK_L) || !strcmp(source, RECORDING_PLAYBACK_R)) {
-               playback_channel = !strcmp(source, RECORDING_PLAYBACK_R) ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
-               source = RECORDING_PLAYBACK_ID;
-            }
-            /* Mirror the actual modem capture FIR in the published graph.
-             * Native-rate workers have a direct edge; legacy 16k workers
-             * fed by HQ PCM expose a real, inspectable implicit converter. */
-            const unsigned source_rate = audio_modem_capture_source_rate(modems[i].source);
-            const unsigned worker_rate = modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000;
-            const bool convert = (source_rate == 44100 || source_rate == 48000) &&
-                                 worker_rate == 16000 &&
-                                 !g_str_has_prefix(modems[i].source,"local.sdr.");
-            char converter[64];
-            const char *destination = rx_id;
-            if (convert) {
-               g_snprintf(converter, sizeof(converter), "auto.resample.modem%u.rx", modems[i].slot);
-               if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR) &&
-                   rr_audio_graph_set_pcm_rates(graph, converter, source_rate, worker_rate)) {
-                  rr_audio_graph_set_health(graph, converter, RR_AG_HEALTHY);
-                  destination = converter;
-               }
-            }
-            const unsigned source_pin = board_source ? (bp ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT)
-                                        : (os && op) ? RR_AG_CHANNEL_RIGHT : playback_channel;
-            if (rr_audio_graph_add_port_link(graph, source, destination, RR_AG_NORMAL,
-                                             source_pin, RR_AG_CHANNEL_LEFT) &&
-                destination == converter && convert) {
-               rr_audio_graph_add_port_link(graph, converter, rx_id, RR_AG_NORMAL,
-                                            RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
-            }
-         }
+
       }
 
       if (modems[i].tx_enabled && rr_audio_graph_add_node(graph, tx_id, RR_AG_SOURCE)) {
@@ -10138,6 +10093,59 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          g_snprintf(id, sizeof(id), "meter.voltage.%u", i + 1);
          rr_audio_graph_add_port_link(graph, m.source, id, RR_AG_NORMAL,
             m.channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
+      }
+   }
+   /* Resolve modem RX edges only after all producers are registered.
+    * Numbered switch outlets and utility blocks are published after
+    * the early modem inventory. Adding edges earlier loses the route. */
+   for (size_t i = 0; i < modem_count; i++) {
+      char rx_id[64];
+      g_snprintf(rx_id, sizeof(rx_id), "modem%u.rx", modems[i].slot);
+      if (modems[i].source[0]) {
+         unsigned os = 0, op = 0;
+         char parent[64];
+         const char *source = modems[i].source;
+         if (audio_osc_source_port(source, &os, &op)) {
+            g_snprintf(parent, sizeof(parent), "osc.%u", os);
+            source = parent;
+         }
+         unsigned bs = 0, bp = 0;
+         bool board_source = soundboard_port(source, &bs, &bp);
+         if (board_source) {
+            g_snprintf(parent, sizeof(parent), "soundboard.%u", bs);
+            source = parent;
+         }
+         unsigned playback_channel = RR_AG_CHANNEL_LEFT;
+         if (!strcmp(source, RECORDING_PLAYBACK_L) || !strcmp(source, RECORDING_PLAYBACK_R)) {
+            playback_channel = !strcmp(source, RECORDING_PLAYBACK_R) ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+            source = RECORDING_PLAYBACK_ID;
+         }
+         /* Mirror the actual modem capture FIR in the published graph.
+          * Native-rate workers have a direct edge; legacy 16k workers
+          * fed by HQ PCM expose a real, inspectable implicit converter. */
+         const unsigned source_rate = audio_modem_capture_source_rate(modems[i].source);
+         const unsigned worker_rate = modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000;
+         const bool convert = (source_rate == 44100 || source_rate == 48000) &&
+                              worker_rate == 16000 &&
+                              !g_str_has_prefix(modems[i].source,"local.sdr.");
+         char converter[64];
+         const char *destination = rx_id;
+         if (convert) {
+            g_snprintf(converter, sizeof(converter), "auto.resample.modem%u.rx", modems[i].slot);
+            if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR) &&
+                rr_audio_graph_set_pcm_rates(graph, converter, source_rate, worker_rate)) {
+               rr_audio_graph_set_health(graph, converter, RR_AG_HEALTHY);
+               destination = converter;
+            }
+         }
+         const unsigned source_pin = board_source ? (bp ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT)
+                                     : (os && op) ? RR_AG_CHANNEL_RIGHT : playback_channel;
+         if (rr_audio_graph_add_port_link(graph, source, destination, RR_AG_NORMAL,
+                                          source_pin, RR_AG_CHANNEL_LEFT) &&
+             destination == converter && convert) {
+            rr_audio_graph_add_port_link(graph, converter, rx_id, RR_AG_NORMAL,
+                                         RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
+         }
       }
    }
    /* Snapshot the two real post-mixer pin gain stages. */
