@@ -288,7 +288,8 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
          dict_add_bool(arg,"output",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(output)));
          dict_add_bool(arg,"active_low",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(invert)));
          dict_add_bool(arg,"safe",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(safe)));
-         dict_add(arg,"bias",gtk_combo_box_get_active_id(GTK_COMBO_BOX(bias)) ?: "0");
+         const char *selected_bias=gtk_combo_box_get_active_id(GTK_COMBO_BOX(bias));
+         dict_add(arg,"bias",selected_bias?selected_bias:"0");
          char *json=dict2json(arg);
          if (!srvgpio_send("gpio-configure",json)) {
             audio_status_set("Unable to send server GPIO configuration");
