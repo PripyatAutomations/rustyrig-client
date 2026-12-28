@@ -64,4 +64,9 @@ grep -Fq 'bool rr_audio_utility_meter_available(void)' "$src"
 grep -Fq 'meter->pcm && !rr_audio_utility_meter_available()' rrclient/audio.c
 ! grep -Fq 'volts=10.*peak/32768.' rrclient/audio.c
 grep -Fq 'if (!rr_audio_utility_meter_pcm_peak(samples,frames,format->channels,' rrclient/audio.c
+# A direct producer must hold the same source epoch while collecting and
+# pushing a fanout batch, otherwise a mixer swap can free a queued pointer.
+grep -Fq 'g_rec_mutex_lock(&rx_source_epoch_lock);' rrclient/audio.c
+grep -Fq 'g_rec_mutex_unlock(&rx_source_epoch_lock);' rrclient/audio.c
+grep -Fq 'Keep every collected utility mixer lease/pointer alive' rrclient/audio.c
 echo 'PASS: one native-rate utility executor with thread-local recursion'
