@@ -288,6 +288,10 @@ int main(int argc, char **argv) {
    graph_missing_since[0] = g_get_monotonic_time();
    routing_show_inactive_blocks = TRUE;
    assert(routing_offline_source(0));
+   assert(routing_endpoint_inactive(0));
+   graph_missing_since[0]=0;
+   assert(routing_endpoint_inactive(0)); /* STOPPED, but not missing */
+   graph_missing_since[0]=g_get_monotonic_time();
    assert(graph_port_at(mono_pos->x + RR_GTK_GRAPH_NODE_W,
                         mono_pos->y + RR_GTK_GRAPH_PIN_L_Y, &hit_node, &hit_channel, &input));
    assert(hit_node == 0 && hit_channel == 0 && !input);
@@ -306,6 +310,16 @@ int main(int argc, char **argv) {
    assert(yv->link_count == 1 && yv->links[0].dst_channels == RR_AG_CHANNEL_RIGHT);
    assert(routing_disconnect_link(0, 1));
    assert(yv->link_count == 0);
+   /* A registered but disconnected receiver uses the same saved-wire
+    * planner in either direction. */
+   graph_missing_since[0] = 0;
+   graph_drag_source=0; graph_drag_channel=0; graph_drag_mixer=FALSE;
+   assert(routing_drag_target(mixer_pos->x,mixer_pos->y+RR_GTK_GRAPH_PIN_L_Y,&resolved,&sx,&sy));
+   assert(routing_offline_target==1 && routing_offline_src_mask==RR_AG_CHANNEL_LEFT);
+   graph_drag_source=-2; graph_drag_channel=0; graph_drag_mixer=TRUE;
+   assert(routing_drag_target(mono_pos->x+RR_GTK_GRAPH_NODE_W,mono_pos->y+RR_GTK_GRAPH_PIN_L_Y,&resolved,&sx,&sy));
+   assert(routing_offline_target==1 && routing_offline_dst_mask==RR_AG_CHANNEL_LEFT);
+   routing_offline_target=-1;
    graph_missing_since[0] = 0;
    graph_drag_source=graph_drag_channel=-1;graph_drag_mixer=FALSE;
    graph_snapshot=before_y;
