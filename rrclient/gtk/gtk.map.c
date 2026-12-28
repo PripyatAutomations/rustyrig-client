@@ -3859,12 +3859,20 @@ static void map_layer_opacity_changed(GtkRange *scale,gpointer user) {
    map_view.layer_opacity[id]=(guint)CLAMP(lround(gtk_range_get_value(scale)),0,100);
    map_layers_apply(&map_view);
 }
+static gboolean map_layer_is_geographic(guint id) {
+   return id!=MAP_KP && id!=MAP_XRAY;
+}
+static gint map_layer_neighbor(MapView *v,gint position,gint step) {
+   for(gint next=position+step;next>=0 && next<MAP_LAYER_COUNT;next+=step)
+      if(map_layer_is_geographic(v->layer_order[next]))return next;
+   return -1;
+}
 static void map_layer_move(GtkButton *button,gpointer user) {
    guint position=GPOINTER_TO_UINT(user)>>1;
-   int delta=(GPOINTER_TO_UINT(user)&1)?1:-1;
-   if(position>=MAP_LAYER_COUNT || (delta<0 && !position) ||
-      (delta>0 && position+1>=MAP_LAYER_COUNT))return;
-   guint other=(guint)((int)position+delta);
+   gint delta=(GPOINTER_TO_UINT(user)&1)?1:-1;
+   if(position>=MAP_LAYER_COUNT)return;
+   gint other=map_layer_neighbor(&map_view,(gint)position,delta);
+   if(other<0)return;
    guint tmp=map_view.layer_order[position];
    map_view.layer_order[position]=map_view.layer_order[other];
    map_view.layer_order[other]=tmp;
@@ -3917,7 +3925,8 @@ static void map_layers_rebuild(MapView *v) {
       }
       for(guint n=0;n<2;n++) {
          GtkWidget *move=gtk_button_new_with_label(n?"▼":"▲");
-         gtk_widget_set_sensitive(move,n?position+1<MAP_LAYER_COUNT:position>0);
+         gtk_widget_set_sensitive(move,
+            map_layer_neighbor(v,(gint)position,n?1:-1)>=0);
          g_signal_connect(move,"clicked",G_CALLBACK(map_layer_move),GUINT_TO_POINTER((position<<1)|n));
          gtk_box_pack_start(GTK_BOX(row),move,FALSE,FALSE,0);
       }
