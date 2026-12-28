@@ -569,12 +569,15 @@ static void modem_inventory_rehash(const char *event, const char *data, rrconn_t
  * Modems can receive an output-switch lane or an inline DSP block rather
  * than the original room/SDR source. Follow that graph path, never borrow
  * the currently selected VFO from an unrelated rig. */
-static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth) {
+static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth,
+                                                char *vfo,size_t capacity) {
    if (!source || !*source || depth>8) return 0;
    if (g_str_has_prefix(source,"local.sdr.") &&
        source[10]>='A' && source[10]<='Z' && !source[11]) {
       uint64_t hz=0;
-      return rrclient_local_bridge_state_vfo(source[10],&hz,NULL) ? hz : 0;
+      if(!rrclient_local_bridge_state_vfo(source[10],&hz,NULL))return 0;
+      if(vfo && capacity)g_strlcpy(vfo,source,capacity);
+      return hz;
    }
    unsigned slot=0,output=0;
    char extra=0;
@@ -585,7 +588,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
        * rr_audio_utility_input() is mixer-only and would *always* fail. */
       if (rr_audio_utility_get(slot,&info) && info.kind=='Z' &&
           info.source_a[0] && strcmp(info.source_a,source))
-         return decoder_source_frequency_chain(info.source_a,depth+1);
+         return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity);
       return 0;
    }
    if (sscanf(source,"proc.utility.%u%c",&slot,&extra)==1 && slot) {
@@ -596,7 +599,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
          if(strchr("MTEP",info.kind))
             return 0;
          if(info.source_a[0] && strcmp(info.source_a,source))
-            return decoder_source_frequency_chain(info.source_a,depth+1);
+            return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity);
       }
    }
    struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS]={0};
@@ -608,19 +611,33 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
          uint64_t hz=0;
          if(vfo && vfo[1]>='a' && vfo[1]<='z' && !vfo[2] &&
             rrclient_local_bridge_state_vfo((char)g_ascii_toupper(vfo[1]),&hz,NULL))
-            return hz;
+            {
+               if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
+               return hz;
+            }
       }
       if(!streams[i].uuid[0]) return 0;
       const dict *frequency=rrclient_object_property(streams[i].uuid,"frequency");
       if(!frequency || !dict_get_bool((dict *)frequency,"property.known",false))
          return 0;
       const long hz=dict_get_long((dict *)frequency,"property.value",0);
+      if(hz>0 && vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
       return hz>0 ? (uint64_t)hz : 0;
    }
    return 0;
 }
+bool rr_local_modem_source_vfo(const char *source,char *vfo_id,size_t capacity,
+                               uint64_t *dial_hz) {
+   if(vfo_id && capacity)vfo_id[0]=0;
+   if(dial_hz)*dial_hz=0;
+   if(!vfo_id || !capacity)return false;
+   const uint64_t hz=decoder_source_frequency_chain(source,0,vfo_id,capacity);
+   if(!hz || !vfo_id[0])return false;
+   if(dial_hz)*dial_hz=hz;
+   return true;
+}
 static uint64_t decoder_source_frequency(const char *source) {
-   return decoder_source_frequency_chain(source,0);
+   return decoder_source_frequency_chain(source,0,NULL,0);
 }
 
 /* Whole-token matching, independent of GTK and active Terminal tabs. */
