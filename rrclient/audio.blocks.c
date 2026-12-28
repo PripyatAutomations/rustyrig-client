@@ -1517,7 +1517,7 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
          u->info.rate_hz != 48000)))
       return false;
    g_mutex_lock(&u->input_src_lock);
-   if (!strchr("FGSLVCYlbh",u->info.kind) &&
+   if (!pb_utility_module(u->info.kind) &&
        source_rate && source_rate != u->info.rate_hz &&
        u->input_src[input] && u->input_src_rate[input] == source_rate) {
       g_mutex_unlock(&u->input_src_lock);
@@ -1525,9 +1525,10 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
    }
    g_mutex_unlock(&u->input_src_lock);
    const char *source=input ? u->info.source_b : u->info.source_a;
-   /* Native Beep Buster does not implicitly convert its input clock.
-    * Incompatible saved wires stay visible but inactive. */
-   const bool deferred=strchr("FGSLVCYlbh",u->info.kind)!=NULL ||
+   /* Every executable PCM module owns its native clock, including
+    * multiport A/B and output-switch modules. Never create a hidden SRC.
+    * Keep incompatible saved wires visible but inactive until retuned. */
+   const bool deferred=pb_utility_module(u->info.kind)!=NULL ||
       util_sdr_hq_deferred(source,source_rate,u->info.rate_hz);
    rr_ag_rate_transition_t *next=deferred ? NULL : util_input_src_prepare(u,source_rate);
    if (source_rate && source_rate != u->info.rate_hz && !next && !deferred) return false;
@@ -1582,7 +1583,7 @@ rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
       utility_t *u = &utilities[i];
       if (!u->info.active || u->mixer || u->info.kind == 'N' ||
           (u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)) continue;
-      if(strchr("FGSLVCYlbh",u->info.kind))continue; /* No implicit native DSP SRC. */
+      if(pb_utility_module(u->info.kind))continue; /* Native modules never inherit hidden SRC. */
       for (unsigned input = 0; input < 2; input++) {
          const char *wanted = input ? u->info.source_b : u->info.source_a;
          if (strcmp(source, wanted)) continue;
@@ -4343,7 +4344,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
             continue;
          }
          const bool needs_src = u->info.rate_hz != format->sample_rate_hz;
-         if(strchr("FGSLVCYlbh",u->info.kind) && needs_src) {
+         if(pb_utility_module(u->info.kind) && needs_src) {
             /* Clock-invalid native DSP wire is retained but cannot execute. */
             continue;
          }
