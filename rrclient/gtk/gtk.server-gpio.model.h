@@ -30,6 +30,15 @@ typedef struct {
    GPtrArray *chips, *lines, *blocks, *links;
 } srvgpio_model_t;
 extern srvgpio_model_t srvgpio_model;
+/* Controller graph presentation groups configured lines by chip, without
+ * changing the server's stable per-line identities or Boolean link storage.
+ * Iteration order is the order of first appearance in a snapshot. */
+guint srvgpio_controller_count(void);
+const char *srvgpio_controller_chip(guint controller);
+const srvgpio_block_t *srvgpio_controller_line(guint controller,guint line_index);
+guint srvgpio_controller_lines(guint controller);
+guint srvgpio_controller_index(const char *chip);
+void srvgpio_controller_move(guint controller,double x,double y);
 void srvgpio_model_ensure(void);
 void srvgpio_model_apply(const char *action, dict *row);
 #endif
