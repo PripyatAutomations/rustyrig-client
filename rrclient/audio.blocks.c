@@ -617,6 +617,40 @@ static rrpb_lease *pb_gen_lease[RR_AUDIO_UTILITY_MAX];
 static void *pb_gen_instance[RR_AUDIO_UTILITY_MAX];
 static void *pb_switch_instance[RR_AUDIO_UTILITY_MAX];
 static char pb_ids[RR_AUDIO_UTILITY_MAX][64];
+/* Authoritative mapping for executable utility module families. */
+typedef enum {
+   PB_UTILITY_MODULE_PCM,
+   PB_UTILITY_MODULE_MULTIPORT
+} pb_utility_module_family_t;
+typedef struct {
+   char kind;
+   const char *type_id;
+   pb_utility_module_family_t family;
+} pb_utility_module_desc_t;
+static const pb_utility_module_desc_t pb_utility_modules[] = {
+   {'F',"rr-core:dsp/beep-buster",PB_UTILITY_MODULE_PCM},
+   {'V',"rr-core:dsp/speech-detector",PB_UTILITY_MODULE_PCM},
+   {'Y',"rr-core:dsp/tone-detector",PB_UTILITY_MODULE_PCM},
+   {'S',"rr-core:audio/squelch",PB_UTILITY_MODULE_PCM},
+   {'G',"rr-core:audio/noise-gate",PB_UTILITY_MODULE_PCM},
+   {'L',"rr-core:audio/limiter",PB_UTILITY_MODULE_PCM},
+   {'C',"rr-core:audio/cng",PB_UTILITY_MODULE_PCM},
+   {'N',"rr-core:audio/noise-source",PB_UTILITY_MODULE_PCM},
+   {'l',"rr-core:filter/low-pass",PB_UTILITY_MODULE_PCM},
+   {'b',"rr-core:filter/band-pass",PB_UTILITY_MODULE_PCM},
+   {'h',"rr-core:filter/high-pass",PB_UTILITY_MODULE_PCM},
+   {'Z',"rr-core:audio/output-switch-1x8",PB_UTILITY_MODULE_MULTIPORT},
+   {'J',"rr-core:audio/input-switch-8x1",PB_UTILITY_MODULE_MULTIPORT},
+   {'W',"rr-core:audio/a-b-in",PB_UTILITY_MODULE_MULTIPORT},
+   {'D',"rr-core:audio/a-b-out",PB_UTILITY_MODULE_MULTIPORT}
+};
+static const pb_utility_module_desc_t *pb_utility_module(char kind) {
+   for (unsigned i = 0; i < G_N_ELEMENTS(pb_utility_modules); i++) {
+      if (pb_utility_modules[i].kind == kind)
+         return &pb_utility_modules[i];
+   }
+   return NULL;
+}
 static GMutex pb_mutex;
 static GSource *pb_deferred_source;
 static bool pb_deferred_reload;
@@ -680,11 +714,11 @@ static int pb_switch_handoff(void) {
    rrpb_live_multiport live[RR_AUDIO_UTILITY_MAX]={0};
    for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
       if(!pb_switch_lease[i] || !pb_switch_instance[i])continue;
-      live[i].type_id=utilities[i].info.kind=='J' ?
-         "rr-core:audio/input-switch-8x1" :
-         utilities[i].info.kind=='W' ? "rr-core:audio/a-b-in" :
-         utilities[i].info.kind=='D' ? "rr-core:audio/a-b-out" :
-         "rr-core:audio/output-switch-1x8";
+      const pb_utility_module_desc_t *desc =
+         pb_utility_module(utilities[i].info.kind);
+      if (!desc || desc->family != PB_UTILITY_MODULE_MULTIPORT)
+         continue;
+      live[i].type_id=desc->type_id;
       live[i].config=(rr_block_plugin_instance_v1_t){
          pb_ids[i],utilities[i].info.rate_hz,1
       };
@@ -867,8 +901,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
             const rr_audio_utility_info_t *info=&utilities[i].info;
             if(!info->active || pb_slots[i].lease || pb_switch_lease[i])continue;
             const char kind=info->kind;
-            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||kind=='N'||kind=='Y'||kind=='Z'||kind=='J'||kind=='W'||kind=='D'||
-               kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
+            if(pb_utility_module(kind)) {
                pb_init_slot(i+1,kind,info->rate_hz);
                if(pb_slots[i].lease || pb_switch_lease[i])++activated;
             }
@@ -965,11 +998,9 @@ static void pb_clear_slot(unsigned slot) {
 }
 static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    pb_clear_slot(slot);
-   if(kind=='Z' || kind=='J' || kind=='W' || kind=='D') {
-      const char *type=kind=='Z' ? "rr-core:audio/output-switch-1x8" :
-                       kind=='J' ? "rr-core:audio/input-switch-8x1" :
-                       kind=='W' ? "rr-core:audio/a-b-in" :
-                                   "rr-core:audio/a-b-out";
+   const pb_utility_module_desc_t *desc=pb_utility_module(kind);
+   if(desc && desc->family==PB_UTILITY_MODULE_MULTIPORT) {
+      const char *type=desc->type_id;
       if(!pb_registry)return;
       g_mutex_lock(&pb_mutex);
       rrpb_lease *lease=rrpb_registry_acquire(pb_registry,type);
@@ -989,18 +1020,8 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
       g_mutex_unlock(&pb_mutex);
       return;
    }
-   const char *type=kind=='F' ? "rr-core:dsp/beep-buster" :
-                    kind=='V' ? "rr-core:dsp/speech-detector" :
-                    kind=='Y' ? "rr-core:dsp/tone-detector" :
-                    kind=='S' ? "rr-core:audio/squelch" :
-                    kind=='G' ? "rr-core:audio/noise-gate" :
-                    kind=='L' ? "rr-core:audio/limiter" :
-                    kind=='C' ? "rr-core:audio/cng" :
-                    kind=='N' ? "rr-core:audio/noise-source" :
-                    kind=='l' ? "rr-core:filter/low-pass" :
-                    kind=='b' ? "rr-core:filter/band-pass" :
-                    kind=='h' ? "rr-core:filter/high-pass" : NULL;
-   if(!pb_registry || !type)return;
+   if(!pb_registry || !desc || desc->family!=PB_UTILITY_MODULE_PCM)return;
+   const char *type=desc->type_id;
    g_mutex_lock(&pb_mutex);
    rrpb_live_block *p=&pb_slots[slot-1];
    util_id(slot,pb_ids[slot-1],sizeof(pb_ids[slot-1]));
@@ -4221,9 +4242,10 @@ static bool util_module_ready(unsigned slot, const utility_t *u) {
    const unsigned index = slot - 1;
    if (rr_audio_utility_testgen(u->info.kind))
       return pb_gen_lease[index] && pb_gen_instance[index];
-   if (strchr("ZJWD", u->info.kind))
+   const pb_utility_module_desc_t *desc=pb_utility_module(u->info.kind);
+   if (desc && desc->family == PB_UTILITY_MODULE_MULTIPORT)
       return pb_switch_lease[index] && pb_switch_instance[index];
-   if (strchr("FVYSGLCNlbh", u->info.kind))
+   if (desc && desc->family == PB_UTILITY_MODULE_PCM)
       return pb_slots[index].lease && pb_slots[index].instance;
    return true; /* Routing/recording/visualization orchestration. */
 }
