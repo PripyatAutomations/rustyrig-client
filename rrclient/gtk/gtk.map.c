@@ -2509,6 +2509,11 @@ static void decoded(const rr_event_message_t *event, void *unused) {
    gboolean located = FALSE;
    if (!g_ascii_strcasecmp(d->engine, "aprs")) {
       located = rr_map_aprs_position_add(&map_view.store, d->source, d->frequency_hz, plain, timestamp);
+      if(located) {
+         rr_map_aprs_position_t position={0};
+         if(rr_map_aprs_position_parse(plain,&position))
+            map_saved_marker_heard(position.callsign,NULL,timestamp);
+      }
       if (located && has_snr) {
          rr_map_spot_set_latest_snr(&map_view.store, snr);
       }
