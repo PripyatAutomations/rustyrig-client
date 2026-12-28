@@ -295,6 +295,20 @@ static void map_saved_markers_heard_in_text(const char *message,gint64 when,guin
    }
    if(changed)map_user_markers_save();
 }
+/* Shared modem band ranges already handle HF/VHF allocations. Unknown RF
+ * tuning is never rendered as the misleading 0.000000 MHz. */
+static void map_rf_frequency_label(guint64 hz,char *out,size_t capacity) {
+   if(!out || !capacity)return;
+   if(!hz) {
+      g_strlcpy(out,"----",capacity);
+      return;
+   }
+   const char *band=rr_modem_callsign_band(hz);
+   if(band && *band && strcmp(band,"unknown") && strcmp(band,"—"))
+      g_snprintf(out,capacity,"%.3f MHz (%s)",(double)hz/1000000.,band);
+   else
+      g_snprintf(out,capacity,"%.3f MHz",(double)hz/1000000.);
+}
 static char *map_marker_time(gint64 when) {
    if(when<=0) return g_strdup("Never / unknown");
    GDateTime *dt=g_date_time_new_from_unix_utc(when);
@@ -1343,10 +1357,7 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
    char *created=map_marker_time(m->created_at);
    char *heard=map_marker_time(m->last_decoded_at);
    char freq[72];
-   if(m->frequency_hz)
-      g_snprintf(freq,sizeof(freq),"%.6f MHz",(double)m->frequency_hz/1000000.);
-   else
-      g_strlcpy(freq,"Unknown",sizeof(freq));
+   map_rf_frequency_label(m->frequency_hz,freq,sizeof(freq));
    char *body=g_strdup_printf("%s%s%s\n%s: %.6f°, %.6f°\n"
       "RF dial: %s\nCreated: %s\nLast decoded: %s%s%s",
       m->name,m->callsign[0]?" / ":"",m->callsign,
@@ -1408,10 +1419,7 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
    char *created=map_marker_time(marker->created_at);
    char *heard=map_marker_time(marker->last_decoded_at);
    char dial[72];
-   if(marker->frequency_hz)
-      g_snprintf(dial,sizeof(dial),"%.6f MHz",(double)marker->frequency_hz/1000000.);
-   else
-      g_strlcpy(dial,"Unknown",sizeof(dial));
+   map_rf_frequency_label(marker->frequency_hz,dial,sizeof(dial));
    char *provenance=g_strdup_printf(
       "Source: %s · Mode: %s · RF dial: %s\nCreated: %s\nLast decoded: %s",
       marker->source[0]?marker->source:"Manual",
@@ -2319,10 +2327,7 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       char *excerpt = g_strndup(msg ? msg : "", 300);
       gint64 frequency = sqlite3_column_int64(q, 7);
       char frequency_label[72];
-      if (frequency > 0)
-         g_snprintf(frequency_label,sizeof(frequency_label),"%.6f MHz (receiver dial)",(double)frequency/1000000.);
-      else
-         g_strlcpy(frequency_label,"Unknown (no upstream RF tuning metadata)",sizeof(frequency_label));
+      map_rf_frequency_label(frequency>0?(guint64)frequency:0,frequency_label,sizeof(frequency_label));
       if(picked) map_decode_context_free(picked);
       picked=g_new0(MapDecodedContext,1);
       g_strlcpy(picked->marker.name,call,sizeof(picked->marker.name));
