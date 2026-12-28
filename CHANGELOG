@@ -1,6 +1,7 @@
 rustyrig-fw (1.2.0) testing; urgency=medium
 
   * Release RustyRig v1.2.0.
+  * Restore modem RX socket descriptors and bidirectional switch outlet patching.
   * Preserve VFO digit focus during dock raises and responsive layout refresh.
   * Show AF cursor frequency and route the entire spectrogram through a shared input surface.
   * Add per-view AF/RF horizontal waterfall flow with upright frequency

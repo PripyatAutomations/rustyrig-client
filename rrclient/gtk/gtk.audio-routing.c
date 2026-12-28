@@ -309,6 +309,25 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          };
       }
    }
+   /* Modem RX is a graph-owned mono capture sink. Older snapshots have
+    * only aggregate PCM metadata, or only non-PCM typed sockets. Give
+    * its existing L IN jack the same descriptor for drawing and snapping. */
+   if (node->type == RR_AG_SINK && g_str_has_prefix(node->id, "modem") &&
+       g_str_has_suffix(node->id, ".rx")) {
+      gboolean has_pcm_input = FALSE;
+      for (guint i = 0; i < *count; i++) {
+         const rr_gtk_graph_port_t *p = &routing_plugin_ports[index][i];
+         if (!p->output && p->signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
+            has_pcm_input = TRUE;
+         }
+      }
+      if (!has_pcm_input && *count < ROUTING_PLUGIN_PORTS_PER_NODE) {
+         routing_plugin_ports[index][(*count)++] = (rr_gtk_graph_port_t){
+            .name = "L IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+            .output = FALSE, .x = 0., .y = RR_GTK_GRAPH_PIN_MONO_Y
+         };
+      }
+   }
    /* Remembered TX blocks retain the same Boolean input inventory even
     * when their runtime codec has not been instantiated. */
    if (g_str_has_prefix(node->id, "room.audio.") &&
@@ -7404,6 +7423,7 @@ static void graph_gain_drag(double x);
 static const char *pipeline_for_node(const char *id);
 static gboolean graph_drag_mixer, graph_drag_moved;
 static gint graph_drag_modem_target = -1;
+static unsigned graph_drag_modem_source_pin;
 static gboolean graph_drag_tx_mix;
 static gint graph_drag_tx_mix_channel;
 static gint graph_drag_dest_channel; /* 0 L, 1 R, 2 both */
@@ -8124,6 +8144,11 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
       sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
       rr_audio_utility_get(slot_b,&info_b) &&
        strchr("FGSLVCYlbhWDZ",info_b.kind)!=NULL;
+   const unsigned outlet_rate = routing_switch_outlet_rate(a->id);
+   unsigned switch_modem_slot = 0;
+   if (outlet_rate && routing_modem_slot(b, &switch_modem_slot)) {
+      return !rr_modem_pcm_rate_compatible(routing_modem_active_engine(switch_modem_slot), outlet_rate);
+   }
    if(!beep_source && !beep_sink)return FALSE;
    const unsigned from=beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
@@ -8810,6 +8835,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    double best = limit;
    gboolean found = FALSE;
    graph_drag_modem_target = -1;
+   graph_drag_modem_source_pin = 0;
    graph_drag_tx_mix = FALSE;
    graph_drag_tx_mix_channel = 0;
    graph_drag_dest_channel = 0;
@@ -8827,6 +8853,42 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    graph_drag_utility_action = 0;
    graph_drag_utility_port = 0;
    graph_drag_utility_route = 0;
+
+   /* Resolve a modem drop by the actual pair of PCM sockets before the
+    * legacy family-specific proximity planners. A numbered switch outlet
+    * is a separate source identity, even when SELECT is Off. */
+   {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input) && input != graph_drag_mixer) {
+         const gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
+             peer != origin &&
+             (!routing_trunk_resolving || !routing_trunk_expected_target ||
+              !strcmp(graph_snapshot->nodes[peer].id, routing_trunk_expected_target))) {
+            const gint src = input ? origin : peer;
+            const gint dst = input ? peer : origin;
+            const gint src_pin = input ? graph_drag_channel : pin;
+            const gint dst_pin = input ? pin : graph_drag_channel;
+            const rr_ag_view_node_t *producer = &graph_snapshot->nodes[src];
+            unsigned slot = 0;
+            if (routing_modem_slot(&graph_snapshot->nodes[dst], &slot) &&
+                routing_trunk_port_signal(dst, dst_pin, TRUE, NULL) == RR_SIGNAL_PCM) {
+               if (routing_trunk_port_signal(src, src_pin, FALSE, NULL) != RR_SIGNAL_PCM ||
+                   !routing_modem_source(producer) ||
+                   !routing_modem_source_compatible(routing_modem_active_engine(slot), producer->id)) {
+                  return FALSE;
+               }
+               graph_drag_modem_target = (gint)slot;
+               graph_drag_modem_source_pin = (unsigned)src_pin;
+               *source_index = src;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
 
    /* Utility pin matching is independent of the legacy LV2/rig mixer
     * rules. Only 16 kHz mono PCM can enter the current utility DSP host;
@@ -9127,9 +9189,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       unsigned target_slot = 0;
       gboolean is_modem = routing_modem_slot(n, &target_slot);
       gboolean modem_connection =
-         from_modem ? (routing_modem_source(n) &&
+         from_modem ? (routing_trunk_port_signal(origin, graph_drag_channel, TRUE, NULL) == RR_SIGNAL_PCM &&
+                        routing_modem_source(n) &&
                         routing_modem_source_compatible(routing_modem_active_engine(modem_slot),n->id))
-                    : (!graph_drag_mixer && routing_modem_source(origin_node) && is_modem &&
+                    : (!graph_drag_mixer && routing_trunk_port_signal(origin, graph_drag_channel, FALSE, NULL) == RR_SIGNAL_PCM &&
+                        routing_modem_source(origin_node) && is_modem &&
                         routing_modem_source_compatible(routing_modem_active_engine(target_slot),origin_node->id));
       gboolean to_lv2 = !graph_drag_mixer && (routing_lv2_source(origin_node) || from_lv2) && n->type == RR_AG_PROCESSOR &&
                         g_str_has_prefix(n->id, "proc.lv2.") && n != origin_node;
@@ -9275,9 +9339,12 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          const rr_gtk_graph_port_t *ports = routing_face_ports(n, &port_count);
          double nearest_port = G_MAXDOUBLE;
          gboolean has_pcm_port = FALSE;
+         unsigned ordinal = 0;
          for (guint p = 0; ports && p < port_count; p++) {
-            if (ports[p].output != graph_drag_mixer ||
-                ports[p].signal != RR_GTK_GRAPH_SIGNAL_AUDIO ||
+            if (ports[p].output != graph_drag_mixer)
+               continue;
+            const unsigned current = ordinal++;
+            if (ports[p].signal != RR_GTK_GRAPH_SIGNAL_AUDIO ||
                 ports[p].disabled)
                continue;
             const double px = routing_node_x(n) + ports[p].x;
@@ -9288,10 +9355,22 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             nearest_port = distance;
             nx = px;
             ny = py;
+            source_channel = (gint)current;
             has_pcm_port = TRUE;
          }
-         if (!has_pcm_port)
+         /* Ordinary legacy producers can still have an implicit mono/LR
+          * face; modem inputs and switch outlets always have descriptors. */
+         if (!has_pcm_port && (!from_modem || ports))
             continue;
+         if (!has_pcm_port && from_modem) {
+            source_channel = n->channels == 2 &&
+               fabs(y - routing_node_y(n) - RR_GTK_GRAPH_PIN_R_Y) <
+               fabs(y - routing_node_y(n) - RR_GTK_GRAPH_PIN_L_Y) ? 1 : 0;
+            nx = routing_node_x(n) + RR_GTK_GRAPH_NODE_W;
+            ny = routing_node_y(n) + (n->channels == 2 ?
+               (source_channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) :
+               RR_GTK_GRAPH_PIN_MONO_Y);
+         }
       }
       double dist = hypot(x - nx, y - ny);
 
@@ -9305,6 +9384,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       /* The nearest socket must stay the one the user picked. Converting
        * via the RX bridge doesn't alter left/right destination selection. */
       graph_drag_modem_target = modem_connection ? (gint)(from_modem ? modem_slot : target_slot) : -1;
+      if (modem_connection) {
+         graph_drag_modem_source_pin = from_modem ? (unsigned)source_channel : (unsigned)graph_drag_channel;
+      }
       graph_drag_rig_target = rig_target ? (gint)i : rig_reverse ? origin : -1;
       graph_drag_tx_mix = tx_input;
       graph_drag_dest_channel = mono_stereo_drop ? dest_channel : graph_drag_channel;
@@ -26462,9 +26544,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
       }
    } else if (graph_drag_modem_target > 0) {
       routing_modem_connect((unsigned)graph_drag_modem_target, graph_snapshot->nodes[source_index].id,
-                            g_str_has_prefix(graph_snapshot->nodes[source_index].id, "soundboard.")
-                               ? graph_drag_board_port
-                               : (unsigned)(graph_drag_channel >= 0 ? graph_drag_channel : 0));
+                            graph_drag_modem_source_pin);
    } else {
       const rr_ag_view_node_t *src = &graph_snapshot->nodes[source_index];
       if (g_str_has_prefix(src->id, "soundboard.") && graph_drag_board_bus[0]) {
@@ -27246,7 +27326,26 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
              "HQ microphone runs at 44.1/48 kHz; insert a visible rate converter before a 16 kHz destination" :
           src && src->read_only && !rr_audio_graph_pcm_output(src) ?
              "Source has no registered, executable PCM output" :
-          "Unsupported endpoint pair, signal type, sample rate, or missing graph routing handler";
+          "Unsupported endpoint pair or missing graph routing handler";
+       if (src && target) {
+          const rr_ag_view_node_t *producer = graph_drag_mixer ? target : src;
+          const rr_ag_view_node_t *consumer = graph_drag_mixer ? src : target;
+          unsigned modem = 0;
+          if (routing_modem_slot(consumer, &modem)) {
+             const char *engine = routing_modem_active_engine(modem);
+             const char *actual = routing_real_source(producer->id);
+             unsigned rate = actual ? audio_modem_capture_source_rate(actual) : 0;
+             if (!rate && actual) rate = routing_switch_outlet_rate(actual);
+             if (!engine || !*engine)
+                reason = "Modem configuration unavailable";
+             else if (!rate)
+                reason = "Source has no registered PCM clock";
+             else if (!rr_modem_pcm_rate_compatible(engine, rate))
+                reason = "Modem does not accept this sample rate";
+             else
+                reason = "Modem PCM socket or connection handler unavailable";
+          }
+       }
       if (src && target) {
          const rr_ag_view_node_t *producer = graph_drag_mixer ? target : src;
          const rr_ag_view_node_t *consumer = graph_drag_mixer ? src : target;

@@ -8,11 +8,21 @@
  * spawning DSP workers. Exercise the real production gesture resolver. */
 #define rr_audio_utility_get fixture_utility_get
 #define rr_audio_utility_port_mask fixture_utility_port_mask
+#define rr_local_modem_get fixture_modem_get
 #include <rrclient/gtk/gtk.audio-routing.c>
 #undef rr_audio_utility_get
 #undef rr_audio_utility_port_mask
+#undef rr_local_modem_get
 static unsigned fixture_generator_rate;
 static unsigned fixture_beep_rate;
+static unsigned fixture_switch_rate;
+static const char *fixture_modem_engine;
+bool fixture_modem_get(unsigned slot, rr_local_modem_entry_t *out) {
+   if (!fixture_modem_engine || slot != 1 || !out) return false;
+   *out = (rr_local_modem_entry_t){.slot = slot, .running = false};
+   g_strlcpy(out->engine, fixture_modem_engine, sizeof(out->engine));
+   return true;
+}
 /* These tests do not join a remote rig. Boolean room sources are inert. */
 bool rr_roomtx_control_source(const char *transport_id, unsigned output_pin,
                               char *out, size_t capacity) {
@@ -33,6 +43,11 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
 
 bool fixture_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    if(!out)return false;
+   if (slot == 4 && fixture_switch_rate) {
+      *out = (rr_audio_utility_info_t){.active = true, .kind = 'Z',
+         .rate_hz = fixture_switch_rate, .route = 'M'};
+      return true;
+   }
    if(slot==3 && fixture_beep_rate) {
       *out=(rr_audio_utility_info_t){
          .active=true,.kind='F',.rate_hz=fixture_beep_rate,.route='M'
@@ -295,6 +310,55 @@ int main(int argc, char **argv) {
    graph_drag_source=graph_drag_channel=-1;graph_drag_mixer=FALSE;
    graph_snapshot=before_y;
    g_free(yv);
+   /* A spare output and an RX sink with only aggregate format metadata
+    * must wire in both directions, including a stopped configured modem. */
+   rr_audio_graph_snapshot_t *mv = g_new0(rr_audio_graph_snapshot_t, 1);
+   mv->node_count = 2;
+   graph_snapshot = mv;
+   g_strlcpy(mv->nodes[0].id, "proc.utility.4.N1", sizeof(mv->nodes[0].id));
+   mv->nodes[0].type = RR_AG_SOURCE;
+   mv->nodes[0].health = RR_AG_HEALTHY;
+   g_strlcpy(mv->nodes[1].id, "modem1.rx", sizeof(mv->nodes[1].id));
+   mv->nodes[1].type = RR_AG_SINK;
+   mv->nodes[1].health = RR_AG_HEALTHY;
+   mv->nodes[1].channels = 1;
+   mv->nodes[1].rate_hz = 16000;
+   fixture_modem_engine = "ft8";
+   routing_position_t *sp = routing_position("proc.utility.4.N1");
+   routing_position_t *mp = routing_position("modem1.rx");
+   sp->x = 20; sp->y = 25; mp->x = 600; mp->y = 25;
+   for (unsigned i = 0; i < G_N_ELEMENTS(pcm_rates); i++) {
+      fixture_switch_rate = pcm_rates[i];
+      guint count = 0;
+      const rr_gtk_graph_port_t *out = routing_face_ports(&mv->nodes[0], &count);
+      assert(out && count == 1 && out->unbound);
+      double ox = routing_node_x(&mv->nodes[0]) + out->x;
+      double oy = routing_node_y(&mv->nodes[0]) + out->y;
+      const rr_gtk_graph_port_t *in = routing_face_ports(&mv->nodes[1], &count);
+      assert(in && count == 1 && in->signal == RR_GTK_GRAPH_SIGNAL_AUDIO);
+      double ix = routing_node_x(&mv->nodes[1]) + in->x;
+      double iy = routing_node_y(&mv->nodes[1]) + in->y;
+      graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+      assert(routing_drag_target(ix, iy, &resolved, &sx, &sy));
+      assert(resolved == 0 && graph_drag_modem_target == 1 && graph_drag_modem_source_pin == 0);
+      graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
+      assert(routing_drag_target(ox, oy, &resolved, &sx, &sy));
+      assert(resolved == 0 && graph_drag_modem_target == 1 && graph_drag_modem_source_pin == 0);
+   }
+   fixture_modem_engine = "acars";
+   fixture_switch_rate = 16000;
+   graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+   assert(!routing_drag_target(routing_node_x(&mv->nodes[1]),
+      routing_node_y(&mv->nodes[1]) + RR_GTK_GRAPH_PIN_MONO_Y, &resolved, &sx, &sy));
+   fixture_switch_rate = 48000;
+   assert(routing_drag_target(routing_node_x(&mv->nodes[1]),
+      routing_node_y(&mv->nodes[1]) + RR_GTK_GRAPH_PIN_MONO_Y, &resolved, &sx, &sy));
+   fixture_switch_rate = 0;
+   fixture_modem_engine = NULL;
+   graph_drag_source = graph_drag_channel = -1; graph_drag_mixer = FALSE;
+   graph_drag_modem_target = -1;
+   graph_snapshot = before_y;
+   g_free(mv);
    /* Both TX buses must have real draggable output and input sockets.
     * The HQ path is not an alias for the 16k PCM transport. */
    rr_audio_graph_snapshot_t *txv = g_new0(rr_audio_graph_snapshot_t, 1);
