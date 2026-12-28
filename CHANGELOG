@@ -34,7 +34,7 @@ rustyrig-fw (1.2.0) testing; urgency=medium
   * Notify downstream Auto clock subscribers after successful multi-output
     stream migration and module publication, outside the producer barrier.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:16:39 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:42:45 +0000
 
 rustyrig-fw (1.0.8) testing; urgency=medium
 
