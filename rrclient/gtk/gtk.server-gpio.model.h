@@ -38,6 +38,10 @@ const char *srvgpio_controller_chip(guint controller);
 const srvgpio_block_t *srvgpio_controller_line(guint controller,guint line_index);
 guint srvgpio_controller_lines(guint controller);
 guint srvgpio_controller_index(const char *chip);
+guint srvgpio_controller_port_count(guint controller);
+gboolean srvgpio_controller_port_decode(guint controller,guint port,
+                                       const srvgpio_block_t **line,guint *line_pin);
+guint srvgpio_controller_port_for_line(guint controller,const char *line_id,guint line_pin);
 void srvgpio_controller_move(guint controller,double x,double y);
 void srvgpio_model_ensure(void);
 void srvgpio_model_apply(const char *action, dict *row);
