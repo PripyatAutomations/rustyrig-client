@@ -120,6 +120,25 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM raw_decodes") == 1);
    assert(count(map.spots, "SELECT count(*) FROM observations") == 2);
    assert(count(map.map, "SELECT count(*) FROM rr_map_layers") == 0);
+   /* Clear must remove only session decodes, preserving the independent
+    * user preferences and geographical cache. New decodes must still work. */
+   assert(rr_map_store_clear_decodes(&map));
+   assert(count(map.spots, "SELECT count(*) FROM spots") == 0);
+   assert(count(map.spots, "SELECT count(*) FROM observations") == 0);
+   assert(count(map.spots, "SELECT count(*) FROM raw_decodes") == 0);
+   assert(rr_map_log_all_decodes(&map) == false);
+   assert(rr_map_retention_get(&map, &policy));
+   assert(policy.spots_days == 1 && policy.raw_days == 1);
+   assert(rr_map_observation_add(&map, "new-sdr", "ft8", 14074000,
+                                 "CQ K2NEW FN31", 1733000101, true, NULL));
+   assert(rr_map_spot_add(&map, "new-sdr", "ft8", "K2NEW", "FN31",
+                          14074000, "CQ K2NEW FN31", 1733000101));
+   assert(count(map.spots, "SELECT count(*) FROM spots") == 1);
+   assert(count(map.spots, "SELECT count(*) FROM observations") == 1);
+   assert(!rr_map_store_clear_decodes(NULL));
+   assert(rr_map_store_clear_decodes(&map));
+   assert(count(map.spots, "SELECT count(*) FROM spots") == 0);
+   assert(count(map.spots, "SELECT count(*) FROM observations") == 0);
    rr_map_store_close(&map);
    /* Neither located spots nor unlocated observations survive reopening. */
    char file[1100];
