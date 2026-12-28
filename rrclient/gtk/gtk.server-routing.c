@@ -5005,13 +5005,13 @@ static void server_audio_view_build(server_audio_view_t *v) {
             v->port_labels[n*256u+count]=g_strdup_printf("%s · GPIO %u · SET",label,b->offset);
             pins[count]=(rr_gtk_graph_port_t){
                .name=v->port_labels[n*256u+count],.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-               .output=FALSE,.socket_id=b->offset+1u,.x=0.,.y=y};
+               .output=FALSE,.socket_id=((b->offset+1u)<<3),.x=0.,.y=y};
             count++;
          }
          v->port_labels[n*256u+count]=g_strdup_printf("%s · GPIO %u · VALUE",label,b->offset);
          pins[count]=(rr_gtk_graph_port_t){
             .name=v->port_labels[n*256u+count],.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-            .output=TRUE,.socket_id=b->offset+1u,.x=RR_GTK_GRAPH_NODE_W,.y=y,
+            .output=TRUE,.socket_id=((b->offset+1u)<<3)|1u,.x=RR_GTK_GRAPH_NODE_W,.y=y,
             .show_boolean_state=TRUE,.boolean_valid=b->online && b->observed && !b->fault,
             .boolean_high=high};
          count++;
@@ -5022,7 +5022,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                v->port_labels[n*256u+count]=g_strdup_printf("%s · GPIO %u · %s",label,b->offset,k?"NC":"NO");
                pins[count]=(rr_gtk_graph_port_t){
                   .name=v->port_labels[n*256u+count],.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-                  .output=TRUE,.socket_id=b->offset+1u,
+                  .output=TRUE,.socket_id=((b->offset+1u)<<3)|(k?4u:3u),
                   .x=RR_GTK_GRAPH_NODE_W,.y=92.+rows*28.,
                   .show_boolean_state=TRUE,
                   .boolean_valid=b->online && b->observed && !b->fault,
