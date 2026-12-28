@@ -378,7 +378,8 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       return out ? MIN(count, capacity) : count;
    }
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1,
-        info.kind=='N' || strchr("FGSLVCYlbh",info.kind), false);
+        rr_audio_utility_testgen(info.kind) || info.kind=='N' ||
+        strchr("FGSLVCYlbh",info.kind), false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    if (rr_audio_utility_testgen(info.kind)) {
       const rr_testgen_kind_t kind = rr_audio_utility_testgen_kind(info.kind);
@@ -2084,6 +2085,79 @@ static bool util_native_rate_set(unsigned slot,float requested) {
    event_emit("client.audio.route.changed",NULL,NULL);
    return true;
 }
+/* Stage a replacement oscillator before changing the registered PCM clock.
+ * Retain the utility ID, control bindings and authored graph wires. */
+static bool util_generator_rate_set(unsigned slot, float requested) {
+   if (!slot || slot > RR_AUDIO_UTILITY_MAX || !isfinite(requested) ||
+       (requested != 16000.f && requested != 44100.f && requested != 48000.f))
+      return false;
+   utility_t *u = &utilities[slot - 1];
+   if (!u->info.active || !rr_audio_utility_testgen(u->info.kind))
+      return false;
+   const unsigned rate = (unsigned)requested;
+   if (rate == u->info.rate_hz)
+      return true;
+   if (!util_generator_params_valid(u->info.generator_params, rate))
+      return false;
+   const char *type = pb_gen_type(u->info.kind);
+   if (!pb_registry || !type)
+      return false;
+   char id[64];
+   util_id(slot, id, sizeof(id));
+   audio_pcm_source_epoch_begin();
+   if (!pb_suspend(NULL)) {
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN, "audio.graph.rate",
+          "%s generator rate change deferred: TX or PCM callback", id);
+      return false;
+   }
+   rrpb_lease *new_lease = rrpb_registry_acquire(pb_registry, type);
+   const rrpb_generator_api_v1 *api = rrpb_lease_generator(new_lease);
+   void *new_instance = api && api->supports(type) ?
+      api->create(type,rate,1,slot*UINT32_C(2654435761)) : NULL;
+   const double *p = u->info.generator_params;
+   if (new_instance && !api->configure(new_instance,p[0],p[1],p[2],p[3],p[4])) {
+      api->destroy(new_instance);
+      new_instance = NULL;
+   }
+   if (!new_instance) {
+      rrpb_lease_release(new_lease);
+      pb_resume(NULL);
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN, "audio.graph.rate",
+          "%s no compatible generator at %u Hz; retaining old instance", id, rate);
+      return false;
+   }
+   const rr_pcm_stream_format_t format={rate,1,RR_PCM_S16LE};
+   if (!audio_local_rx_start_format(id,&format)) {
+      api->destroy(new_instance);
+      rrpb_lease_release(new_lease);
+      pb_resume(NULL);
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN, "audio.graph.rate",
+          "%s generator stream rejected %u Hz; retaining original clock", id, rate);
+      return false;
+   }
+   const unsigned old_rate=u->info.rate_hz;
+   rrpb_lease *old_lease=pb_gen_lease[slot-1];
+   void *old_instance=pb_gen_instance[slot-1];
+   pb_gen_lease[slot-1]=new_lease;
+   pb_gen_instance[slot-1]=new_instance;
+   u->info.rate_hz=rate;
+   const rrpb_generator_api_v1 *old_api=rrpb_lease_generator(old_lease);
+   if(old_api && old_instance)
+      old_api->destroy(old_instance);
+   rrpb_lease_release(old_lease);
+   pb_resume(NULL);
+   u->info.rate_auto=false;
+   util_save_num(slot,"rate",(float)rate);
+   audio_pcm_source_epoch_end();
+   Log(LOG_INFO,"audio.graph.rate",
+       "%s generator clock %u -> %u Hz; ID and wires retained",
+       id,old_rate,rate);
+   event_emit("client.audio.route.changed",NULL,NULL);
+   return true;
+}
 /* Change a standalone CNG output clock without replacing its graph node.
  * Stage the native replacement before touching the live PCM stream. */
 static bool util_noise_rate_set(unsigned slot,float requested) {
@@ -3043,7 +3117,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       util_save(slot, "muted_pcm", u->info.muted_pcm ? "1" : "0");
    } else if (r->action == 'P') {
       if(!strcmp(r->property,"rate_hz") &&
-         (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='N')) {
+         (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='N' ||
+          rr_audio_utility_testgen(u->info.kind))) {
          const bool changed=u->info.kind=='N' ?
             util_noise_rate_set(slot,r->value) :
             util_native_rate_set(slot,r->value);
