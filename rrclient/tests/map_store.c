@@ -29,6 +29,14 @@ int main(int argc, char **argv) {
    assert(a.lat > 44. && a.lat < 45.);
    assert(rr_map_grid_bounds("FN84ct",&a));
    assert(a.lon < -63. && a.lon > -64.);
+   /* RR73 is a legitimate polar square but an FT8/FT4 handshake token.
+    * Without a protocol check a sign-off after a callsign plots Russia. */
+   assert(rr_map_grid_bounds("RR73",&a));
+   assert(a.lon>170. && a.lat>80.);
+   assert(!rr_map_decode_grid_token("ft8","RR73",&a));
+   assert(!rr_map_decode_grid_token("FT4","rr73",&a));
+   assert(rr_map_decode_grid_token("ft8","FN84ct",&a));
+   assert(rr_map_decode_grid_token("manual","RR73",&a));
    assert(a.lat > 44. && a.lat < 45.);
    assert(!rr_map_grid_bounds("ZZ99", &a));
    assert(!rr_map_grid_bounds("FN3", &a));
