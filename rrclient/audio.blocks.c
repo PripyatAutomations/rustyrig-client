@@ -2258,6 +2258,83 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
    event_emit("client.audio.route.changed",NULL,NULL);
    return true;
 }
+/* A live mixer changes clocks without losing its saved input sockets.
+ * Stage all currently registered inputs on a new worker before touching
+ * the public PCM outputs. The group migration handles M/P (one outlet)
+ * and T/E (two independent L/R outlet streams) atomically. */
+static bool util_mixer_rate_set(unsigned slot,float requested) {
+   if (!slot || slot>RR_AUDIO_UTILITY_MAX || !isfinite(requested) ||
+       (requested!=16000.f && requested!=44100.f && requested!=48000.f))
+      return false;
+   utility_t *u=&utilities[slot-1];
+   if (!u->info.active || !strchr("MTEP",u->info.kind) || !u->mixer ||
+       u->info.tx_mask || u->info.generator_mic_src)
+      return false;
+   const unsigned rate=(unsigned)requested;
+   if (rate==u->info.rate_hz)
+      return true;
+   char id[64],second[64];
+   util_id(slot,id,sizeof(id));
+   g_snprintf(second,sizeof(second),"%s.B",id);
+   const char *outputs[2]={id,second};
+   const unsigned count=(u->info.kind=='T'||u->info.kind=='E') ? 2u : 1u;
+   audio_pcm_source_epoch_begin();
+   if (!pb_suspend(NULL)) {
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s mixer rate deferred: TX/PTT or PCM callback",id);
+      return false;
+   }
+   rr_audio_engine_t *old=u->mixer;
+   rr_audio_engine_t *next=rr_audio_engine_new_rate(rate,util_mix_output,u);
+   bool ok=next!=NULL;
+   for (unsigned i=0;ok && i<RR_AUDIO_MIX_INPUT_MAX;i++) {
+      if (!u->mix_masks[i] || !u->mix_sources[i][0])
+         continue;
+      rr_pcm_stream_format_t fmt={0};
+      if (!rr_audio_engine_stream_format(old,u->mix_sources[i],&fmt))
+         continue; /* Preserve a disconnected cable without activating it. */
+      const unsigned mask=u->mix_masks[i];
+      ok=rr_audio_engine_add_stream_format(next,u->mix_sources[i],&fmt) &&
+         rr_audio_engine_route(next,u->mix_sources[i],
+                               mask==3 ? 'S' : mask==2 ? 'R' : 'L');
+   }
+   /* Starting a candidate is fallible: do it before changing any published
+    * stream. Both workers' callbacks remain suppressed until commit. */
+   if (ok && u->mixer_running) {
+      g_atomic_int_set(&u->mix_rate_swapping,1);
+      ok=rr_audio_engine_start(next);
+   }
+   if (ok)
+      ok=audio_local_rx_reclock_group(outputs,count,rate);
+   if (!ok) {
+      if (next) rr_audio_engine_free(next);
+      g_atomic_int_set(&u->mix_rate_swapping,0);
+      pb_resume(NULL);
+      audio_pcm_source_epoch_end();
+      Log(LOG_WARN,"audio.graph.rate",
+          "%s mixer %u Hz rejected; old worker and graph unchanged",id,rate);
+      return false;
+   }
+   const unsigned previous=u->info.rate_hz;
+   u->mixer=next;
+   u->info.rate_hz=rate;
+   rr_audio_engine_free(old);
+   g_mutex_lock(&u->mix_lock);
+   u->mix_ready=false;
+   u->mix_frames=0;
+   g_mutex_unlock(&u->mix_lock);
+   g_atomic_int_set(&u->mix_rate_swapping,0);
+   pb_resume(NULL);
+   u->info.rate_auto=false;
+   util_save_num(slot,"rate",(float)rate);
+   audio_pcm_source_epoch_end();
+   Log(LOG_INFO,"audio.graph.rate",
+       "%s mixer clock %u -> %u Hz (%u PCM outlets), saved wires retained",
+       id,previous,rate,count);
+   event_emit("client.audio.route.changed",NULL,NULL);
+   return true;
+}
 /* Change a standalone CNG output clock without replacing its graph node.
  * Stage the native replacement before touching the live PCM stream. */
 static bool util_noise_rate_set(unsigned slot,float requested) {
