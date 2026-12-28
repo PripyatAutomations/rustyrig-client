@@ -69,4 +69,12 @@ grep -Fq 'if (!rr_audio_utility_meter_pcm_peak(samples,frames,format->channels,'
 grep -Fq 'g_rec_mutex_lock(&rx_source_epoch_lock);' rrclient/audio.c
 grep -Fq 'g_rec_mutex_unlock(&rx_source_epoch_lock);' rrclient/audio.c
 grep -Fq 'Keep every collected utility mixer lease/pointer alive' rrclient/audio.c
+# Failed detector providers must invalidate both the graph event and
+# the polling/COS accessor. Explicit PCM bypass is not a valid detector.
+grep -Fq 'u->speech_updated_us=processed ? g_get_monotonic_time() : 0;' "$src"
+grep -Fq 'if (!util_detector_fresh(u->speech_updated_us,200000))' "$src"
+grep -Fq 'if (!util_detector_fresh(u->notch_updated_us,200000)) return false;' "$src"
+grep -Fq 'u->notch_updated_us = detector_valid ? u->notch_input_us : 0;' "$src"
+grep -Fq 'rr_logic_signal(id,detector_valid,false);' "$src"
+grep -Fq 'u->notch_updated_us=processed ? g_get_monotonic_time() : 0;' "$src"
 echo 'PASS: one native-rate utility executor with thread-local recursion'
