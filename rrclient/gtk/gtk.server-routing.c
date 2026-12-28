@@ -10328,11 +10328,9 @@ static void audio_arrange_set_position(guint n, double x, double y) {
          if (!existed) modem->inherit_routing=true;
          modem->x=x; modem->y=y; modem->placed=true;
       }
-   } else if (srvgpio_model.blocks && n>=audio_trunk_base()+audio_document->trunk_count*2u &&
-              n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_model.blocks->len) {
-      srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,
-                     n-(audio_trunk_base()+audio_document->trunk_count*2u));
-      b->x=x;b->y=y;b->moved=TRUE;
+   } else if (n>=audio_trunk_base()+audio_document->trunk_count*2u &&
+              n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_controller_count()) {
+      srvgpio_controller_move(n-(audio_trunk_base()+audio_document->trunk_count*2u),x,y);
       return;
    } else if (audio_tone_index(n, NULL)) {
       rr_audio_route_tone_t *tone = &audio_document->tones[n - audio_tone_base()];
@@ -12419,15 +12417,15 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
       gtk_widget_queue_draw(audio_canvas);
       return TRUE;
    }
-   if (hit.node >= gpio_base && srvgpio_model.blocks &&
-       hit.node < gpio_base+srvgpio_model.blocks->len) {
+   if (hit.node >= gpio_base &&
+       hit.node < gpio_base+srvgpio_controller_count()) {
       const guint gpio_index=hit.node-gpio_base;
       if ((event->button==GDK_BUTTON_SECONDARY && !hit.on_port) ||
           (event->button==GDK_BUTTON_PRIMARY && event->type==GDK_2BUTTON_PRESS && !hit.on_port)) {
          server_audio_view_clear(&v);
          if (event->button==GDK_BUTTON_PRIMARY && event->type==GDK_2BUTTON_PRESS)
-            srvgpio_dialog(NULL,g_ptr_array_index(srvgpio_model.blocks,gpio_index));
-         else srvgpio_block_menu(event,gpio_index);
+            srvgpio_controller_dialog(gpio_index);
+         else srvgpio_controller_menu(event,gpio_index);
          return TRUE;
       }
       if (event->button==GDK_BUTTON_PRIMARY && event->type==GDK_BUTTON_PRESS) {
@@ -12857,13 +12855,11 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
                   modem->placed = true;
                   audio_dirty = TRUE;
                }
-            } else if (srvgpio_model.blocks && n>=audio_trunk_base()+audio_document->trunk_count*2u &&
-                       n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_model.blocks->len) {
-               srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,
-                                 n-(audio_trunk_base()+audio_document->trunk_count*2u));
-               b->x=CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x);
-               b->y=CLAMP(before_y[n]+move_dy,0.,audio_drag_limit_y);
-               b->moved=TRUE;
+            } else if (n>=audio_trunk_base()+audio_document->trunk_count*2u &&
+                       n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_controller_count()) {
+               srvgpio_controller_move(n-(audio_trunk_base()+audio_document->trunk_count*2u),
+                    CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x),
+                    CLAMP(before_y[n]+move_dy,0.,audio_drag_limit_y));
             } else if (audio_tone_index(n, NULL)) {
                rr_audio_route_tone_t *tone = &audio_document->tones[n - audio_tone_base()];
                tone->x = CLAMP(before_x[n] + move_dx, 0., audio_drag_limit_x);
