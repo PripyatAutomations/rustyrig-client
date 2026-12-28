@@ -7742,10 +7742,10 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       /* Stable PCM source nodes carry the eight outgoing cables; the
        * parent accepts only audio input and an external CV selector. */
       static const rr_gtk_graph_port_t pins[] = {
-         {.name = "IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 146.},
+         {.name = "L IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+          .output = FALSE, .x = 0., .y = 146.},
          {.name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 190.}
+          .output = FALSE, .x = 0., .y = 190.}
       };
       if (count) {
          *count = G_N_ELEMENTS(pins);
@@ -14546,8 +14546,10 @@ static void routing_compact_selector_sync(routing_compact_control_t *control) {
          g_free(peer);
       }
       char selected[16];
+      /* The widget stores volts, not a numbered switch position.
+       * 0..10 V spans Off and all N routes, including the last one. */
       g_snprintf(selected,sizeof(selected),"%.0f",
-                 CLAMP(round(control->effect_value),0.,(double)choices));
+                 round(CLAMP(control->effect_value,0.,10.) * choices / 10.));
       (void)gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),selected);
       control->updating=was_updating;
       return;
@@ -14702,6 +14704,13 @@ static void routing_compact_selector_changed(GtkComboBox *combo, gpointer data) 
    double value = g_ascii_strtod(id, &end);
    if (end == id || *end || !isfinite(value)) {
       return;
+   }
+   if (!strcmp(control->kind, "cvselect")) {
+      unsigned slot = 0;
+      char kind = 0;
+      unsigned choices = routing_cvselect_target(control, &slot, &kind) ?
+         (kind == 'Z' ? RR_AUDIO_SWITCH_OUTPUT_MAX : RR_AUDIO_SWITCH_INPUT_MAX) : 10u;
+      value = CLAMP(value, 0., (double)choices) * 10. / choices;
    }
    gtk_range_set_value(GTK_RANGE(control->value), value);
 }
@@ -16815,7 +16824,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    control->value = scale;
    g_object_set_data(G_OBJECT(scale), "rr-compact-control", control);
    gtk_scale_set_draw_value(GTK_SCALE(scale), TRUE);
-   gtk_scale_set_digits(GTK_SCALE(scale), 0);
+   gtk_scale_set_digits(GTK_SCALE(scale), !strcmp(kind, "cvselect") ? 2 : 0);
    gtk_widget_set_size_request(scale, vertical ? 34 : 96, vertical ? 90 : 20);
    gtk_widget_set_tooltip_text(scale, "Double-click to reset to the parameter default (0 dB for gains)");
    control->updating = TRUE;
@@ -18429,9 +18438,9 @@ static gboolean routing_compact_drag_release(double x, double y) {
                    ports[k].name && (!strcmp(ports[k].name, "CONTROL") ||
                                       !strcmp(ports[k].name, "ENABLE") ||
                                       (!strcmp(ports[k].name, "BYPASS") && !strcmp(item->kind,"toggle"))));
-               if (ports[k].output || !compatible ||
-                   hypot(x - routing_node_x(node) - ports[k].x,
-                         y - routing_node_y(node) - ports[k].y) > routing_pin_radius() + 4.)
+               /* The shared port-distance test above already handles
+                * the whole visible socket, not only its anchor point. */
+               if (ports[k].output || ports[k].disabled || !compatible)
                   continue;
                rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
                if (info.kind == 'F' && ports[k].name && !strcmp(ports[k].name,"BYPASS")) {

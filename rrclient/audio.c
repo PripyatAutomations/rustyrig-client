@@ -10475,7 +10475,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                      continue;
                   }
                   gboolean tx = !strcmp(direction, "tx");
-                  g_snprintf(node->rig, sizeof(node->rig), "%s-%u %s", modems[m].engine, slot, tx ? "TX / PTT" : "RX");
+                  /* Keep modemN.rx/tx as immutable graph identities.
+                   * The human-facing suffix counts instances of this
+                   * engine, not slots occupied by unrelated modems. */
+                  unsigned instance = 1;
+                  for (size_t other = 0; other < modem_count; other++) {
+                     if (modems[other].slot < slot &&
+                         !strcmp(modems[other].engine, modems[m].engine))
+                        instance++;
+                  }
+                  g_snprintf(node->rig, sizeof(node->rig), "%s-%u %s",
+                             modems[m].engine, instance, tx ? "TX / PTT" : "RX");
                   node->rate_hz = modems[m].input_rate_hz ? modems[m].input_rate_hz : 16000;
                   node->channels = 1;
                   node->sample_format = RR_PCM_S16LE;

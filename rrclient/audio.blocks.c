@@ -3275,7 +3275,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
    } else if (r->action == 'C') {
       if ((u->info.kind != 'G' && u->info.kind != 'S' && u->info.kind != 'W' && u->info.kind != 'D' && u->info.kind != 'N' && u->info.kind != 'C' &&
-           u->info.kind != 'V' && u->info.kind != 'F') ||
+           u->info.kind != 'V' && u->info.kind != 'F' &&
+           u->info.kind != 'Z' && u->info.kind != 'J') ||
           !memchr(r->source, 0, sizeof(r->source)) ||
           (r->source[0] && !g_str_has_prefix(r->source, "control.") && !g_str_has_prefix(r->source, "proc.utility."))) {
          return;

@@ -27,7 +27,7 @@ grep -Fq 'if (row) *row = output - 1;' "$src"
 grep -Fq 'const gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1]' "$src" ||
    grep -Fq 'gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1]' "$src"
 grep -Fq 'last_row = MAX(last_row, row);' "$src"
-grep -Fq '270. + 30. * (last_row + 1)' "$src"
+grep -Fq '200. + 30. * (last_row + 1)' "$src"
 
 # The PCM switch may save a cable from an inactive SDR at a supported
 # native rate, without inventing an implicit downstream converter.
@@ -46,4 +46,12 @@ if grep -A 10 "if (info.kind == 'Z') {" "$src" | grep -Eq '(face|nodes\[i\])\.tr
     echo 'FAIL: Output Switch uses trunk faceplate bands' >&2
     exit 1
 fi
-echo 'PASS: opaque screenshot export and separate PCM switch faceplate'
+# The switch's input anchors must lie on its left edge.
+grep -Fq '.output = FALSE, .x = 0., .y = 146.' "$src"
+grep -Fq '.output = FALSE, .x = 0., .y = 190.' "$src"
+# Core C binding must include the two multiway classes.
+grep -Fq "u->info.kind != 'Z' && u->info.kind != 'J') ||" rrclient/audio.blocks.c
+grep -Fq 'round(CLAMP(control->effect_value,0.,10.) * choices / 10.)' "$src"
+grep -Fq 'value = CLAMP(value, 0., (double)choices) * 10. / choices;' "$src"
+grep -Fq 'modems[other].slot < slot' rrclient/audio.c
+echo 'PASS: switch input geometry, CV selection and engine-relative modem labels'
