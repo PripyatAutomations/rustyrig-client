@@ -8,6 +8,66 @@
 
 srvgpio_model_t srvgpio_model;
 
+guint srvgpio_controller_index(const char *chip) {
+   if (!chip || !*chip || !srvgpio_model.blocks) return G_MAXUINT;
+   guint result=0;
+   for (guint i=0;i<srvgpio_model.blocks->len;i++) {
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+      gboolean first=TRUE;
+      for(guint j=0;j<i;j++) {
+         const srvgpio_block_t *previous=g_ptr_array_index(srvgpio_model.blocks,j);
+         if (!strcmp(b->chip,previous->chip)) { first=FALSE; break; }
+      }
+      if (!first) continue;
+      if (!strcmp(b->chip,chip)) return result;
+      result++;
+   }
+   return G_MAXUINT;
+}
+guint srvgpio_controller_count(void) {
+   if (!srvgpio_model.blocks) return 0;
+   guint result=0;
+   for(guint i=0;i<srvgpio_model.blocks->len;i++) {
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+      if (srvgpio_controller_index(b->chip)==result) result++;
+   }
+   return result;
+}
+const char *srvgpio_controller_chip(guint controller) {
+   if(!srvgpio_model.blocks) return NULL;
+   for(guint i=0;i<srvgpio_model.blocks->len;i++) {
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+      if(srvgpio_controller_index(b->chip)==controller) return b->chip;
+   }
+   return NULL;
+}
+guint srvgpio_controller_lines(guint controller) {
+   const char *chip=srvgpio_controller_chip(controller);
+   guint total=0;
+   for(guint i=0;chip && srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+      if(!strcmp(b->chip,chip)) total++;
+   }
+   return total;
+}
+const srvgpio_block_t *srvgpio_controller_line(guint controller,guint line_index) {
+   const char *chip=srvgpio_controller_chip(controller);
+   for(guint i=0;chip && srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+      if(strcmp(b->chip,chip)) continue;
+      if (!line_index--) return b;
+   }
+   return NULL;
+}
+void srvgpio_controller_move(guint controller,double x,double y) {
+   const char *chip=srvgpio_controller_chip(controller);
+   for(guint i=0;chip && srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
+      srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
+      if(!strcmp(b->chip,chip) && !strcmp(b->source,"routing")) {
+         b->x=x;b->y=y;b->moved=TRUE;
+      }
+   }
+}
 void srvgpio_model_ensure(void) {
    if (!srvgpio_model.chips) srvgpio_model.chips=g_ptr_array_new_with_free_func(g_free);
    if (!srvgpio_model.lines) srvgpio_model.lines=g_ptr_array_new_with_free_func(g_free);
