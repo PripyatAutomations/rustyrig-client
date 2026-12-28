@@ -10233,6 +10233,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                               : "FAILED — TX mixer unavailable")
                                          : n->health == RR_AG_STOPPED ? "Inactive — saved routing retained"
                                          : n->health == RR_AG_STARTING ? "Opening audio device"
+                                         : n->health == RR_AG_FAILED &&
+                                           g_str_has_prefix(n->id, "proc.utility.") ?
+                                             "MISSING — loadable processor unavailable; saved block and wires retained"
                                          : n->health == RR_AG_FAILED ? "Audio device failed"
                                          : routing_modem_slot_id(n->id) ? "" : format_details[i],
                                .failed = n->health == RR_AG_FAILED,
