@@ -66,6 +66,8 @@ typedef struct {
    double center_lat, center_lon;
    gdouble zoom, pan_x, pan_y, render_offset_x;
    double label_scale; /* User preference, independent of geographic zoom. */
+   double font_boost; /* GTK logical HiDPI font scaling; 1 on standard DPI. */
+   GtkCssProvider *decode_css;
    guint label_size_save_source;
    gboolean dragging;
    gdouble drag_x, drag_y;
@@ -190,7 +192,28 @@ static void map_watch_event(const char *event,const char *data,
 #define MAP_LABEL_MIN 75
 #define MAP_LABEL_MAX 250
 static double map_label_font(const MapView *v, double points) {
-   return points * CLAMP(v->label_scale, .75, 2.50);
+   return points * CLAMP(v->label_scale, .75, 2.50) * MAX(1.,v->font_boost);
+}
+/* Cairo uses logical coordinates; do not multiply blindly by the device
+ * scale (GTK already scales the draw surface). Honor fractional text DPI,
+ * and add a modest boost if the backend reports integer HiDPI only. */
+static double map_font_dpi_boost(GtkWidget *widget) {
+   if(!widget)return 1.;
+   gint dpi=-1;
+   GtkSettings *settings=gtk_widget_get_settings(widget);
+   if(settings)g_object_get(settings,"gtk-xft-dpi",&dpi,NULL);
+   const double ratio=dpi>0?(double)dpi/(1024.*96.):1.;
+   return CLAMP(MAX(ratio,gtk_widget_get_scale_factor(widget)>1?1.2:1.),1.,1.8);
+}
+static void map_decode_font_apply(MapView *v,gboolean attach) {
+   if(!v->decodes_view)return;
+   if(!v->decode_css)v->decode_css=gtk_css_provider_new();
+   char css[128];
+   const guint pct=(guint)lround(100.*CLAMP(v->label_scale, .75, 2.50)*MAX(1.,v->font_boost));
+   g_snprintf(css,sizeof(css),"textview { font-size: %u%%; }",pct);
+   gtk_css_provider_load_from_data(v->decode_css,css,-1,NULL);
+   if(attach)gtk_style_context_add_provider(gtk_widget_get_style_context(v->decodes_view),
+      GTK_STYLE_PROVIDER(v->decode_css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 static gboolean map_label_size_save(gpointer data) {
    MapView *v = data;
@@ -209,6 +232,7 @@ static void map_label_size_changed(GtkRange *range, gpointer data) {
    if (v->label_size_save_source) g_source_remove(v->label_size_save_source);
    v->label_size_save_source = g_timeout_add(250, map_label_size_save, v);
    if (v->canvas) gtk_widget_queue_draw(v->canvas);
+   map_decode_font_apply(v,FALSE);
 }
 #define MAP_USER_MARKER_LIMIT 512
 static void map_user_markers_save(void) {
@@ -1650,6 +1674,11 @@ static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
    /* Read the current GTK style at draw time as well; changing themes while
     * the map tab is hidden must still update on the next exposure. */
    map_palette_refresh(widget);
+   const double dpi=map_font_dpi_boost(widget);
+   if(fabs(dpi-v->font_boost)>.001) {
+      v->font_boost=dpi;
+      map_decode_font_apply(v,FALSE);
+   }
    const double period = w * v->zoom;
    if (v->center_pending) {
       v->pan_x = -v->center_lon / 360. * period;
@@ -3434,6 +3463,8 @@ void rr_gtk_map_show(void) {
    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(v->decodes_view), FALSE);
    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(v->decodes_view), GTK_WRAP_WORD_CHAR);
    gtk_text_view_set_monospace(GTK_TEXT_VIEW(v->decodes_view), TRUE);
+   v->font_boost=map_font_dpi_boost(v->canvas);
+   map_decode_font_apply(v,TRUE);
    gtk_widget_set_tooltip_text(v->decodes_view, "Last 80 decodes matching the selected CQ and location filters. "
                                                 "Age is in minutes; SNR is only shown when measured by the decoder.");
    gtk_container_add(GTK_CONTAINER(feed_scroll), v->decodes_view);
@@ -3459,6 +3490,10 @@ void rr_gtk_map_show(void) {
 }
 void rr_gtk_map_shutdown(void) {
    MapView *v = &map_view;
+   if (v->decode_css) {
+      g_object_unref(v->decode_css);
+      v->decode_css=NULL;
+   }
    if (v->label_size_save_source) {
       g_source_remove(v->label_size_save_source);
       map_label_size_save(v);
