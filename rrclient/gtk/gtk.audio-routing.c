@@ -11910,6 +11910,7 @@ static gboolean routing_block_removable(const char *id) {
    }
    return FALSE;
 }
+static void routing_open_block_properties(const char *id);
 static void routing_block_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "routing-block-id");
@@ -12028,39 +12029,7 @@ static void routing_block_action(GtkMenuItem *item, gpointer unused) {
       return;
    }
    if (action == 0) {
-      gchar *details = NULL;
-
-      for (guint i = 0; i < routing_serial_count; i++) {
-         const routing_serial_node_t *n = &routing_serial_nodes[i];
-
-         if (n->modem || strcmp(n->id, id)) {
-            continue;
-         }
-         const char *path = routing_serial_full_path(n);
-         details = g_strdup_printf("Remote resource: %s\nConnection profile: %s\nRig: %s", *path ? path : "Identity unavailable", n->profile, n->rig);
-         break;
-      }
-
-      if (!details && graph_snapshot) {
-         for (guint i = 0; i < graph_snapshot->node_count; i++) {
-            const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-
-            if (strcmp(id, n->id)) {
-               continue;
-            }
-            details = g_strdup_printf("Channels: %u\nSample rate: %u Hz\n%s", (unsigned)n->channels, (unsigned)n->rate_hz,
-                                      n->read_only ? "Read-only node" : "Editable node");
-            break;
-         }
-      }
-      GtkWidget *top = gtk_widget_get_toplevel(graph_canvas);
-      GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                                 GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s", id);
-      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", details ? details : "No additional properties available");
-      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
-      gtk_widget_destroy(dialog);
-      g_free(details);
-
+      routing_open_block_properties(id);
       return;
    }
 
@@ -13031,6 +13000,17 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
          return TRUE;
       }
       routing_block_menu_items(menu, n->id);
+      /* Common actions below already add the canonical Properties item. */
+      GList *items = gtk_container_get_children(GTK_CONTAINER(menu));
+      for (GList *it = items; it; it = it->next) {
+         GtkWidget *entry = it->data;
+         if (g_object_get_data(G_OBJECT(entry), "routing-block-id") &&
+             !GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(entry), "routing-block-action"))) {
+            gtk_widget_destroy(entry);
+            break;
+         }
+      }
+      g_list_free(items);
       if (g_str_has_prefix(n->id, "meter.voltage.")) {
          routing_meter_disconnect_item(menu, n->id);
       }
@@ -16242,12 +16222,21 @@ static void routing_open_block_properties(const char *id) {
        slot && rr_audio_utility_get(slot, &info)) {
       if (info.kind == 'E') routing_listener_dialog(slot);
       else if (info.kind == 'P') routing_selector_dialog(slot);
-      else if (info.kind == 'W' || info.kind == 'D') routing_ab_switch_dialog(slot);
-      else if (info.kind == 'Z' || info.kind == 'J') routing_multiway_switch_dialog(slot);
+      /* Route selection is a separate face/menu action. Properties
+       * exposes the clock and other actual module configuration. */
       else routing_utility_dialog(info.kind, slot);
       return;
    }
-   gtk_block_properties_dialog(id, graph_canvas);
+   if (g_str_has_prefix(id, "control.") || g_str_has_prefix(id, "osc.")) {
+      GtkWidget *proxy = gtk_menu_item_new();
+      g_object_set_data_full(G_OBJECT(proxy), "routing-block-id", g_strdup(id), g_free);
+      routing_block_action(GTK_MENU_ITEM(proxy), NULL);
+      gtk_widget_destroy(proxy);
+      return;
+   }
+   char *stable_id = g_strdup(id);
+   gtk_block_properties_dialog(stable_id, graph_canvas);
+   g_free(stable_id);
 }
 /* Property editors are supplied by the shared provider registry.
  * Canvas tape labels are view metadata, not DSP/device parameters. */
@@ -16423,8 +16412,16 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id", g_strdup(target), g_free);
       rr_block_property_binding_t binding={0};
-      gtk_widget_set_sensitive(properties,rr_block_property_resolve(target,&binding) ||
-         g_str_has_prefix(target,"meter.voltage."));
+      unsigned utility_slot = 0;
+      char extra = 0;
+      rr_audio_utility_info_t utility = {0};
+      const gboolean utility_properties =
+         sscanf(target, "proc.utility.%u%c", &utility_slot, &extra) == 1 &&
+         rr_audio_utility_get(utility_slot, &utility);
+      gtk_widget_set_sensitive(properties,utility_properties ||
+         rr_block_property_resolve(target,&binding) ||
+         g_str_has_prefix(target,"meter.voltage.") ||
+         g_str_has_prefix(target,"control.") || g_str_has_prefix(target,"osc."));
       g_signal_connect(properties, "activate", G_CALLBACK(routing_context_properties), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
       GtkWidget *label=gtk_menu_item_new_with_label("Block Label");
@@ -22462,7 +22459,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    GtkWidget *note =
       gtk_label_new(kind == 'F' ?
          "Beep Buster accepts native HQ mono PCM; Auto tracks its wired source. No implicit TX or PTT." :
-         clocked ? "PCM clock is selected at creation. No implicit TX or PTT." :
+         kind == 'Z' ? "Auto follows the wired input clock. Fixed clocks require compatible PCM. No implicit TX or PTT." :
+         clocked ? "PCM clock is selected in Properties. No implicit TX or PTT." :
                    "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
    gtk_grid_attach(GTK_GRID(grid), note, 0, row, 2, 1);
    gtk_widget_show_all(body);
