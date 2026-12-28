@@ -36,4 +36,12 @@ grep -Fq 'strchr("MTEPJ",u->info.kind)' "$src"
 grep -Fq 'audio_local_rx_reclock_group(outputs,count,rate)' "$src"
 grep -Fq 'audio_pcm_source_epoch_begin();' "$src"
 grep -Fq 'audio_pcm_source_epoch_end();' "$src"
+# Auto mixers choose the highest native clock among connected inputs;
+# they must preserve this setting across property edits and profile restore.
+grep -Fq 'static unsigned util_mixer_auto_rate(' "$src"
+grep -Fq 'rate=MAX(rate,offered)' "$src"
+grep -Fq 'util_mixer_rate_set(slot,0.f)' "$src"
+grep -Fq 'strchr("MTEPJ",kind[0])' "$src"
+grep -Fq 'strchr("MTEPJ",u->info.kind)' "$src"
+grep -Fq 'Auto (highest connected input clock)' rrclient/gtk/gtk.audio-routing.c
 echo 'PASS: one native-rate utility executor with thread-local recursion'
