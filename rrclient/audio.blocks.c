@@ -2228,6 +2228,15 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
    pb_switch_lease[slot-1]=candidate;
    pb_switch_instance[slot-1]=instance;
    u->info.rate_hz=rate;
+   /* Auto's old input converter was staged for the former clock.
+    * Once the group publishes its native producer rate, retire that
+    * converter and its synthetic graph node without touching saved wires. */
+   g_mutex_lock(&u->input_src_lock);
+   rr_ag_rate_transition_t *old_converter=u->input_src[0];
+   u->input_src[0]=NULL;
+   u->input_src_rate[0]=0;
+   g_mutex_unlock(&u->input_src_lock);
+   rr_audio_graph_rate_transition_free(old_converter);
    const rrpb_pcm_multiport_api_v1_t *old_api=rrpb_lease_multiport(old_lease);
    if (old_api && old_instance) old_api->destroy(old_instance);
    rrpb_lease_release(old_lease);
