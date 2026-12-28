@@ -32,6 +32,7 @@
 typedef struct {
    char uuid[40], grid[9], name[128], callsign[32], note[1024];
    double lat, lon;
+   gint64 created_at, last_decoded_at;
    GdkRGBA color;
 } MapUserMarker;
 typedef struct {
@@ -221,6 +222,8 @@ static void map_user_markers_save(void) {
       g_key_file_set_string(key, m->uuid, "name", m->name);
        g_key_file_set_string(key, m->uuid, "callsign", m->callsign);
        g_key_file_set_string(key, m->uuid, "note", m->note);
+      g_key_file_set_int64(key,m->uuid,"created_at",m->created_at);
+      g_key_file_set_int64(key,m->uuid,"last_decoded_at",m->last_decoded_at);
       g_key_file_set_double(key, m->uuid, "lat", m->lat);
       g_key_file_set_double(key, m->uuid, "lon", m->lon);
       char *color = gdk_rgba_to_string(&m->color);
@@ -262,6 +265,8 @@ static void map_user_markers_load(void) {
             g_strlcpy(m->grid,has_grid?grid:"",sizeof(m->grid));
             g_strlcpy(m->callsign,call?call:"",sizeof(m->callsign));
             g_strlcpy(m->note,note?note:"",sizeof(m->note));
+            m->created_at=g_key_file_get_int64(key,groups[i],"created_at",NULL);
+            m->last_decoded_at=g_key_file_get_int64(key,groups[i],"last_decoded_at",NULL);
             g_strlcpy(m->name, name && *name ? name : grid, sizeof(m->name));
             m->lat = has_grid?bounds.lat:lat;
             m->lon = has_grid?bounds.lon:lon;
@@ -337,6 +342,7 @@ static gboolean map_user_marker_add(const char *grid, rr_map_bounds_t *out) {
    g_strlcpy(m->name, m->grid, sizeof(m->name));
    m->lat = bounds.lat;
    m->lon = bounds.lon;
+   m->created_at=(gint64)time(NULL);
    gdk_rgba_parse(&m->color, "#ffcc44");
    g_ptr_array_add(map_view.user_markers, m);
    map_user_markers_save();
