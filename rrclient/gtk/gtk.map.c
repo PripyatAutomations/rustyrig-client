@@ -3419,7 +3419,7 @@ void rr_gtk_map_init(void) {
    if(layer){v->saved_markers=strcmp(layer,"0")!=0;g_free(layer);}
    map_layers_load(v);
    map_aurora_load_cache(v);
-   v->aurora_refresh=g_timeout_add_seconds(900,map_aurora_refresh,NULL);
+   v->aurora_refresh=g_timeout_add_seconds(60,map_aurora_refresh,NULL);
    (void)map_aurora_refresh(NULL);
    v->legend_visible = FALSE;
    v->legend_corner = 1;
