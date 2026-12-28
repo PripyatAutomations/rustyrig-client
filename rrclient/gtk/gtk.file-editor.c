@@ -1806,6 +1806,13 @@ GtkWidget *init_config_tab(void) {
       }
    }
 
+   GtkWidget *btn_api_keys = config_action_button("API Keys",
+      "dialog-password-symbolic",
+      "Manage all external service credentials in the private local key store");
+   g_signal_connect_swapped(btn_api_keys,"clicked",
+      G_CALLBACK(rrclient_cfg_api_keys_show),nw);
+   gtk_box_pack_start(GTK_BOX(buttons),btn_api_keys,FALSE,FALSE,0);
+
    GtkWidget *btn_station =
       config_action_button("Station Location", "mark-location-symbolic", "Edit station callsign and Maidenhead grid; an empty grid follows the active rig");
    g_signal_connect_swapped(btn_station, "clicked", G_CALLBACK(rr_gtk_map_station_settings_show), NULL);
