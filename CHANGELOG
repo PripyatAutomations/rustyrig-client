@@ -8,6 +8,9 @@ rustyrig-fw (1.2.0) testing; urgency=medium
   * Refresh graph health after native module hot reload and reactivation.
   * Centralize the utility module catalog used by creation, handoff,
     recovery and graph-health reporting.
+  * Stage module-backed generator sample-rate changes under the PCM source
+    epoch and TX-safe graph barrier while retaining block IDs and wiring.
+  * Guard in-place generator rate swaps in the native utility regression check.
 
  -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 28 Dec 2026 10:16:39 +0000
 
