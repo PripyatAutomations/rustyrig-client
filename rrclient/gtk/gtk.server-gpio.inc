@@ -145,7 +145,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    gtk_grid_set_column_spacing(GTK_GRID(grid),9);
    gtk_container_set_border_width(GTK_CONTAINER(grid),12);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),grid,TRUE,TRUE,0);
-   GtkWidget *name=gtk_entry_new(),*chip=gtk_combo_box_text_new(),*line=gtk_combo_box_text_new();
+   GtkWidget *name=gtk_entry_new(),*pin_label=gtk_entry_new(),*chip=gtk_combo_box_text_new(),*line=gtk_combo_box_text_new();
    GtkWidget *output=gtk_check_button_new_with_label("Output (otherwise input)");
    GtkWidget *invert=gtk_check_button_new_with_label("Active-low");
    GtkWidget *safe=gtk_check_button_new_with_label("Safe value = 1");
@@ -207,6 +207,11 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    gtk_grid_attach(GTK_GRID(grid),output,1,3,1,1);
    gtk_grid_attach(GTK_GRID(grid),invert,1,4,1,1);
    gtk_grid_attach(GTK_GRID(grid),safe,1,5,1,1);
+   GtkWidget *alias_title=gtk_label_new("Pin label");
+   gtk_widget_set_halign(alias_title,GTK_ALIGN_START);
+   gtk_grid_attach(GTK_GRID(grid),alias_title,0,9,1,1);
+   gtk_grid_attach(GTK_GRID(grid),pin_label,1,9,1,1);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(pin_label),"e.g. PTT, COS, Fan relay");
    GtkWidget *bias_label=gtk_label_new("Input bias");
    gtk_widget_set_halign(bias_label,GTK_ALIGN_START);
    gtk_grid_attach(GTK_GRID(grid),bias_label,0,6,1,1);
@@ -218,6 +223,7 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    gtk_grid_attach(GTK_GRID(grid),note,0,7,2,1);
    if (existing) {
       gtk_entry_set_text(GTK_ENTRY(name),existing->id);
+      gtk_entry_set_text(GTK_ENTRY(pin_label),existing->pin_label[0]?existing->pin_label:existing->id);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(output),existing->output);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(invert),existing->active_low);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(safe),existing->safe);
@@ -236,13 +242,28 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
       gtk_widget_set_sensitive(bias,FALSE);
    }
    gtk_widget_show_all(dialog);
-   if (gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_OK && !existing) {
+   const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
+   if (response==GTK_RESPONSE_OK && existing && !strcmp(existing->source,"routing")) {
+      const char *alias=gtk_entry_get_text(GTK_ENTRY(pin_label));
+      if (alias && *alias && strcmp(alias,existing->pin_label)) {
+         dict *arg=dict_new();
+         dict_add(arg,"name",existing->id);
+         dict_add(arg,"pin_label",alias);
+         char *json=dict2json(arg);
+         if (!srvgpio_send("gpio-pin-label",json))
+            audio_status_set("GPIO pin label update not sent");
+         free(json);dict_free(arg);
+      }
+   } else if (response==GTK_RESPONSE_OK && !existing) {
       const char *id=gtk_entry_get_text(GTK_ENTRY(name));
       const char *path=gtk_combo_box_get_active_id(GTK_COMBO_BOX(chip));
       const char *offset=gtk_combo_box_get_active_id(GTK_COMBO_BOX(line));
       if (id && *id && path && offset) {
          dict *arg=dict_new();
          dict_add(arg,"name",id);
+         /* The stable id is independent of the operator-facing name. */
+         const char *alias=gtk_entry_get_text(GTK_ENTRY(pin_label));
+         if (alias && *alias) dict_add(arg,"pin_label",alias);
          dict_add(arg,"chip",path);
          dict_add(arg,"offset",offset);
          dict_add(arg,"device_class",klass?klass:"gpio");
