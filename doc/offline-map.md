@@ -272,9 +272,20 @@ The current client adapter reads the validated NOAA coordinates from
 `https://services.swpc.noaa.gov/json/ovation_aurora_latest.json`.
 It keeps the last good response in
 `$XDG_CACHE_HOME/rustyrig/maps/ovation-aurora.json`, and displays cached
-data when offline. The client polls at most once per 15 minutes when
-the layer is enabled, with a 20-second network timeout and a 4 MiB payload
-limit. Bad responses never replace the previous valid cache.
+data when offline. The aurora row in **Layers & Filters** has an editable
+minimum refresh interval (15–1440 minutes, default 15), stored in client.db
+under `map.layers.refresh.v1`. The client checks eligibility each minute,
+but never starts another fetch before that minimum has elapsed since the
+previous attempt (including failed attempts) or a recent validated cache.
+Only enabled remote layers fetch; offline Natural Earth, Maidenhead, and
+event-driven layers are labeled **Local** rather than polling upstream.
+Network requests have a 20-second timeout and a 4 MiB payload limit.
+Bad responses never replace the previous valid cache.
+
+The refresh setting controls a *minimum*, not a guarantee: service outages,
+suspension, server-side limits, or unchanged upstream data may defer updates.
+Future network layers should use the same per-source persisted refresh
+contract, with provider-defined lower bounds and a shared server cache.
 
 ### Server-cache contract (planned; not yet served)
 
