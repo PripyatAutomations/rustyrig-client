@@ -608,14 +608,14 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
    for(size_t i=0;i<MIN(count,G_N_ELEMENTS(streams));i++) {
       if(strcmp(streams[i].id,source)) continue;
       if(!strcmp(streams[i].server,"Local")) {
-         const char *vfo=strrchr(streams[i].uuid,'_');
+         const char *vfo_suffix=strrchr(streams[i].uuid,'_');
          uint64_t hz=0;
-         if(vfo && vfo[1]>='a' && vfo[1]<='z' && !vfo[2] &&
-            rrclient_local_bridge_state_vfo((char)g_ascii_toupper(vfo[1]),&hz,NULL))
-            {
-               if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
-               return hz;
-            }
+         if(vfo_suffix && vfo_suffix[1]>='a' && vfo_suffix[1]<='z' &&
+            !vfo_suffix[2] &&
+            rrclient_local_bridge_state_vfo((char)g_ascii_toupper(vfo_suffix[1]),&hz,NULL)) {
+            if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
+            return hz;
+         }
       }
       if(!streams[i].uuid[0]) return 0;
       if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
