@@ -2513,6 +2513,49 @@ failed:
    return false;
 }
 
+/* Replace a group of mono source clocks as one engine transaction.
+ * Multi-outlet patchbay blocks must never expose mixed old/new rates when
+ * one outlet refuses migration. Caller has quiesced its PCM producer and
+ * holds the source epoch through module publication. */
+bool audio_local_rx_reclock_group(const char *const *ids, unsigned count,
+                                  unsigned rate) {
+   if (!ids || !count || count > RR_AUDIO_SWITCH_OUTPUT_MAX + 1 ||
+       (rate != 16000 && rate != 44100 && rate != 48000))
+      return false;
+   rr_pcm_stream_format_t formats[RR_AUDIO_SWITCH_OUTPUT_MAX + 1] = {{0}};
+   rr_audio_utility_rate_plan_t *plans[RR_AUDIO_SWITCH_OUTPUT_MAX + 1] = {0};
+   bool ok = false;
+   g_rec_mutex_lock(&rx_source_epoch_lock);
+   rr_audio_engine_t *source = audio_stream_engine(ids[0]);
+   rr_audio_engine_t *target = rate == 16000 ? rx_engine : hq_engine;
+   if (!source || !target) goto done;
+   for (unsigned i = 0; i < count; i++) {
+      if (!ids[i] || !*ids[i] || audio_stream_engine(ids[i]) != source)
+         goto done;
+      for (unsigned j = 0; j < i; j++) {
+         if (!strcmp(ids[i], ids[j]))
+            goto done;
+      }
+      formats[i] = (rr_pcm_stream_format_t){rate,1,RR_PCM_S16LE};
+      plans[i] = rr_audio_utility_rate_plan_prepare(ids[i], &formats[i]);
+      if (!plans[i]) goto done;
+   }
+   ok = rr_audio_engine_migrate_streams_formats(source, target, ids,
+                                                formats, count);
+   if (ok) {
+      for (unsigned i = 0; i < count; i++)
+         rr_audio_utility_rate_plan_commit(plans[i]);
+   }
+done:
+   for (unsigned i = 0; i < count; i++)
+      rr_audio_utility_rate_plan_free(plans[i]);
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
+   if (ok) {
+      for (unsigned i = 0; i < count; i++)
+         rr_audio_utility_source_format_changed(ids[i], &formats[i]);
+   }
+   return ok;
+}
 void audio_pcm_source_epoch_begin(void) {
    g_rec_mutex_lock(&rx_source_epoch_lock);
 }
