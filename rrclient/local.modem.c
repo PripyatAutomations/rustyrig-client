@@ -564,34 +564,57 @@ static void modem_inventory_rehash(const char *event, const char *data, rrconn_t
 }
 
 /* Resolve RF tuning in the core event domain, never from GTK. Stream UUIDs refer to remote VFO resources; local SDRs use the VFO letter. */
-static uint64_t decoder_source_frequency(const char *source) {
-   if (!source || !*source) {
+/* Resolve the dial frequency from the *actual* connected decoder source.
+ * Modems can receive an output-switch lane or an inline DSP block rather
+ * than the original room/SDR source. Follow that graph path, never borrow
+ * the currently selected VFO from an unrelated rig. */
+static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth) {
+   if (!source || !*source || depth>8) return 0;
+   if (g_str_has_prefix(source,"local.sdr.") &&
+       source[10]>='A' && source[10]<='Z' && !source[11]) {
+      uint64_t hz=0;
+      return rrclient_local_bridge_state_vfo(source[10],&hz,NULL) ? hz : 0;
+   }
+   unsigned slot=0,output=0;
+   char extra=0;
+   if (sscanf(source,"proc.utility.%u.N%u%c",&slot,&output,&extra)==2 &&
+       output>=1 && output<=RR_AUDIO_SWITCH_OUTPUT_MAX) {
+      rr_audio_utility_info_t info={0};
+      char upstream[64]={0};
+      if (rr_audio_utility_get(slot,&info) && info.kind=='Z' &&
+          rr_audio_utility_input(slot,upstream,sizeof(upstream)) &&
+          strcmp(upstream,source))
+         return decoder_source_frequency_chain(upstream,depth+1);
       return 0;
    }
-
-   if (g_str_has_prefix(source, "local.sdr.") && source[10] >= 'A' && source[10] <= 'Z' && !source[11]) {
-      uint64_t hz = 0;
-
-      return rrclient_local_bridge_state_vfo(source[10], &hz, NULL) ? hz : 0;
+   if (sscanf(source,"proc.utility.%u%c",&slot,&extra)==1 && slot) {
+      char upstream[64]={0};
+      if (rr_audio_utility_input(slot,upstream,sizeof(upstream)) &&
+          upstream[0] && strcmp(upstream,source))
+         return decoder_source_frequency_chain(upstream,depth+1);
    }
-   struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS] = {0};
-   size_t count = audio_rx_streams(streams, G_N_ELEMENTS(streams));
-
-   for (size_t i = 0; i < MIN(count, G_N_ELEMENTS(streams)); i++) {
-      if (strcmp(streams[i].id, source) || !streams[i].uuid[0]) {
-         continue;
+   struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS]={0};
+   const size_t count=audio_rx_streams(streams,G_N_ELEMENTS(streams));
+   for(size_t i=0;i<MIN(count,G_N_ELEMENTS(streams));i++) {
+      if(strcmp(streams[i].id,source)) continue;
+      if(!strcmp(streams[i].server,"Local")) {
+         const char *vfo=strrchr(streams[i].uuid,'_');
+         uint64_t hz=0;
+         if(vfo && vfo[1]>='a' && vfo[1]<='z' && !vfo[2] &&
+            rrclient_local_bridge_state_vfo((char)g_ascii_toupper(vfo[1]),&hz,NULL))
+            return hz;
       }
-      const dict *frequency = rrclient_object_property(streams[i].uuid, "frequency");
-
-      if (!frequency || !dict_get_bool((dict *)frequency, "property.known", false)) {
+      if(!streams[i].uuid[0]) return 0;
+      const dict *frequency=rrclient_object_property(streams[i].uuid,"frequency");
+      if(!frequency || !dict_get_bool((dict *)frequency,"property.known",false))
          return 0;
-      }
-      long hz = dict_get_long((dict *)frequency, "property.value", 0);
-
-      return hz > 0 ? (uint64_t)hz : 0;
+      const long hz=dict_get_long((dict *)frequency,"property.value",0);
+      return hz>0 ? (uint64_t)hz : 0;
    }
-
    return 0;
+}
+static uint64_t decoder_source_frequency(const char *source) {
+   return decoder_source_frequency_chain(source,0);
 }
 
 /* Whole-token matching, independent of GTK and active Terminal tabs. */
