@@ -9040,6 +9040,24 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             const gint dst_pin = input ? pin : graph_drag_channel;
             const rr_ag_view_node_t *producer = &graph_snapshot->nodes[src];
             unsigned slot = 0;
+            const rr_ag_view_node_t *consumer = &graph_snapshot->nodes[dst];
+            /* Numbered output streams are independent mono producers.
+             * Bind the actual Nn stream before any parent utility planner
+             * can interpret its slot prefix as an ordinary DSP output. */
+            if (routing_switch_outlet(producer->id, NULL, NULL) &&
+                (!strcmp(consumer->id, "local.mix.rx.lq") ||
+                 !strcmp(consumer->id, "local.mix.rx.hq"))) {
+               if (src_pin != 0 || dst_pin < 0 || dst_pin > 1 ||
+                   routing_trunk_port_signal(src, src_pin, FALSE, NULL) != RR_SIGNAL_PCM ||
+                   routing_trunk_port_signal(dst, dst_pin, TRUE, NULL) != RR_SIGNAL_PCM ||
+                   !routing_source_can_feed_mix(producer, consumer->id))
+                  return FALSE;
+               graph_drag_dest_channel = dst_pin;
+               *source_index = src;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
             if (routing_modem_slot(&graph_snapshot->nodes[dst], &slot) &&
                 routing_trunk_port_signal(dst, dst_pin, TRUE, NULL) == RR_SIGNAL_PCM) {
                if (routing_trunk_port_signal(src, src_pin, FALSE, NULL) != RR_SIGNAL_PCM ||
@@ -9190,9 +9208,12 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
          unsigned upstream = 0;
          rr_audio_utility_info_t upstream_info;
-         if (sscanf(other->id, "proc.utility.%u", &upstream) == 1 && rr_audio_utility_get(upstream, &upstream_info)) {
+         char upstream_tail = 0;
+         if (routing_switch_outlet(other->id, NULL, NULL) ||
+             (sscanf(other->id, "proc.utility.%u%c", &upstream, &upstream_tail) == 1 &&
+              rr_audio_utility_get(upstream, &upstream_info))) {
             guint n = 0;
-            const rr_gtk_graph_port_t *p = routing_utility_ports(upstream_info.kind, upstream, &n);
+            const rr_gtk_graph_port_t *p = routing_face_ports(other, &n);
             const rr_gtk_graph_port_t *out = rr_gtk_graph_find_port(p, n, TRUE, utility_boolean ? RR_GTK_GRAPH_SIGNAL_BOOLEAN : RR_GTK_GRAPH_SIGNAL_AUDIO, 0);
             if (out) {
                px = routing_node_x(other) + out->x;
@@ -9265,7 +9286,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
          unsigned slot = 0;
          rr_audio_utility_info_t info;
-         if (sscanf(origin_node->id, "proc.utility.%u", &slot) != 1 || !rr_audio_utility_get(slot, &info)) {
+         char tail = 0;
+         if (sscanf(origin_node->id, "proc.utility.%u%c", &slot, &tail) != 1 ||
+             !rr_audio_utility_get(slot, &info) || info.kind == 'Z') {
             continue;
          }
          const char *bus = info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
@@ -9467,9 +9490,12 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       if (graph_drag_mixer && g_str_has_prefix(n->id, "proc.utility.")) {
          rr_audio_utility_info_t info;
          unsigned slot = 0;
-         if (sscanf(n->id, "proc.utility.%u", &slot) == 1 && rr_audio_utility_get(slot, &info)) {
+         char tail = 0;
+         if (routing_switch_outlet(n->id, NULL, NULL) ||
+             (sscanf(n->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+              rr_audio_utility_get(slot, &info))) {
             guint count = 0;
-            const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
+            const rr_gtk_graph_port_t *ports = routing_face_ports(n, &count);
             double closest = G_MAXDOUBLE;
             unsigned ordinal = 0;
             for (guint j = 0; j < count; j++) {
@@ -21098,7 +21124,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    unsigned slot = 0;
    rr_local_modem_request_t modem = {.slot = 0};
 
-   if (g_str_has_prefix(dst, "proc.utility.") && sscanf(dst, "proc.utility.%u", &slot) == 1) {
+   char utility_tail = 0;
+   if (g_str_has_prefix(dst, "proc.utility.") && sscanf(dst, "proc.utility.%u%c", &slot, &utility_tail) == 1) {
       rr_audio_utility_info_t info;
       if (!rr_audio_utility_get(slot, &info)) {
          return FALSE;
@@ -21138,7 +21165,12 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
             routing_compact_save(control);
          }
       }
-   } else if (g_str_has_prefix(src, "proc.utility.") && (!strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq")) && sscanf(src, "proc.utility.%u", &slot) == 1) {
+   } else if (routing_switch_outlet(src, NULL, NULL) && link->kind == RR_AG_NORMAL &&
+              (!strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq"))) {
+      /* Removing one mixer ear must not change SELECT, another numbered
+       * output, or any of this outlet's other downstream subscribers. */
+      graph_set_channel(link->src, channel, FALSE);
+   } else if (g_str_has_prefix(src, "proc.utility.") && (!strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq")) && sscanf(src, "proc.utility.%u%c", &slot, &utility_tail) == 1) {
       rr_audio_utility_info_t info;
       if (!rr_audio_utility_get(slot, &info)) {
          return FALSE;
@@ -26760,6 +26792,10 @@ static void routing_graph_commit_connected_target(gint source_index) {
                                        !strcmp(source,"local.mix.rx.hq") ? 'H' : mask == 3 ? 'S' : mask == 1 ? 'L' : 'R');
             routing_queue();
          }
+      } else if (graph_drag_dest_channel == 2 &&
+                 routing_switch_outlet(src->id, NULL, NULL)) {
+         audio_request_rx_stream_route(src->id, 'S');
+         routing_queue();
       } else if (graph_drag_dest_channel == 2) {
          graph_set_channel((guint)source_index, 0, TRUE);
          graph_set_channel((guint)source_index, 1, TRUE);
