@@ -282,9 +282,11 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
    if (!g_ascii_strcasecmp(d->engine, "sstv")) {
       GtkWidget *meters = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
       GtkWidget *level_label = gtk_label_new("RX level");
-      tab->sstv_level = gtk_level_bar_new_for_interval(-60., 0.);
+      /* GtkLevelBar uses a nonnegative range; shift the displayed dBFS
+       * interval (-60..0) into 0..60 without changing measurements. */
+      tab->sstv_level = gtk_level_bar_new_for_interval(0., 60.);
       gtk_widget_set_size_request(tab->sstv_level, 115, 12);
-      gtk_level_bar_set_value(GTK_LEVEL_BAR(tab->sstv_level), -60.);
+      gtk_level_bar_set_value(GTK_LEVEL_BAR(tab->sstv_level), 0.);
       tab->sstv_level_text = gtk_label_new("Waiting for 16 kHz PCM");
       gtk_label_set_xalign(GTK_LABEL(tab->sstv_level_text), 0.);
       gtk_widget_set_tooltip_text(tab->sstv_level, "Input RMS in dBFS. Aim for a clean signal below clipping; "
@@ -1274,7 +1276,7 @@ static void decode_received(const rr_event_message_t *message, void *unused) {
          if (sscanf(d->line + 11, "%lf %lf %lf %n", &rms, &peak, &clips, &used) == 3 && !d->line[11 + used] && isfinite(rms) && isfinite(peak) &&
              isfinite(clips)) {
             if (tab->sstv_level) {
-               gtk_level_bar_set_value(GTK_LEVEL_BAR(tab->sstv_level), CLAMP(rms, -60., 0.));
+               gtk_level_bar_set_value(GTK_LEVEL_BAR(tab->sstv_level), CLAMP(rms + 60., 0., 60.));
             }
             if (tab->sstv_level_text) {
                const char *quality = clips >= .1 ? "CLIPPING" : peak > -3. ? "Hot" : rms < -42. ? "Very quiet" : rms < -32. ? "Quiet" : "Signal present";
