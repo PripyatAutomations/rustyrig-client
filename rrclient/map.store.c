@@ -240,6 +240,18 @@ bool rr_map_grid_bounds(const char *grid, rr_map_bounds_t *out) {
    *out = (rr_map_bounds_t){.west = lon, .south = lat, .east = lon + dx, .north = lat + dy, .lon = lon + dx / 2., .lat = lat + dy / 2.};
    return true;
 }
+/* FT8/FT4 'RR73' is an end-of-QSO acknowledgement, not a locator.
+ * The same four characters happen to satisfy the Maidenhead grammar
+ * (RR73 -> 175 E, 83 N). Never plot it from a decode; a user-entered
+ * RR73 can still be treated as a real grid through rr_map_grid_bounds. */
+bool rr_map_decode_grid_token(const char *engine,const char *token,rr_map_bounds_t *out) {
+   if(!engine || !token || !out)return false;
+   if((!g_ascii_strcasecmp(engine,"ft8") ||
+       !g_ascii_strcasecmp(engine,"ft4")) &&
+      !g_ascii_strcasecmp(token,"RR73"))
+      return false;
+   return rr_map_grid_bounds(token,out);
+}
 /* This lookup is deliberately separate from decoder spot storage. It reads
  * optional shared map packages but never writes them, and it does not
  * imply that the operator is located at a point within the locator. */
