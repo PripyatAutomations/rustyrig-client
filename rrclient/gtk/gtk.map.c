@@ -1182,7 +1182,7 @@ static gchar *map_drap_cache_path(void) {
 static gboolean map_drap_parse(MapView *v,const gchar *body,gsize len) {
    if(!body || len<1000 || len>MAP_DRAP_MAX_BYTES ||
       !g_str_has_prefix(body,"# DRAP Tabular Values"))return FALSE;
-   gchar **lines=g_strsplit(body,"\\n",-1);
+   gchar **lines=g_strsplit(body,"\n",-1);
    cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,90,90);
    if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
       cairo_surface_destroy(surface);g_strfreev(lines);return FALSE;
