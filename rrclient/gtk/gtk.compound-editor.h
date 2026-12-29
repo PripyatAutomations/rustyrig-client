@@ -957,18 +957,36 @@ static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
    if(!w->writable || !w->draft) return;
-   gchar *id=rr_gtk_compound_ask(w,"Insert Complex Block","Instance ID","child0");
-   if(!id) return;
-   gchar *definition=rr_gtk_compound_ask(w,"Insert Complex Block",
-                                         "Existing definition ID","user.radio.module");
-   gboolean ok=definition && rr_compound_catalog_graph(w->catalog,definition) &&
-      rr_compound_graph_add_instance(w->draft,id,definition);
-   if (ok) {
-      w->modified=TRUE;
-      rr_gtk_compound_refresh(w);
+   /* Suggest an unused stable ID so multiple placements of the same
+    * definition do not immediately collide with the first child0. */
+   guint next=0;
+   for(;;next++) {
+      gchar *candidate=g_strdup_printf("child%u",next);
+      gboolean used=FALSE;
+      for(size_t i=0;i<rr_compound_graph_node_count(w->draft);i++) {
+         rr_compound_node_view_t node;
+         if(rr_compound_graph_node_at(w->draft,i,&node) &&
+            !strcmp(node.instance_id,candidate)) {used=TRUE;break;}
+      }
+      if(!used) {
+         gchar *id=rr_gtk_compound_ask(w,"Insert Complex Block","Instance ID",candidate);
+         g_free(candidate);
+         if(!id) return;
+         gchar *definition=rr_gtk_compound_ask(w,"Insert Complex Block",
+                                               "Existing definition ID","user.radio.module");
+         if(!definition) {g_free(id);return;}
+         gboolean ok=rr_compound_catalog_graph(w->catalog,definition) &&
+            rr_compound_graph_add_instance(w->draft,id,definition);
+         if(ok) {
+            w->modified=TRUE;
+            rr_gtk_compound_refresh(w);
+         } else rr_gtk_compound_alert(w,"Cannot insert compound: check definition and instance IDs");
+         g_free(id);g_free(definition);
+         return;
+      }
+      g_free(candidate);
+      if(next==G_MAXUINT) return;
    }
-   else rr_gtk_compound_alert(w,"Cannot insert compound: check definition and instance IDs");
-   g_free(id);g_free(definition);
 }
 static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
    (void)button;
