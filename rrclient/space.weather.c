@@ -10,7 +10,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { RR_SW_KP, RR_SW_XRAY, RR_SW_COUNT };
+enum { RR_SW_KP, RR_SW_XRAY, RR_SW_SFI, RR_SW_COUNT };
 typedef struct {
    const char *name, *url;
    gsize max_bytes;
@@ -23,7 +23,9 @@ static WeatherFeed feeds[RR_SW_COUNT]={
    {"kp","https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json",
        256*1024,15,0,0,0,0,FALSE,FALSE},
    {"xray","https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json",
-       2*1024*1024,5,0,0,0,0,FALSE,FALSE}
+       2*1024*1024,5,0,0,0,0,FALSE,FALSE},
+   {"sfi","https://services.swpc.noaa.gov/products/summary/10cm-flux.json",
+       64*1024,15,0,0,0,0,FALSE,FALSE}
 };
 static gboolean cache_loaded;
 
@@ -110,13 +112,16 @@ static gboolean parse_feed(const WeatherFeed *feed,const char *data,
             (object_number(p,end,"Kp",&sample) ||
              object_number(p,end,"kp",&sample)) &&
              sample>=0. && sample<=9.;
-      } else {
+      } else if(feed==&feeds[RR_SW_XRAY]) {
          char energy[32]={0};
          candidate=candidate &&
             object_string(p,end,"energy",energy,sizeof(energy)) &&
             !strcmp(energy,"0.1-0.8nm") &&
             object_number(p,end,"flux",&sample) &&
             sample>=1.e-10 && sample<1.e-2;
+      } else {
+         candidate=candidate && object_number(p,end,"flux",&sample) &&
+                   sample>=40. && sample<=500.;
       }
       gint64 when=candidate?utc_timestamp(stamp):0;
       if(when>0 && when>=newest && when<=(gint64)time(NULL)+3600) {
@@ -232,6 +237,7 @@ void rr_space_weather_refresh(guint kp_min_minutes,guint xray_min_minutes) {
    load_cache();
    maybe_refresh(&feeds[RR_SW_KP],kp_min_minutes);
    maybe_refresh(&feeds[RR_SW_XRAY],xray_min_minutes);
+   maybe_refresh(&feeds[RR_SW_SFI],15);
 }
 void rr_space_weather_snapshot(rr_space_weather_snapshot_t *out) {
    if(!out)return;
@@ -246,6 +252,11 @@ void rr_space_weather_snapshot(rr_space_weather_snapshot_t *out) {
    out->xray_flux_w_m2=xray->value;
    out->xray_observed=xray->observed;
    out->xray_fetched=xray->fetched;
+   const WeatherFeed *sfi=&feeds[RR_SW_SFI];
+   out->sfi_valid=sfi->valid;
+   out->sfi_sfu=sfi->value;
+   out->sfi_observed=sfi->observed;
+   out->sfi_fetched=sfi->fetched;
    if(xray->valid) {
       double n=xray->value;
       char cls=n>=1.e-4?'X':n>=1.e-5?'M':
