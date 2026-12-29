@@ -1478,11 +1478,25 @@ static void map_alerts_draw(MapView *v,cairo_t *cr,int width,int height) {
       }
       if(!active || ring.count<4 || ring.first>s->points->len ||
          ring.count>s->points->len-ring.first)continue;
+      /* Unwrap each ring across the date line. Without this, Alaska /
+       * Pacific warnings can fill nearly the entire world map. Keep holes
+       * on the exterior ring's longitude copy. */
+      double previous_lon=0.,polygon_anchor=0.;
+      if(ring.ring && ring.first>=ring.count) {
+         const axe_geojson_position_t p0=g_array_index(s->points,
+                                           axe_geojson_position_t,ring.first-ring.count);
+         polygon_anchor=p0.longitude;
+      }
       for(guint n=0;n<ring.count;n++) {
          const axe_geojson_position_t p=g_array_index(s->points,
                                         axe_geojson_position_t,ring.first+n);
+         double longitude=p.longitude;
+         const double anchor=n?previous_lon:(ring.ring?polygon_anchor:longitude);
+         while(longitude-anchor>180.)longitude-=360.;
+         while(longitude-anchor< -180.)longitude+=360.;
+         previous_lon=longitude;
          double x,y;
-         project(v,p.longitude,p.latitude,width,height,&x,&y);
+         project(v,longitude,p.latitude,width,height,&x,&y);
          if(!n)cairo_move_to(cr,x,y);
          else cairo_line_to(cr,x,y);
       }
