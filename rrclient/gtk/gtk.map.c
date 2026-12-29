@@ -2766,6 +2766,66 @@ static gboolean scroll_event(GtkWidget *widget, GdkEventScroll *event, gpointer 
    }
    return map_zoom_at(widget, event->x, event->y, factor);
 }
+static void map_measure_reset(GtkButton *button,gpointer user) {
+   MapView *v=user;
+   v->measure_points=0;
+   v->measure_hover=FALSE;
+   map_measure_refresh(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   (void)button;
+}
+static void map_measure_mode_changed(GtkComboBox *combo,gpointer user) {
+   MapView *v=user;
+   gint mode=gtk_combo_box_get_active(combo);
+   if(mode<0 || mode>2)return;
+   v->measure_mode=(guint)mode;
+   map_measure_refresh(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_measure_toggled(GtkToggleButton *toggle,gpointer user) {
+   MapView *v=user;
+   v->measure_active=gtk_toggle_button_get_active(toggle);
+   if(v->measure_panel)gtk_widget_set_visible(v->measure_panel,v->measure_active);
+   if(!v->measure_active)v->measure_hover=FALSE;
+   if(v->canvas) {
+      GdkWindow *window=gtk_widget_get_window(v->canvas);
+      if(window) {
+         GdkCursor *cursor=v->measure_active?
+            gdk_cursor_new_from_name(gtk_widget_get_display(v->canvas),"crosshair"):NULL;
+         gdk_window_set_cursor(window,cursor);
+         if(cursor)g_object_unref(cursor);
+      }
+      gtk_widget_queue_draw(v->canvas);
+   }
+}
+static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
+                                  gpointer unused) {
+   MapView *v=&map_view;
+   (void)unused;
+   if(!v->measure_active)return FALSE;
+   /* Keep movable legend operable while the measuring tool is enabled. */
+   if(event->button==1 &&
+      map_legend_hit(v,gtk_widget_get_allocated_width(widget),
+       gtk_widget_get_allocated_height(widget),event->x,event->y))return FALSE;
+   if(event->type!=GDK_BUTTON_PRESS)return TRUE;
+   if(event->button==3) {
+      map_measure_reset(NULL,v);
+      return TRUE;
+   }
+   if(event->button!=1)return TRUE;
+   double lat,lon;
+   map_measure_pixel_to_geo(v,event->x,event->y,
+      gtk_widget_get_allocated_width(widget),
+      gtk_widget_get_allocated_height(widget),&lat,&lon);
+   const guint index=v->measure_points==2?0:v->measure_points;
+   v->measure_lat[index]=lat;
+   v->measure_lon[index]=lon;
+   v->measure_points=index+1;
+   v->measure_hover=FALSE;
+   map_measure_refresh(v);
+   gtk_widget_queue_draw(widget);
+   return TRUE;
+}
 static gboolean map_legend_press(GtkWidget *widget,GdkEventButton *event,
                                  gpointer unused) {
    (void)unused;
@@ -2808,6 +2868,17 @@ static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer unused)
 }
 static gboolean motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)unused;
+   if(map_view.measure_active && map_view.measure_points==1 &&
+      !map_view.legend_dragging) {
+      map_measure_pixel_to_geo(&map_view,event->x,event->y,
+         gtk_widget_get_allocated_width(widget),
+         gtk_widget_get_allocated_height(widget),
+         &map_view.measure_hover_lat,&map_view.measure_hover_lon);
+      map_view.measure_hover=TRUE;
+      map_measure_refresh(&map_view);
+      gtk_widget_queue_draw(widget);
+      return TRUE;
+   }
    if(map_view.legend_dragging) {
       int w=gtk_widget_get_allocated_width(widget);
       int h=gtk_widget_get_allocated_height(widget);
@@ -4377,6 +4448,11 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.decodes_panel = NULL;
    map_view.decodes_toggle = NULL;
    map_view.legend_quick_toggle = NULL;
+   map_view.measure_toggle = NULL;
+   map_view.measure_panel = NULL;
+   map_view.measure_status = NULL;
+   map_view.measure_active = FALSE;
+   map_view.measure_points = 0;
    map_view.legend_settings_toggle = NULL;
    map_view.decodes_positioned = FALSE;
    map_view.layer_list = NULL;
@@ -4755,6 +4831,26 @@ static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *even
 }
 /* Tiny embedded legend/key pictogram, independent of icon theme and SVG
  * loader availability: three colored spots with their legend strokes. */
+/* Draw a miniature ruler rather than depending on the host icon theme. */
+static gboolean map_measure_icon_draw(GtkWidget *widget,cairo_t *cr,gpointer user) {
+   (void)user;
+   const double x=(gtk_widget_get_allocated_width(widget)-16.)/2.;
+   const double y=(gtk_widget_get_allocated_height(widget)-16.)/2.;
+   cairo_save(cr);
+   cairo_translate(cr,x,y);
+   cairo_rotate(cr,-M_PI/5.);
+   cairo_set_line_width(cr,1.4);
+   cairo_set_source_rgb(cr,.88,.90,.94);
+   cairo_rectangle(cr,-1.,3.,18.,9.);
+   cairo_stroke(cr);
+   for(int i=0;i<6;i++) {
+      cairo_move_to(cr,1.+i*2.8,3.);
+      cairo_line_to(cr,1.+i*2.8,i%2?6.:8.);
+   }
+   cairo_stroke(cr);
+   cairo_restore(cr);
+   return FALSE;
+}
 static gboolean map_legend_icon_draw(GtkWidget *widget,cairo_t *cr,gpointer user) {
    (void)user;
    const double dx=(gtk_widget_get_allocated_width(widget)-16.)*.5;
@@ -5004,6 +5100,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
    /* Legend hit-testing precedes map actions, but normal clicks still
     * reach receiver/marker handlers and the original pan handler. */
+   g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_measure_press),NULL);
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
@@ -5036,8 +5133,56 @@ void rr_gtk_map_show(void) {
    gtk_style_context_add_provider(gtk_widget_get_style_context(legend_quick),
       GTK_STYLE_PROVIDER(legend_css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
    g_object_unref(legend_css);
-   gtk_overlay_add_overlay(GTK_OVERLAY(map_overlay),legend_quick);
-   gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(map_overlay),legend_quick,FALSE);
+   GtkWidget *tools=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+   gtk_widget_set_halign(tools,GTK_ALIGN_END);
+   gtk_widget_set_valign(tools,GTK_ALIGN_END);
+   gtk_widget_set_margin_end(tools,9);
+   gtk_widget_set_margin_bottom(tools,9);
+   gtk_widget_set_margin_end(legend_quick,0);
+   gtk_widget_set_margin_bottom(legend_quick,0);
+   gtk_widget_set_halign(legend_quick,GTK_ALIGN_FILL);
+   gtk_widget_set_valign(legend_quick,GTK_ALIGN_CENTER);
+   GtkWidget *measure=gtk_toggle_button_new();
+   v->measure_toggle=measure;
+   gtk_widget_set_size_request(measure,28,28);
+   GtkWidget *measure_icon=gtk_drawing_area_new();
+   gtk_widget_set_size_request(measure_icon,16,16);
+   g_signal_connect(measure_icon,"draw",G_CALLBACK(map_measure_icon_draw),NULL);
+   gtk_container_add(GTK_CONTAINER(measure),measure_icon);
+   gtk_widget_set_tooltip_text(measure,
+      "Measure distance: click start and end points; choose straight, short or long great-circle");
+   g_signal_connect(measure,"toggled",G_CALLBACK(map_measure_toggled),v);
+   gtk_box_pack_start(GTK_BOX(tools),measure,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(tools),legend_quick,FALSE,FALSE,0);
+   gtk_overlay_add_overlay(GTK_OVERLAY(map_overlay),tools);
+   gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(map_overlay),tools,FALSE);
+   GtkWidget *measure_panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+   v->measure_panel=measure_panel;
+   gtk_widget_set_halign(measure_panel,GTK_ALIGN_END);
+   gtk_widget_set_valign(measure_panel,GTK_ALIGN_START);
+   gtk_widget_set_margin_end(measure_panel,10);
+   gtk_widget_set_margin_top(measure_panel,10);
+   GtkStyleContext *mstyle=gtk_widget_get_style_context(measure_panel);
+   gtk_style_context_add_class(mstyle,"app-notification");
+   gtk_container_set_border_width(GTK_CONTAINER(measure_panel),7);
+   GtkWidget *mode=gtk_combo_box_text_new();
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(mode),"Straight line (rhumb)");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(mode),"Great circle · short path");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(mode),"Great circle · long path");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(mode),0);
+   g_signal_connect(mode,"changed",G_CALLBACK(map_measure_mode_changed),v);
+   gtk_box_pack_start(GTK_BOX(measure_panel),mode,FALSE,FALSE,0);
+   GtkWidget *status=gtk_label_new("Click map to select start point");
+   v->measure_status=status;
+   gtk_label_set_xalign(GTK_LABEL(status),0.);
+   gtk_box_pack_start(GTK_BOX(measure_panel),status,FALSE,FALSE,0);
+   GtkWidget *clear=gtk_button_new_with_label("Clear measurement");
+   g_signal_connect(clear,"clicked",G_CALLBACK(map_measure_reset),v);
+   gtk_box_pack_start(GTK_BOX(measure_panel),clear,FALSE,FALSE,0);
+   gtk_overlay_add_overlay(GTK_OVERLAY(map_overlay),measure_panel);
+   gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(map_overlay),measure_panel,FALSE);
+   gtk_widget_show_all(measure_panel);
+   gtk_widget_hide(measure_panel);
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(legend_quick),v->legend_visible);
    g_signal_connect(legend_quick,"toggled",G_CALLBACK(map_legend_toggled),v);
    v->decodes_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
