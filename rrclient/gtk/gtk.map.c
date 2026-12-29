@@ -47,7 +47,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -56,14 +56,14 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
-   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians"
+   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
           id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
-          id==MAP_SOLAR_HOUR_LINES;
+          id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -71,6 +71,7 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_METAR_OBS: return 30;
    case MAP_NEXRAD: return 5;
    case MAP_GOES_IR: return 10;
+   case MAP_GLOBAL_IR: return 60;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_WSPR: case MAP_PSKREPORTER: return 5;
@@ -86,6 +87,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_METAR_OBS: return 5;
    case MAP_NEXRAD: return 5;
    case MAP_GOES_IR: return 5;
+   case MAP_GLOBAL_IR: return 30;
    case MAP_REPEATERS: return 60;
    case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
@@ -133,12 +135,12 @@ typedef struct {
    gint64 metar_last_attempt,metar_updated;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
-   cairo_surface_t *wms_surface[2];
-   gint64 wms_updated[2],wms_attempt[2];
-   gboolean wms_fetching[2],wms_stopping;
-   char wms_error[2][160];
+   cairo_surface_t *wms_surface[3];
+   gint64 wms_updated[3],wms_attempt[3];
+   gboolean wms_fetching[3],wms_stopping;
+   char wms_error[3][160];
    guint wms_timer;
-   GtkWidget *wms_status[2];
+   GtkWidget *wms_status[3];
    gint64 alerts_last_attempt, alerts_updated;
    gboolean alerts_fetching, alerts_stopping;
    char alerts_error[96];
@@ -1921,18 +1923,20 @@ static void map_metar_load_cache(void) {
 static const struct {
    const char *url,*layer,*title,*cache;
    guint map_id;
-} map_wms_sources[2]={
+} map_wms_sources[3]={
    {"https://nowcoast.noaa.gov/geoserver/observations/weather_radar/ows",
     "mrms_base_reflectivity","NEXRAD / MRMS","nowcoast-mrms.png",MAP_NEXRAD},
    {"https://nowcoast.noaa.gov/geoserver/observations/satellite/ows",
-    "goes_longwave_imagery","GOES longwave IR","nowcoast-goes-ir.png",MAP_GOES_IR}
+    "goes_longwave_imagery","GOES longwave IR","nowcoast-goes-ir.png",MAP_GOES_IR},
+   {"https://nowcoast.noaa.gov/geoserver/observations/satellite/ows",
+    "global_longwave_imagery_mosaic","Global satellite IR","nowcoast-global-ir.png",MAP_GLOBAL_IR}
 };
 static gchar *map_wms_cache_path(guint which) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
                            map_wms_sources[which].cache,NULL);
 }
 static void map_wms_status_update(MapView *v,guint which) {
-   if(which>=2 || !v->wms_status[which])return;
+   if(which>=G_N_ELEMENTS(map_wms_sources) || !v->wms_status[which])return;
    gint64 age=v->wms_updated[which] ?
       MAX((gint64)0,(gint64)time(NULL)-v->wms_updated[which]):0;
    gchar *label=v->wms_surface[which] ?
@@ -1964,7 +1968,7 @@ static cairo_surface_t *map_wms_decode_png(GBytes *bytes) {
    return surface;
 }
 static void map_wms_draw(MapView *v,cairo_t *cr,int w,int h,guint which) {
-   if(which>=2 || !v->wms_surface[which] || !v->wms_updated[which] ||
+   if(which>=G_N_ELEMENTS(map_wms_sources) || !v->wms_surface[which] || !v->wms_updated[which] ||
       (gint64)time(NULL)-v->wms_updated[which]>7200)return;
    double x,y;
    project(v,-180.,90.,w,h,&x,&y);
@@ -2015,7 +2019,7 @@ static void map_wms_received(GObject *source,GAsyncResult *res,gpointer user) {
 static gboolean map_wms_refresh(gpointer unused) {
    (void)unused;
    MapView *v=&map_view;
-   for(guint which=0;which<2;which++) {
+   for(guint which=0;which<G_N_ELEMENTS(map_wms_sources);which++) {
       const guint id=map_wms_sources[which].map_id;
       map_wms_status_update(v,which);
       if(!v->layer_visible[id] || v->wms_fetching[which] ||
@@ -2381,6 +2385,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_METAR_OBS) map_metar_draw(v, cr, w, h);
    if (v->active_layer == MAP_NEXRAD) map_wms_draw(v,cr,w,h,0);
    if (v->active_layer == MAP_GOES_IR) map_wms_draw(v,cr,w,h,1);
+   if (v->active_layer == MAP_GLOBAL_IR) map_wms_draw(v,cr,w,h,2);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
@@ -5777,7 +5782,7 @@ static void map_layers_load(MapView *v) {
       v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_SOLAR_SUBPOINT &&
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
-          i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_LOCAL_PATHS &&
+          i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_LOCAL_PATHS &&
          i!=MAP_DISTANCE_RINGS && i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
@@ -5788,6 +5793,7 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_AURORA]=75;
    v->layer_opacity[MAP_NEXRAD]=70;
    v->layer_opacity[MAP_GOES_IR]=50;
+   v->layer_opacity[MAP_GLOBAL_IR]=40;
    v->layer_opacity[MAP_SOLAR_SUBPOINT]=100;
    v->layer_opacity[MAP_ANTISOLAR_POINT]=90;
    v->layer_opacity[MAP_LATITUDE_LINES]=65;
@@ -5901,7 +5907,7 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_alerts_refresh(NULL);
    if(id==MAP_METAR_OBS && !previous && map_view.layer_visible[id])
       (void)map_metar_refresh(NULL);
-   if((id==MAP_NEXRAD || id==MAP_GOES_IR) && !previous && map_view.layer_visible[id])
+   if((id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR) && !previous && map_view.layer_visible[id])
       (void)map_wms_refresh(NULL);
 }
 static void map_layer_refresh_changed(GtkSpinButton *spin,gpointer user) {
@@ -6002,7 +6008,7 @@ static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
    v->metar_status=NULL;
-   v->wms_status[0]=v->wms_status[1]=NULL;
+   for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
    g_list_free(children);
@@ -6079,8 +6085,8 @@ static void map_layers_rebuild(MapView *v) {
          gtk_box_pack_start(GTK_BOX(group),v->metar_status,FALSE,FALSE,1);
          map_metar_status_update(v);
       }
-      if(id==MAP_NEXRAD || id==MAP_GOES_IR) {
-         guint which=id==MAP_NEXRAD?0:1;
+      if(id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR) {
+         guint which=id==MAP_NEXRAD?0:id==MAP_GOES_IR?1:2;
          v->wms_status[which]=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->wms_status[which]),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->wms_status[which]),TRUE);
@@ -6167,7 +6173,7 @@ void rr_gtk_map_init(void) {
    map_metar_load_cache();
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
-   for(guint i=0;i<2;i++)map_wms_load_cache(v,i);
+   for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++)map_wms_load_cache(v,i);
    v->wms_timer=g_timeout_add_seconds(60,map_wms_refresh,NULL);
    (void)map_wms_refresh(NULL);
    v->drap_refresh=g_timeout_add_seconds(60,map_drap_refresh,NULL);
@@ -7120,7 +7126,7 @@ void rr_gtk_map_shutdown(void) {
    v->metar_stopping=TRUE;
    v->wms_stopping=TRUE;
    if(v->wms_timer){g_source_remove(v->wms_timer);v->wms_timer=0;}
-   for(guint i=0;i<2;i++) {
+   for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++) {
       if(v->wms_surface[i])cairo_surface_destroy(v->wms_surface[i]);
       v->wms_surface[i]=NULL;
    }
