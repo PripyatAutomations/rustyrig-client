@@ -35,7 +35,7 @@ for token in ('gtk_selection_data_set','gtk_selection_data_get_data',
               'GTK_TARGET_SAME_APP','memmove','map_layers_apply(&map_view)',
               'g_idle_add(map_layer_rebuild_idle,NULL)'):
     assert token in drag,token
-rows=section("static void map_layers_rebuild(MapView *v) {","static gboolean map_layers_window_scroll(")
+rows=s[s.index("static void map_layers_rebuild(MapView *v) {"):]
 assert "gtk_drag_source_set(grip" in rows
 assert "gtk_drag_dest_set(group" in rows
 assert 'gtk_button_new_with_label(n?"▼":"▲")' not in rows
