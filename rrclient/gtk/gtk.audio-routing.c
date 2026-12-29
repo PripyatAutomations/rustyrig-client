@@ -11439,7 +11439,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
       char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
       rr_gtk_typed_page_draw(cr,saved,rr_logic_canvas_get_page(),
-         routing_page_domain(rr_logic_canvas_get_page()),FALSE);
+         routing_page_domain(rr_logic_canvas_get_page()),FALSE,
+         routing_typed_selected);
       g_free(saved);
    }
       if (wires) {
