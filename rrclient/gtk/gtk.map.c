@@ -57,7 +57,7 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
-   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS recent earthquakes"
+   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS earthquakes M2.5+"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
