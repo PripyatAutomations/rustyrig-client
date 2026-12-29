@@ -3372,47 +3372,163 @@ static gint map_measure_point_hit(MapView *v,GtkWidget *widget,double mx,double 
    }
    return hit;
 }
+/* Distance in screen-space to the nearest measurement span. The
+ * underlying geodesic is rendered by map_measure_route; subdividing
+ * the span allows context insertion on short or long great arcs. */
+static gint map_measure_segment_hit(MapView *v,GtkWidget *widget,
+                                   double mx,double my) {
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   const double period=w*v->zoom;
+   double best=13.*13.;
+   gint hit=-1;
+   for(guint i=1;i<v->measure_points;i++) {
+      double x0,y0,x1,y1;
+      map_measure_project(v,v->measure_lat[i-1],v->measure_lon[i-1],
+                          w,h,&x0,&y0);
+      map_measure_project(v,v->measure_lat[i],v->measure_lon[i],w,h,&x1,&y1);
+      if(period>0.)x1+=round((x0-x1)/period)*period;
+      double dx=x1-x0,dy=y1-y0;
+      const double length=dx*dx+dy*dy;
+      for(int copy=-2;copy<=2;copy++) {
+         const double xx=x0+copy*period;
+         const double t=length>0.?
+            CLAMP(((mx-xx)*dx+(my-y0)*dy)/length,0.,1.):0.;
+         double delta_x=mx-(xx+t*dx),delta_y=my-(y0+t*dy);
+         double distance=delta_x*delta_x+delta_y*delta_y;
+         if(distance<best){best=distance;hit=(gint)i-1;}
+      }
+   }
+   return hit;
+}
+static void map_measure_delete_point(MapView *v,guint index) {
+   if(index>=v->measure_points)return;
+   for(guint i=index+1;i<v->measure_points;i++) {
+      v->measure_lat[i-1]=v->measure_lat[i];
+      v->measure_lon[i-1]=v->measure_lon[i];
+   }
+   v->measure_points--;
+   v->measure_drag_point=0;
+   v->measure_hover=FALSE;
+   map_measure_refresh(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_measure_insert(MapView *v,guint index,double lat,double lon) {
+   if(v->measure_points>=MAP_MEASURE_MAX_POINTS)return;
+   index=MIN(index,v->measure_points);
+   for(guint i=v->measure_points;i>index;i--) {
+      v->measure_lat[i]=v->measure_lat[i-1];
+      v->measure_lon[i]=v->measure_lon[i-1];
+   }
+   v->measure_lat[index]=lat;
+   v->measure_lon[index]=lon;
+   v->measure_points++;
+   v->measure_hover=FALSE;
+   map_measure_refresh(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_measure_menu_action(GtkMenuItem *item,gpointer user) {
+   MapView *v=user;
+   const gint action=GPOINTER_TO_INT(g_object_get_data(
+                                        G_OBJECT(item),"measurement-action"));
+   switch(action) {
+   case 1: map_measure_reset(NULL,v);break;
+   case 2:
+      if(v->measure_toggle)
+         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->measure_toggle),TRUE);
+      break;
+   case 3:
+      if(v->measure_context_point>=0)
+         map_measure_delete_point(v,(guint)v->measure_context_point);
+      break;
+   case 4:
+      map_measure_insert(v,v->measure_context_segment>=0?
+         (guint)v->measure_context_segment+1:v->measure_points,
+         v->measure_context_lat,v->measure_context_lon);
+      break;
+   default:break;
+   }
+}
+static void map_measure_menu_add(GtkWidget *menu,const char *title,
+                                 gint action,MapView *v) {
+   GtkWidget *item=gtk_menu_item_new_with_label(title);
+   g_object_set_data(G_OBJECT(item),"measurement-action",
+                     GINT_TO_POINTER(action));
+   g_signal_connect(item,"activate",G_CALLBACK(map_measure_menu_action),v);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+}
 static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
                                   gpointer unused) {
    MapView *v=&map_view;
    (void)unused;
-   if(!v->measure_active)return FALSE;
+   if(!v->measure_active && !v->measure_points)return FALSE;
    if(map_legend_hit(v,gtk_widget_get_allocated_width(widget),
        gtk_widget_get_allocated_height(widget),event->x,event->y))
       return FALSE;
-   if(event->type!=GDK_BUTTON_PRESS)return TRUE;
    const gint hit=map_measure_point_hit(v,widget,event->x,event->y);
-   if(event->button==3) {
-      if(hit<0)return FALSE;
-      for(guint i=(guint)hit+1;i<v->measure_points;i++) {
-         v->measure_lat[i-1]=v->measure_lat[i];
-         v->measure_lon[i-1]=v->measure_lon[i];
-      }
-      v->measure_points--;
-      v->measure_drag_point=0;
-      v->measure_hover=FALSE;
-      map_measure_refresh(v);
-      gtk_widget_queue_draw(widget);
+   if(event->button==3 && event->type==GDK_BUTTON_PRESS) {
+      const gint segment=map_measure_segment_hit(v,widget,event->x,event->y);
+      v->measure_context_point=hit;
+      v->measure_context_segment=segment;
+      map_measure_pixel_to_geo(v,event->x,event->y,
+         gtk_widget_get_allocated_width(widget),
+         gtk_widget_get_allocated_height(widget),
+         &v->measure_context_lat,&v->measure_context_lon);
+      GtkWidget *menu=gtk_menu_new();
+      if(hit>=0)map_measure_menu_add(menu,"Remove point",3,v);
+      else if(v->measure_points<MAP_MEASURE_MAX_POINTS)
+         map_measure_menu_add(menu,"Add point",4,v);
+      if(!v->measure_active)
+         map_measure_menu_add(menu,"Continue measuring",2,v);
+      map_measure_menu_add(menu,"Clear measurement",1,v);
+      g_signal_connect_swapped(menu,"selection-done",
+                               G_CALLBACK(gtk_widget_destroy),menu);
+      gtk_widget_show_all(menu);
+      gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
       return TRUE;
    }
    if(event->button!=1)return FALSE;
+   if(event->type==GDK_2BUTTON_PRESS) {
+      if(v->measure_active) {
+         /* GTK sends the second single press before a double press.
+          * Remove only that provisional point; preserve the intended
+          * last waypoint, then stop measuring. */
+         if(v->measure_last_added>=0 &&
+            (guint)v->measure_last_added<v->measure_points &&
+            hypot(event->x-v->measure_last_x,
+                  event->y-v->measure_last_y)<12.)
+            map_measure_delete_point(v,(guint)v->measure_last_added);
+         v->measure_last_added=-1;
+         map_measure_stop(NULL,v);
+      } else if(hit<0) {
+         double lat,lon;
+         map_measure_pixel_to_geo(v,event->x,event->y,
+            gtk_widget_get_allocated_width(widget),
+            gtk_widget_get_allocated_height(widget),&lat,&lon);
+         gint segment=map_measure_segment_hit(v,widget,event->x,event->y);
+         map_measure_insert(v,segment>=0?(guint)segment+1:
+                            v->measure_points,lat,lon);
+      }
+      return TRUE;
+   }
+   if(event->type!=GDK_BUTTON_PRESS)return TRUE;
    if(hit>=0) {
       v->measure_drag_point=hit+1;
+      v->measure_last_added=-1;
       v->measure_hover=FALSE;
       gtk_widget_queue_draw(widget);
       return TRUE;
    }
+   if(!v->measure_active)return TRUE; /* Stopped: pan via drag, add on double-click. */
    if(v->measure_points>=MAP_MEASURE_MAX_POINTS)return TRUE;
    double lat,lon;
    map_measure_pixel_to_geo(v,event->x,event->y,
       gtk_widget_get_allocated_width(widget),
       gtk_widget_get_allocated_height(widget),&lat,&lon);
-   const guint index=v->measure_points++;
-   v->measure_lat[index]=lat;
-   v->measure_lon[index]=lon;
-   v->measure_hover=FALSE;
-   map_measure_refresh(v);
-   gtk_widget_queue_draw(widget);
+   v->measure_last_added=(gint)v->measure_points;
+   v->measure_last_x=event->x;
+   v->measure_last_y=event->y;
+   map_measure_insert(v,v->measure_points,lat,lon);
    return TRUE;
 }
 static gboolean map_legend_press(GtkWidget *widget,GdkEventButton *event,
