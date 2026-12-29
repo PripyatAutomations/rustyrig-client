@@ -32,7 +32,7 @@ char *rr_map_cache_meta_format(const rr_map_cache_meta_t *m,gint64 now) {
          g_string_append_printf(line," (oldest %s)",oldest);
    } else g_string_append(line," · observation age unavailable");
    if(m->error && *m->error)g_string_append_printf(line," · %s",m->error);
-   if(m->url && *m->url)g_string_append_printf(line," · %s",m->url);
+   /* URL is exposed in the GTK tooltip; avoid widening layer rows. */
    g_free(retrieval);g_free(oldest);g_free(newest);
    return g_string_free(line,FALSE);
 }
