@@ -87,7 +87,9 @@ static void satellite_pass_dialog_response(GtkDialog *dialog,gint response,
    } else if(!g_ascii_strcasecmp(room,"&local-sdr")) {
       sent=rrclient_local_bridge_request_tune(RR_LOCAL_TUNE_FREQUENCY,0,hz,NULL);
    } else {
-      rrconn_t *connection=rrclient_active_connection();
+      const char *profile=rrclient_selected_server();
+      rrconn_t *connection=profile && *profile ?
+         rrclient_connection_find(profile) : NULL;
       char vfo[2]={vfo_state_get_active(),0};
       if(connection)sent=ws_send_freq_cmd_in_room(connection,vfo,hz,room);
    }
