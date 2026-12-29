@@ -2186,6 +2186,17 @@ static void modem_forget_slot(unsigned slot) {
 static gboolean modem_restore_saved(gpointer unused) {
    (void)unused;
    if (!initialized) return G_SOURCE_REMOVE;
+   /* Packages can be installed/reinstalled while the client is running.
+    * Static engines resolve binaries on demand, but the dynamic RX-only
+    * inventory otherwise refreshed only on startup/core.rehash. Retry
+    * discovery periodically, without starting or modifying active workers. */
+   static gint64 last_registry_scan_us;
+   const gint64 now_us=g_get_monotonic_time();
+   if (!last_registry_scan_us ||
+       now_us-last_registry_scan_us>=30 * G_USEC_PER_SEC) {
+      modem_inventory_scan("restore/reinstall");
+      last_registry_scan_us=now_us;
+   }
    /* Log transitions of a saved modem's restore blocker, not one warning
     * on every timer retry while a provider or PCM source is absent. */
    static unsigned blocked_reason[RR_LOCAL_MODEM_MAX] = {0};
