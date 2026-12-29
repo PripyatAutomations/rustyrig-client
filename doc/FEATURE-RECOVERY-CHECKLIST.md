@@ -1,0 +1,117 @@
+# RustyRig feature recovery — execution checklist
+Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyrig-client/v1.2.1-pre.
+
+## Working rules
+- This is a living backlog, not a claim that an unchecked feature is absent. Inspect current v1.2.1-pre code before implementing; record verified commit(s) and user's testing before checking a box.
+- Work in **batches of small independent changes**. Prioritize the **distributed graph foundation**: reusable IC instances, persistent graph pins/wires, Remote Trunk PCM, addressed RPC, producer backtrace. These unlock repeaters, TDoA and automation.
+- Source development on v1.2.1-pre; promote validated changes to stable main, not wholesale merges. rrpk changes on master only. No CI unless requested. User builds/tests locally.
+- Headless host-neutral patchbay modules; GTK/TUI/server share contracts. GStreamer is confined to fwdsp. Native C/C++ only for modem workers. Fail-closed TX/PTT; do not allow module swaps to grant TX.
+- WebUI/browser client explicitly **deferred until later in 2027**; not a blocker for any batch below.
+- Key: [ ] pending; [x] source + manual behavior verified. Add evidence to Progress log at end.
+
+## Batch A — ICs, graph identity and UX (18 small tasks)
+- [ ] A01 Audit IC definition/instance serialization on v1.2.1-pre; identify exact gaps.
+- [ ] A02 Keep an editable internal definition graph AND a distinct placed IC block for every instance.
+- [ ] A03 Assign stable instance UUIDs; preserve across graph save/reload and rename.
+- [ ] A04 Keep each instance's runtime state isolated while sharing only its definition.
+- [ ] A05 Preserve external wires when editing definition, with explicit pin migration on rename/removal.
+- [ ] A06 Reject recursive IC definition references and cyclic expansion with an informative error.
+- [ ] A07 Enforce type-compatible A/Z connector pins, with signal and CV controls separated.
+- [ ] A08 Persist pin labels, port order and stable IDs across edit/undo/reload.
+- [ ] A09 Render missing modules/dependencies as MISSING without discarding instances/wires.
+- [ ] A10 Implement safe Restore Block when providers return.
+- [ ] A11 Ensure Add IC requires click-and-release to place, not immediate spawning.
+- [ ] A12 Pan and zoom freely during placement without placing or deselecting a block.
+- [ ] A13 For trunk pairs, maintain both selected until each is explicitly placed.
+- [ ] A14 Ensure graph captures/export include entire IC internal graph and no excess blank area.
+- [ ] A15 Verify module swaps preserve graph identity, connections and state.
+- [ ] A16 Defer hot swaps during TX; drain callbacks and provide rollback on failure.
+- [ ] A17 Publish testable IC graph snapshot/diagnostics without exposing live PCM by default.
+- [ ] A18 Manual smoke test: two IC instances, separate state, edited ports, save/restart, missing module and recover.
+
+## Batch B — addressed graph messaging / RPC (15 small tasks)
+- [ ] B01 Audit existing RPC/event/Remote Trunk code and choose canonical transport and schema.
+- [ ] B02 Specify bounded message envelope: source/destination node+block, type, ID, correlation, TTL, version.
+- [ ] B03 Stable address resolution across linked servers and explicit unreachable errors.
+- [ ] B04 Make RPC MESSAGE block pair placeable in both Local and Remote routing editors.
+- [ ] B05 Expose input event/message and output event/message graph pins and script bindings.
+- [ ] B06 Serialize typed payloads with bounded size and predictable decoding errors.
+- [ ] B07 Enforce receiver-side server permissions for addressed messages (not UI-only).
+- [ ] B08 Prevent RPC messages from granting PTT/TX outside existing authorization paths.
+- [ ] B09 Bound outgoing queues; never perform network I/O on audio callback.
+- [ ] B10 Bound incoming queues, TTL and loop/hop count for forwarding.
+- [ ] B11 Deliver ack/failure/timeout events with correlation IDs.
+- [ ] B12 Handle disconnect/reconnect without dropping persistent wiring; document delivery semantics.
+- [ ] B13 Publish message sent/received/dropped/error counters for graph debug.
+- [ ] B14 Make scripting/IC wrappers consume RPC events without independent network stacks.
+- [ ] B15 Two-server request/reply plus unauthorized and disconnected smoke tests.
+
+## Batch C — real Remote Trunk PCM (15 small tasks)
+- [ ] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
+- [ ] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
+- [ ] C03 Display short peer hostname, connected/inactive/error status and useful tooltip.
+- [ ] C04 Establish graph PCM send/receive pins on both host types.
+- [ ] C05 Negotiate codec or native PCM and visible bandwidth estimate.
+- [ ] C06 Keep LQ 16k and HQ 44.1/48k independent; do not hardcode 48k.
+- [ ] C07 Keep GStreamer encoder/decoder entirely behind fwdsp.
+- [ ] C08 Display incompatible clocks as dashed red links, avoiding hidden resamplers.
+- [ ] C09 Pause graph for explicit clock change, then resume or roll back.
+- [ ] C10 Bound jitter/buffers and backpressure, avoiding audio-thread stalls.
+- [ ] C11 Cleanly drain and tear down workers on disconnect.
+- [ ] C12 Reconnect without recreating blocks or discarding wires.
+- [ ] C13 Publish bitrate, dropouts, stream state, codec and errors.
+- [ ] C14 Never synthesize TX permission on reconnect or module reload.
+- [ ] C15 Manual two-server LAN/WAN-condition receive and PTT-safety test.
+
+## Batch D — source backtrace, shared resources, and SDR correctness (15 small tasks)
+- [ ] D01 Define cross-trunk producer trace schema with hop/cycle protection.
+- [ ] D02 Resolve upstream rig/SDR/VFO and frequency across local IC/trunk links.
+- [ ] D03 Carry source metadata to map markers and modem spots when known; show — otherwise.
+- [ ] D04 Keep resource inventory as server snapshots; subscribe to live values explicitly.
+- [ ] D05 Flatten Resource Explorer hierarchy while maintaining stable IDs.
+- [ ] D06 Display inactive remote resources with distinguishable status.
+- [ ] D07 Fix external KiwiSDR ownership and phantom local -rigN room issue in server registry.
+- [ ] D08 Test multiple SDR VFOs and room name stability across receiver switching.
+- [ ] D09 Clean stale SDR resources on bridge disconnect and restart.
+- [ ] D10 Add Admin > Connections list for non-user bridge and link sessions.
+- [ ] D11 Show peer, owning server, resources, state, errors and traffic if available.
+- [ ] D12 Add server-authorized, confirmed Disconnect control.
+- [ ] D13 Navigate directly from SDR Directory to relevant connection.
+- [ ] D14 Show SDR Directory tab immediately with loading, empty and error states.
+- [ ] D15 Manual multi-server/SDR trace, reconnect and authorization smoke tests.
+
+## Batch E — hardware / MIDI (10 small tasks)
+- [ ] E01 Shared headless MIDI event/port contract for client and server.
+- [ ] E02 Linux MIDI enumerate/open/reconnect provider.
+- [ ] E03 Windows/macOS providers behind the same contract (may be feature-gated).
+- [ ] E04 MIDI input with typed CC/note/channel outputs.
+- [ ] E05 MIDI Learn and explicit cancellation.
+- [ ] E06 MIDI CC to CV/boolean scaling, dead zones and debouncing.
+- [ ] E07 Optional MIDI output feedback with loop prevention.
+- [ ] E08 Persist mappings through graph reload and device reconnect.
+- [ ] E09 Keep device open/permissions failures recoverable.
+- [ ] E10 Manual controller + keyboard smoke test.
+
+## Batch F — other recovered small work (12 small tasks)
+- [ ] F01 Audit existing CAT/GPS serial PTYs before implementing anything duplicate.
+- [ ] F02 Complete virtual-rig ttyMODEM# protocol/capability advertisement.
+- [ ] F03 Expose KISS only with working binary framing and server-authorized TX PCM/PTT.
+- [ ] F04 Review supervised Hamlib worker timeouts, restarts and emergency PTT release.
+- [ ] F05 WWV receive-only time decode and typed time events.
+- [ ] F06 Add RDS/RBDS metadata only from documented receiver feeds.
+- [ ] F07 Distinguish historical scan snapshots from live RF waterfalls.
+- [ ] F08 Per-graph/transport diagnostics for dropouts and failures.
+- [ ] F09 TUI parity for newly added graph status/pins without GTK dependencies.
+- [ ] F10 GTK Confirm Quit transient/modal stacking and HiDPI checks.
+- [ ] F11 TUI simple > prompt and nonduplicated status line.
+- [ ] F12 Cross-platform patchbay module install/loading parity audit.
+
+## Larger work after foundations
+- [ ] G01 Repeater IC templates with PTT interlocks and safe RPC.
+- [ ] G02 TDoA orchestration on real cross-server tracing, timestamps and clock discipline.
+- [ ] G03 Webcam/camera resource transport with explicit permissions.
+- [ ] G04 Peer file transfer with safety and resource permissions.
+- [ ] G05 Full macOS parity and optional hardware/backend feature gating.
+
+## Progress log
+- 2026-12-29: Created checklist; no feature implementation claimed by this documentation commit. Initial emphasis: Batch A+B, then C+D. WebUI deferred to later 2027.
