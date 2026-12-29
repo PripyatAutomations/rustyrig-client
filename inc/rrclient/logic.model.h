@@ -20,6 +20,7 @@ typedef struct {
    gboolean sign, note;                   /* Notes are persistent signs without signal pins. */
    gboolean timer;                        /* Timer is a control source, never a gate or PTT sink. */
    gboolean slew; /* Stateful control-voltage limiter; not a Boolean gate. */
+   char pcm_source[64]; /* Optional typed DATA IN on this same logic gate. */
    double slew_rise_ms, slew_fall_ms; /* Persisted property values. */
 
    guint timer_mode;                      /* 0 duration, 1 delay, 2 repeat, 3 daily, 4 dawn, 5 dusk, 6 greyline */
@@ -71,6 +72,8 @@ void rr_logic_macro_register_events(void);
 gate_view_t *rr_logic_find(const char *id);
 void rr_logic_save(void);
 gboolean rr_logic_connect(const char *src, const char *dst, unsigned pin, gboolean save);
+/* Persistent PCM input subscription. Empty source disconnects DATA IN. */
+gboolean rr_logic_gate_pcm_bind(const char *gate_id, const char *source);
 gboolean rr_logic_disconnect_index(unsigned i);
 gboolean rr_logic_remove(const char *id);
 gate_view_t *rr_logic_add(rr_gate_kind_t kind, unsigned inputs, bool constant, bool level);
