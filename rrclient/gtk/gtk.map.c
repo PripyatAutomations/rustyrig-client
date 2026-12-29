@@ -4365,8 +4365,48 @@ static void map_settings_visible_changed(GObject *stack,GParamSpec *pspec,
 }
 static void map_settings_popup_show(GtkWidget *popover,gpointer scroll) {
    GtkStack *stack=g_object_get_data(G_OBJECT(scroll),"map-settings-stack");
-   if(stack)gtk_stack_set_visible_child_name(stack,"menu");
+   const char *page=g_object_get_data(G_OBJECT(popover),"map-settings-open-page");
+   if(stack)gtk_stack_set_visible_child_name(stack,page?page:"menu");
+   g_object_set_data(G_OBJECT(popover),"map-settings-open-page",NULL);
    map_filters_popup_size(popover,scroll);
+}
+static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
+   (void)button;
+   GtkWidget *popover=GTK_WIDGET(user);
+   GtkWidget *scroll=gtk_bin_get_child(GTK_BIN(popover));
+   GtkStack *stack=scroll ?
+      g_object_get_data(G_OBJECT(scroll),"map-settings-stack") : NULL;
+   /* The same compact popover can be entered via Settings or directly via
+    * Layers. No duplicate controls, callbacks or persistent state. */
+   g_object_set_data(G_OBJECT(popover),"map-settings-open-page","layers");
+   gtk_popover_popup(GTK_POPOVER(popover));
+   if(stack)gtk_stack_set_visible_child_name(stack,"layers");
+   if(scroll)map_filters_popup_size(popover,scroll);
+}
+/* Tiny embedded legend/key pictogram, independent of icon theme and SVG
+ * loader availability: three colored spots with their legend strokes. */
+static gboolean map_legend_icon_draw(GtkWidget *widget,cairo_t *cr,gpointer user) {
+   (void)user;
+   const double dx=(gtk_widget_get_allocated_width(widget)-16.)*.5;
+   const double dy=(gtk_widget_get_allocated_height(widget)-16.)*.5;
+   const double colors[3][3]={{.94,.63,.21},{.33,.77,.91},{.54,.85,.40}};
+   cairo_save(cr);
+   cairo_translate(cr,dx,dy);
+   for(int i=0;i<3;i++) {
+      double y=3.+i*5.;
+      cairo_new_path(cr);
+      cairo_set_source_rgb(cr,colors[i][0],colors[i][1],colors[i][2]);
+      cairo_arc(cr,3.3,y,1.8,0.,2.*M_PI);
+      cairo_fill(cr);
+      cairo_new_path(cr);
+      cairo_set_source_rgba(cr,.88,.91,.94,.94);
+      cairo_set_line_width(cr,1.5);
+      cairo_move_to(cr,7.5,y);
+      cairo_line_to(cr,14.,y);
+      cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+   return FALSE;
 }
 void rr_gtk_map_show(void) {
    MapView *v = &map_view;
@@ -4584,6 +4624,12 @@ void rr_gtk_map_show(void) {
    gtk_widget_show_all(filters_scroll);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(filters_button), filters_popover);
    gtk_box_pack_end(GTK_BOX(options), filters_button, FALSE, FALSE, 1);
+   GtkWidget *layers_shortcut=gtk_button_new_with_label("Layers");
+   gtk_widget_set_tooltip_text(layers_shortcut,
+      "Open map layer order, opacity, spot line width and marker scale");
+   g_signal_connect(layers_shortcut,"clicked",
+      G_CALLBACK(map_layers_toolbar_clicked),filters_popover);
+   gtk_box_pack_end(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
    v->decodes_toggle = gtk_button_new_with_label(v->decodes_visible ? "Hide Decodes" : "Show Decodes");
    gtk_widget_set_tooltip_text(v->decodes_toggle, "Show or hide the resizable recent-decodes sidebar");
    g_signal_connect(v->decodes_toggle, "clicked", G_CALLBACK(map_decodes_toggle_clicked), v);
@@ -4633,8 +4679,9 @@ void rr_gtk_map_show(void) {
    gtk_container_add(GTK_CONTAINER(map_overlay),v->canvas);
    GtkWidget *legend_quick=gtk_toggle_button_new();
    v->legend_quick_toggle=legend_quick;
-   GtkWidget *legend_icon=gtk_image_new_from_icon_name(
-      "view-list-symbolic",GTK_ICON_SIZE_MENU);
+   GtkWidget *legend_icon=gtk_drawing_area_new();
+   gtk_widget_set_size_request(legend_icon,16,16);
+   g_signal_connect(legend_icon,"draw",G_CALLBACK(map_legend_icon_draw),NULL);
    gtk_container_add(GTK_CONTAINER(legend_quick),legend_icon);
    gtk_widget_set_tooltip_text(legend_quick,"Show or hide map legend");
    gtk_widget_set_halign(legend_quick,GTK_ALIGN_END);
