@@ -2221,6 +2221,53 @@ static void map_quakes_draw(MapView *v,cairo_t *cr,int width,int height) {
    }
    cairo_restore(cr);
 }
+static gboolean map_quakes_context(GtkWidget *widget,GdkEventButton *event,
+                                   gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      !v->layer_visible[MAP_USGS_QUAKES] || !v->quakes_snapshot ||
+      (gint64)time(NULL)-v->quakes_updated>7200)return FALSE;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   const gint64 now=(gint64)time(NULL);
+   const rr_map_quake_t *best=NULL;
+   double distance=15.*15.;
+   for(guint i=0;i<v->quakes_snapshot->events->len;i++) {
+      rr_map_quake_t *q=&g_array_index(v->quakes_snapshot->events,rr_map_quake_t,i);
+      if(q->origin_utc>now+300 || q->origin_utc<now-86400)continue;
+      double x,y;
+      project(v,q->longitude,q->latitude,w,h,&x,&y);
+      double dx=x-event->x,dy=y-event->y;
+      if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
+      double d=dx*dx+dy*dy;
+      if(d<distance){distance=d;best=q;}
+   }
+   if(!best)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *description=g_strdup_printf("M %.1f — %s",best->magnitude,best->place);
+   GtkWidget *item=gtk_menu_item_new_with_label(description);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(description);
+   gchar *depth=isfinite(best->depth_km) ?
+      g_strdup_printf("Depth: %.1f km",best->depth_km) :
+      g_strdup("Depth: unavailable");
+   item=gtk_menu_item_new_with_label(depth);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(depth);
+   gchar *age=g_strdup_printf("Observed: %lld min ago · USGS",
+      (long long)MAX((gint64)0,(now-best->origin_utc)/60));
+   item=gtk_menu_item_new_with_label(age);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(age);
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
 static void map_quakes_status_update(MapView *v) {
    if(!v->quakes_status)return;
    if(!v->quakes_snapshot) {
@@ -7180,6 +7227,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas,"button-press-event",
