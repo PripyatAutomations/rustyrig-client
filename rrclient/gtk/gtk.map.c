@@ -3891,7 +3891,7 @@ static void map_layers_rebuild(MapView *v) {
       if(id==MAP_KP || id==MAP_XRAY)continue; /* Global indices are legend feeds. */
       GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
       GtkWidget *check=gtk_check_button_new_with_label(map_layer_names[id]);
-      gtk_widget_set_size_request(check,144,-1);
+      gtk_widget_set_size_request(check,122,-1);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),v->layer_visible[id]);
       gtk_widget_set_sensitive(check,map_layer_ready(id));
       if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
@@ -3899,7 +3899,7 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(check,"toggled",G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(row),check,FALSE,FALSE,0);
       GtkWidget *scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,0,100,5);
-      gtk_widget_set_size_request(scale,95,-1);
+      gtk_widget_set_size_request(scale,75,-1);
       gtk_scale_set_digits(GTK_SCALE(scale),0);
       gtk_scale_set_value_pos(GTK_SCALE(scale),GTK_POS_RIGHT);
       gtk_range_set_value(GTK_RANGE(scale),v->layer_opacity[id]);
@@ -3942,7 +3942,7 @@ static void map_layers_rebuild(MapView *v) {
       const guint id=k?MAP_XRAY:MAP_KP;
       GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
       GtkWidget *label=gtk_label_new(k?"GOES X-ray":"NOAA planetary Kp");
-      gtk_widget_set_size_request(label,144,-1);
+      gtk_widget_set_size_request(label,122,-1);
       gtk_label_set_xalign(GTK_LABEL(label),0.);
       gtk_box_pack_start(GTK_BOX(row),label,FALSE,FALSE,1);
       GtkWidget *spin=gtk_spin_button_new_with_range(
@@ -4222,6 +4222,35 @@ static void map_decodes_toggle_clicked(GtkButton *button, gpointer user) {
    MapView *v = user;
    map_decodes_set_visible(v, !v->decodes_visible);
 }
+/* Keep the map toolbar compact in GTK logical units. Apply the provider
+ * to individual buttons so it does not affect the client's global theme. */
+static void map_compact_button(GtkWidget *button) {
+   static GtkCssProvider *css;
+   if(!css) {
+      css=gtk_css_provider_new();
+      gtk_css_provider_load_from_data(css,
+         "button { min-height: 0; min-width: 0; padding: 3px 7px; font-size: 10pt; }",
+         -1,NULL);
+   }
+   gtk_style_context_add_provider(gtk_widget_get_style_context(button),
+      GTK_STYLE_PROVIDER(css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+/* Constrain the filters to the current monitor's GTK logical workarea.
+ * The scroll window owns overflow instead of enlarging the popover. */
+static void map_filters_popup_size(GtkWidget *popover, gpointer scroll_widget) {
+   GtkWidget *scroll=GTK_WIDGET(scroll_widget);
+   GdkDisplay *display=gtk_widget_get_display(popover);
+   GdkWindow *window=gtk_widget_get_window(popover);
+   GdkMonitor *monitor=window ?
+      gdk_display_get_monitor_at_window(display,window) :
+      gdk_display_get_primary_monitor(display);
+   GdkRectangle work={0,0,800,700};
+   if(monitor)gdk_monitor_get_workarea(monitor,&work);
+   gint width=CLAMP(work.width-48,280,470);
+   gint height=CLAMP(work.height-120,220,510);
+   gtk_widget_set_size_request(scroll,width,height);
+}
 void rr_gtk_map_show(void) {
    MapView *v = &map_view;
    rr_gtk_map_init();
@@ -4260,8 +4289,8 @@ void rr_gtk_map_show(void) {
    g_object_set_data(G_OBJECT(v->page), "rr-tab-hidden", GINT_TO_POINTER(1));
    g_object_set_data(G_OBJECT(v->page), "rr-main-zoom", GINT_TO_POINTER(1));
    g_signal_connect(v->page, "destroy", G_CALLBACK(map_page_destroyed), NULL);
-   GtkWidget *options = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-   gtk_container_set_border_width(GTK_CONTAINER(options), 3);
+   GtkWidget *options = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+   gtk_container_set_border_width(GTK_CONTAINER(options), 2);
    GtkWidget *lookup = gtk_button_new_with_label("Place Marker");
    gtk_widget_set_tooltip_text(lookup, "Drop a persistent marker at the Maidenhead grid center and view nearby place details");
    g_signal_connect(lookup, "clicked", G_CALLBACK(map_lookup_grid_clicked), NULL);
@@ -4300,14 +4329,10 @@ void rr_gtk_map_show(void) {
    gtk_widget_show_all(filters_label);
    gtk_widget_set_tooltip_text(filters_button, "Show and hide map layers, receiver overlays and decode filters");
    GtkWidget *filters_popover = gtk_popover_new(filters_button);
-   GtkWidget *filters_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-   gtk_container_set_border_width(GTK_CONTAINER(filters_box), 10);
-   GtkWidget *layer_scroll=gtk_scrolled_window_new(NULL,NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(layer_scroll),GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_size_request(layer_scroll,390,260);
+   GtkWidget *filters_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+   gtk_container_set_border_width(GTK_CONTAINER(filters_box), 6);
    v->layer_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
-   gtk_container_add(GTK_CONTAINER(layer_scroll),v->layer_list);
-   gtk_box_pack_start(GTK_BOX(filters_box),layer_scroll,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(filters_box),v->layer_list,FALSE,FALSE,0);
    map_layers_rebuild(v);
    v->aurora_status=gtk_label_new(NULL);
    gtk_label_set_xalign(GTK_LABEL(v->aurora_status),0.);
@@ -4324,7 +4349,7 @@ void rr_gtk_map_show(void) {
    gtk_scale_set_digits(GTK_SCALE(font_slider), 0);
    gtk_scale_set_value_pos(GTK_SCALE(font_slider), GTK_POS_RIGHT);
    gtk_range_set_value(GTK_RANGE(font_slider), round(v->label_scale * 100.));
-   gtk_widget_set_size_request(font_slider, 220, -1);
+   gtk_widget_set_size_request(font_slider, 140, -1);
    gtk_widget_set_tooltip_text(font_slider, "Scale all map labels without changing geographic zoom (75–250%). Saved per client.");
    g_signal_connect(font_slider, "value-changed", G_CALLBACK(map_label_size_changed), v);
    gtk_box_pack_start(GTK_BOX(filters_box), font_slider, FALSE, FALSE, 0);
@@ -4365,14 +4390,34 @@ void rr_gtk_map_show(void) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(corner), (gint)v->legend_corner);
    g_signal_connect(corner, "changed", G_CALLBACK(map_legend_corner_changed), v);
    gtk_box_pack_start(GTK_BOX(filters_box), corner, FALSE, FALSE, 0);
-   gtk_container_add(GTK_CONTAINER(filters_popover), filters_box);
-   gtk_widget_show_all(filters_box);
+   /* Scroll the whole settings form, not just the layer rows. A narrow
+    * monitor can still reach the legend settings without the popup
+    * escaping the screen. Avoid nested vertical scrolling regions. */
+   GtkWidget *filters_scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(filters_scroll),
+      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(filters_scroll),FALSE);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(filters_scroll),FALSE);
+   gtk_container_add(GTK_CONTAINER(filters_scroll),filters_box);
+   gtk_container_add(GTK_CONTAINER(filters_popover),filters_scroll);
+   g_signal_connect(filters_popover,"show",
+      G_CALLBACK(map_filters_popup_size),filters_scroll);
+   map_filters_popup_size(filters_popover,filters_scroll);
+   gtk_widget_show_all(filters_scroll);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(filters_button), filters_popover);
    gtk_box_pack_end(GTK_BOX(options), filters_button, FALSE, FALSE, 1);
    v->decodes_toggle = gtk_button_new_with_label(v->decodes_visible ? "Hide Decodes" : "Show Decodes");
    gtk_widget_set_tooltip_text(v->decodes_toggle, "Show or hide the resizable recent-decodes sidebar");
    g_signal_connect(v->decodes_toggle, "clicked", G_CALLBACK(map_decodes_toggle_clicked), v);
    gtk_box_pack_end(GTK_BOX(options), v->decodes_toggle, FALSE, FALSE, 1);
+   /* All map toolbar buttons share compact geometry; this is scoped to the
+    * map and scales naturally with the GTK font/DPI setting. */
+   for(GList *item=gtk_container_get_children(GTK_CONTAINER(options)); item;) {
+      GList *next=item->next;
+      if(GTK_IS_BUTTON(item->data))map_compact_button(GTK_WIDGET(item->data));
+      g_list_free_1(item);
+      item=next;
+   }
    /* The map has its own action row; don't let its natural width force
     * a half-width client window wider than the desktop layout permits. */
    GtkWidget *options_scroll = gtk_scrolled_window_new(NULL, NULL);
