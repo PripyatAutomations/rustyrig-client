@@ -10,6 +10,7 @@
 #include <rrclient/map.alerts.h>
 #include <rrclient/map.metar.h>
 #include <rrclient/map.wms.h>
+#include <rrclient/map.quakes.h>
 #include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
@@ -47,7 +48,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -56,14 +57,15 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
-   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths"
+   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS recent earthquakes"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_WSPR || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
           id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
-          id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS;
+          id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
+          id==MAP_USGS_QUAKES;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -72,6 +74,7 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_NEXRAD: return 5;
    case MAP_GOES_IR: return 10;
    case MAP_GLOBAL_IR: return 60;
+   case MAP_USGS_QUAKES: return 15;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
@@ -88,6 +91,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_NEXRAD: return 5;
    case MAP_GOES_IR: return 5;
    case MAP_GLOBAL_IR: return 30;
+   case MAP_USGS_QUAKES: return 5;
    case MAP_REPEATERS: return 60;
    case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
@@ -135,6 +139,11 @@ typedef struct {
    gint64 metar_last_attempt,metar_updated;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
+   rr_map_quakes_t *quakes_snapshot;
+   gint64 quakes_updated,quakes_attempt;
+   guint quakes_timer;
+   gboolean quakes_fetching,quakes_stopping;
+   GtkWidget *quakes_status;
    cairo_surface_t *wms_surface[3];
    gint64 wms_updated[3],wms_attempt[3];
    gboolean wms_fetching[3],wms_stopping;
@@ -2171,6 +2180,171 @@ static void map_reference_latitudes_draw(MapView *v,cairo_t *cr,int w,int h) {
    cairo_restore(cr);
 }
 
+/* Public USGS last-24h earthquake epicenters, not ShakeMap intensities.
+ * Headless JSON parser and bounded retained cache; surface magnitudes are
+ * labels rather than a prediction of felt shaking. */
+#define MAP_USGS_QUAKE_URL "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson"
+static gchar *map_quakes_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                           "usgs-quakes-day.geojson",NULL);
+}
+static void map_quakes_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->quakes_snapshot || !v->quakes_updated ||
+      (gint64)time(NULL)-v->quakes_updated>7200)return;
+   const gint64 now=(gint64)time(NULL);
+   cairo_save(cr);
+   for(guint i=0;i<v->quakes_snapshot->events->len;i++) {
+      const rr_map_quake_t q=g_array_index(v->quakes_snapshot->events,
+                                           rr_map_quake_t,i);
+      if(q.origin_utc>now+300 || q.origin_utc<now-86400)continue;
+      double x,y;
+      project(v,q.longitude,q.latitude,width,height,&x,&y);
+      if(x< -30. || x>width+30. || y< -30. || y>height+30.)continue;
+      const double r=CLAMP(2.5+MAX(0.,q.magnitude)*1.5,3.,16.)*
+                     v->marker_scale;
+      if(q.magnitude>=5.)cairo_set_source_rgba(cr,.97,.27,.22,.76);
+      else if(q.magnitude>=3.)cairo_set_source_rgba(cr,1.,.67,.19,.7);
+      else cairo_set_source_rgba(cr,.82,.80,.29,.57);
+      cairo_arc(cr,x,y,r,0.,2.*M_PI);
+      cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,.18,.16,.15,.85);
+      cairo_set_line_width(cr,1.);
+      cairo_stroke(cr);
+      if(v->zoom>=2.5 && q.magnitude>=3.) {
+         char label[24];
+         g_snprintf(label,sizeof(label),"M %.1f",q.magnitude);
+         cairo_set_source_rgba(cr,1.,.93,.82,.95);
+         cairo_set_font_size(cr,map_label_font(v,10.));
+         cairo_move_to(cr,x+r+3.,y);
+         cairo_show_text(cr,label);
+      }
+   }
+   cairo_restore(cr);
+}
+static void map_quakes_status_update(MapView *v) {
+   if(!v->quakes_status)return;
+   if(!v->quakes_snapshot) {
+      gtk_label_set_text(GTK_LABEL(v->quakes_status),"USGS: awaiting earthquake data");
+      return;
+   }
+   gint64 age=MAX((gint64)0,(gint64)time(NULL)-v->quakes_updated);
+   gchar *label=g_strdup_printf("USGS: %u events · %lld min old%s",
+      v->quakes_snapshot->events->len,(long long)(age/60),
+      age>7200?" · stale (hidden)":"");
+   gtk_label_set_text(GTK_LABEL(v->quakes_status),label);
+   g_free(label);
+}
+typedef struct {
+   gchar *body;
+   gboolean cached;
+   gint64 timestamp;
+} MapQuakesJob;
+static void map_quakes_job_free(gpointer data) {
+   MapQuakesJob *job=data;
+   g_free(job->body);g_free(job);
+}
+static void map_quakes_worker(GTask *task,gpointer obj,gpointer user,GCancellable *cancel) {
+   (void)obj;(void)cancel;
+   MapQuakesJob *job=user;
+   if(job->cached) {
+      gchar *path=map_quakes_cache_path();
+      GStatBuf stat_data;
+      if(g_file_get_contents(path,&job->body,NULL,NULL) &&
+         g_stat(path,&stat_data)==0)job->timestamp=stat_data.st_mtime;
+      g_free(path);
+   }
+   rr_map_quakes_t *snapshot=job->body ?
+      rr_map_quakes_parse(job->body,strlen(job->body)):NULL;
+   if(snapshot && !job->cached) {
+      gchar *path=map_quakes_cache_path(),*dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,job->body,-1,
+                G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(path);g_free(dir);
+   }
+   g_task_return_pointer(task,snapshot,(GDestroyNotify)rr_map_quakes_free);
+}
+static void map_quakes_parsed(GObject *object,GAsyncResult *result,gpointer user) {
+   (void)object;(void)user;
+   MapQuakesJob *job=g_task_get_task_data(G_TASK(result));
+   rr_map_quakes_t *snapshot=g_task_propagate_pointer(G_TASK(result),NULL);
+   if(!job->cached)map_view.quakes_fetching=FALSE;
+   if(map_view.quakes_stopping ||
+      (job->cached && map_view.quakes_updated>=job->timestamp)) {
+      rr_map_quakes_free(snapshot);return;
+   }
+   if(snapshot) {
+      rr_map_quakes_free(map_view.quakes_snapshot);
+      map_view.quakes_snapshot=snapshot;
+      map_view.quakes_updated=job->cached?job->timestamp:(gint64)time(NULL);
+      if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+   }
+   map_quakes_status_update(&map_view);
+}
+static void map_quakes_received(GObject *source,GAsyncResult *result,gpointer user) {
+   (void)user;
+   gchar *body=NULL,*errors=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source),
+                                  result,&body,&errors,&error);
+   if(!map_view.quakes_stopping && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(source)) && body) {
+      MapQuakesJob *job=g_new0(MapQuakesJob,1);
+      job->body=g_steal_pointer(&body);
+      GTask *task=g_task_new(NULL,NULL,map_quakes_parsed,NULL);
+      g_task_set_task_data(task,job,map_quakes_job_free);
+      g_task_run_in_thread(task,map_quakes_worker);
+      g_object_unref(task);
+   } else {
+      map_view.quakes_fetching=FALSE;
+      g_debug("map: USGS feed unavailable: %s",
+              error?error->message:errors?errors:"empty response");
+   }
+   g_clear_error(&error);
+   g_free(body);g_free(errors);
+}
+static gboolean map_quakes_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   map_quakes_status_update(v);
+   if(!v->layer_visible[MAP_USGS_QUAKES] || v->quakes_fetching ||
+      v->quakes_stopping)return G_SOURCE_CONTINUE;
+   gint64 now=(gint64)time(NULL);
+   gint64 interval=(gint64)v->layer_refresh_min[MAP_USGS_QUAKES]*60;
+   if((v->quakes_attempt && now-v->quakes_attempt<interval) ||
+      (v->quakes_updated && now-v->quakes_updated<interval))
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","25","--max-filesize","4194304",
+      "--header","Accept: application/geo+json",
+      "--header","User-Agent: RustyRig/1.2.1 (https://github.com/PripyatAutomations/rustyrig-client)",
+      MAP_USGS_QUAKE_URL,NULL};
+   GError *error=NULL;
+   GSubprocess *p=g_subprocess_newv(argv,
+       G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   if(p) {
+      v->quakes_attempt=now;
+      v->quakes_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(p,NULL,NULL,map_quakes_received,NULL);
+      g_object_unref(p);
+   } else {
+      g_debug("map: USGS request failed: %s",
+              error?error->message:"unknown");
+      g_clear_error(&error);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void map_quakes_load_cache(void) {
+   MapQuakesJob *job=g_new0(MapQuakesJob,1);
+   job->cached=TRUE;
+   GTask *task=g_task_new(NULL,NULL,map_quakes_parsed,NULL);
+   g_task_set_task_data(task,job,map_quakes_job_free);
+   g_task_run_in_thread(task,map_quakes_worker);
+   g_object_unref(task);
+}
+
 /* Grid decodes are AREA estimates, not point fixes. Jitter their drawing
  * locations deterministically within the reported Maidenhead cell so two
  * callsigns in FN20 don't obscure one another. APRS fixes remain exact.
@@ -2413,6 +2587,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_NEXRAD) map_wms_draw(v,cr,w,h,0);
    if (v->active_layer == MAP_GOES_IR) map_wms_draw(v,cr,w,h,1);
    if (v->active_layer == MAP_GLOBAL_IR) map_wms_draw(v,cr,w,h,2);
+   if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
@@ -5811,7 +5986,7 @@ static void map_layers_load(MapView *v) {
       v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_WSPR && i!=MAP_LOCAL_FT_PATHS && i!=MAP_SOLAR_SUBPOINT &&
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
-          i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_LOCAL_PATHS &&
+          i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES && i!=MAP_LOCAL_PATHS &&
          i!=MAP_DISTANCE_RINGS && i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
@@ -5823,6 +5998,7 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_NEXRAD]=70;
    v->layer_opacity[MAP_GOES_IR]=50;
    v->layer_opacity[MAP_GLOBAL_IR]=40;
+   v->layer_opacity[MAP_USGS_QUAKES]=85;
    v->layer_opacity[MAP_SOLAR_SUBPOINT]=100;
    v->layer_opacity[MAP_ANTISOLAR_POINT]=90;
    v->layer_opacity[MAP_LATITUDE_LINES]=65;
@@ -5940,6 +6116,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_metar_refresh(NULL);
    if((id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR) && !previous && map_view.layer_visible[id])
       (void)map_wms_refresh(NULL);
+   if(id==MAP_USGS_QUAKES && !previous && map_view.layer_visible[id])
+      (void)map_quakes_refresh(NULL);
 }
 static void map_layer_refresh_changed(GtkSpinButton *spin,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
@@ -6039,6 +6217,7 @@ static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
    v->metar_status=NULL;
+   v->quakes_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
@@ -6108,6 +6287,13 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_line_wrap(GTK_LABEL(v->alerts_status),TRUE);
          gtk_box_pack_start(GTK_BOX(group),v->alerts_status,FALSE,FALSE,1);
          map_alerts_status_update(v);
+      }
+      if(id==MAP_USGS_QUAKES) {
+         v->quakes_status=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(v->quakes_status),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(v->quakes_status),TRUE);
+         gtk_box_pack_start(GTK_BOX(group),v->quakes_status,FALSE,FALSE,1);
+         map_quakes_status_update(v);
       }
       if(id==MAP_METAR_OBS) {
          v->metar_status=gtk_label_new(NULL);
@@ -6204,6 +6390,9 @@ void rr_gtk_map_init(void) {
    map_metar_load_cache();
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
+   map_quakes_load_cache();
+   v->quakes_timer=g_timeout_add_seconds(60,map_quakes_refresh,NULL);
+   (void)map_quakes_refresh(NULL);
    for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++)map_wms_load_cache(v,i);
    v->wms_timer=g_timeout_add_seconds(60,map_wms_refresh,NULL);
    (void)map_wms_refresh(NULL);
@@ -6592,6 +6781,7 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    v->layer_list=NULL;
    v->alerts_status=NULL;
    v->metar_status=NULL;
+   v->quakes_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
 }
 static void map_layers_panel_resize(MapView *v) {
@@ -7155,6 +7345,10 @@ void rr_gtk_map_shutdown(void) {
    MapView *v = &map_view;
    v->alerts_stopping=TRUE;
    v->metar_stopping=TRUE;
+   v->quakes_stopping=TRUE;
+   if(v->quakes_timer){g_source_remove(v->quakes_timer);v->quakes_timer=0;}
+   rr_map_quakes_free(v->quakes_snapshot);
+   v->quakes_snapshot=NULL;
    v->wms_stopping=TRUE;
    if(v->wms_timer){g_source_remove(v->wms_timer);v->wms_timer=0;}
    for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++) {
