@@ -1227,7 +1227,8 @@ static inline gboolean rr_gtk_typed_page_wire(rr_gtk_graph_node_t *nodes,
  * definition or outside IC instance. Only explicitly exposed pins are
  * wired, and each placed IC still requires its own worker lifecycle. */
 static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
-   unsigned page,rr_audio_page_type_t type,gboolean remote) {
+   unsigned page,rr_audio_page_type_t type,gboolean remote,
+   const char *selected) {
    if(!cr || !saved || !*saved || !page ||
       type==RR_AUDIO_PAGE_ROUTING) return;
    rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
@@ -1336,6 +1337,18 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
       cairo_rectangle(cr,n->x-2.,n->y-2.,RR_GTK_GRAPH_NODE_W+4.,height+4.);
       cairo_stroke(cr);
    }
+   /* Selection is a view-only outline, never an audio graph mutation. */
+   if(selected && *selected)
+      for(guint i=0;i<count;i++) {
+         if(strcmp(identity[i].instance_id,selected)) continue;
+         cairo_set_source_rgba(cr,tint.red,tint.green,tint.blue,.95);
+         cairo_set_line_width(cr,2.5);
+         cairo_rectangle(cr,nodes[i+1].x-6.,nodes[i+1].y-6.,
+            RR_GTK_GRAPH_NODE_W+12.,
+            rr_gtk_graph_node_height(&nodes[i+1])+12.);
+         cairo_stroke(cr);
+         break;
+      }
    if(edges_used) rr_gtk_graph_draw_cables(cr,nodes,total,edges,edges_used);
    rr_gtk_graph_draw_foreground(cr,nodes,total,edges,edges_used);
    for(guint i=0;i<total;i++) {
