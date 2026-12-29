@@ -272,6 +272,7 @@ gtk_module_objs += gtk/gtk.tabs.o
 gtk_module_objs += gtk/gtk.decoders.o gtk/gtk.decoder-archive.o # decoder view and separated decode archive
 gtk_module_objs += gtk/gtk.channel-presets.o # Cross-receiver channel memory manager
 gtk_module_objs += gtk/gtk.map.o # Offline dual-scale Natural Earth and decode spot map
+gtk_module_objs += gtk/gtk.spots-history.o # Persistent callsign notes, CQ and QSO history
 gtk_module_objs += gtk/gtk.terminal.o
 gtk_module_objs += gtk/gtk.txpower.o	# TX power box
 gtk_module_objs += gtk/gtk.userlist.o	# GTK part of the userlist
