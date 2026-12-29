@@ -140,6 +140,7 @@ rrclient_objs += channel.presets.o # Shared channel library JSON and receiver-in
 rrclient_objs += space.weather.o # Headless cached NOAA global Kp and X-ray feeds
 rrclient_objs += map.store.o # Separate local map/spot databases and Maidenhead positions
 rrclient_objs += map.providers.o # Headless overlay provider catalog and source policies
+rrclient_objs += map.alerts.o # NWS GeoJSON alert snapshot adapter
 rrclient_objs += backup.o
 rrclient_objs += config.layers.o
 rrclient_objs += identity.store.o
