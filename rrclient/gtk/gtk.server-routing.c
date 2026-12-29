@@ -9114,6 +9114,101 @@ static void audio_typed_expose_pin(GtkMenuItem *item,gpointer unused) {
    audio_size_canvas();
    audio_status_set("IC public pin exposed on this graph page; server Apply pending.");
 }
+/* Remote and Local share the exact inside-only interface contract.
+ * Outside IC faces never edit their definition's sockets. */
+static void audio_typed_unexpose_pin(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *external=g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-external");
+   const char *node=g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-node");
+   const char *port=g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-port");
+   const gboolean output=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-output"))!=0;
+   if(!external || !node || !port || !audio_loaded || !audio_editable ||
+      !audio_lock_mine || !audio_document || *audio_pending_kind ||
+      audio_typed_domain()==RR_AUDIO_PAGE_ROUTING) return;
+   const unsigned page=audio_active_page;
+   char definition[RR_COMPOUND_NAME_MAX],reason[256]={0};
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(
+      audio_document->compound_catalog,reason,sizeof(reason));
+   const rr_compound_graph_t *inside=catalog?
+      rr_compound_catalog_graph(catalog,definition):NULL;
+   rr_compound_graph_t *candidate=inside?
+      rr_compound_graph_clone(inside):NULL;
+   uint64_t revision=catalog?
+      rr_compound_catalog_revision(catalog,definition):0;
+   gboolean ok=candidate && revision && revision<UINT64_MAX &&
+      rr_compound_graph_unexpose(candidate,external,output,node,port);
+   if(ok) {
+      ok=rr_compound_catalog_publish(catalog,definition,revision+1,
+         candidate,reason,sizeof(reason));
+      if(ok) candidate=NULL;
+   }
+   char *updated=ok?rr_compound_catalog_format(catalog):NULL;
+   if(updated) {
+      rr_audio_route_document_t *draft=g_memdup2(audio_document,sizeof(*draft));
+      ok=draft && rr_audio_route_document_compounds_put(
+         draft,updated,reason,sizeof(reason));
+      if(ok && audio_active_page==page && audio_lock_mine &&
+         !*audio_pending_kind) {
+         audio_history_capture();
+         *audio_document=*draft;
+         audio_dirty=TRUE;
+         audio_history_capture();
+         audio_size_canvas();
+         audio_status_set("IC inside interface updated; server Apply pending.");
+      } else ok=FALSE;
+      g_free(draft);
+      rr_compound_catalog_text_free(updated);
+   } else ok=FALSE;
+   if(!ok) audio_status_set(*reason?reason:
+      "IC binding still has external consumers or a dependent definition.");
+   rr_compound_graph_free(candidate);
+   rr_compound_catalog_free(catalog);
+}
+static void audio_typed_inside_interface_menu(GtkWidget *menu) {
+   if(!audio_loaded || !audio_document || !audio_editable || !audio_lock_mine ||
+      *audio_pending_kind || audio_typed_domain()==RR_AUDIO_PAGE_ROUTING)
+      return;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",audio_active_page);
+   rr_compound_catalog_t *cat=rr_compound_catalog_parse(
+      audio_document->compound_catalog,NULL,0);
+   const rr_compound_graph_t *graph=cat?
+      rr_compound_catalog_graph(cat,definition):NULL;
+   if(!graph) { rr_compound_catalog_free(cat); return; }
+   GtkWidget *root=gtk_menu_item_new_with_label("IC Inside Interface");
+   GtkWidget *submenu=gtk_menu_new();
+   GtkWidget *remove=gtk_menu_item_new_with_label("Remove Exposed Binding");
+   GtkWidget *bindings=gtk_menu_new();
+   guint count=0;
+   for(size_t i=0;i<rr_compound_graph_binding_count(graph);i++) {
+      rr_compound_binding_view_t v={0};
+      if(!rr_compound_graph_binding_at(graph,i,&v)) continue;
+      gchar *label=g_strdup_printf("%s %s → %s.%s",
+         v.output?"OUT":"IN",v.external_id,v.node_id,v.port_id);
+      GtkWidget *choice=gtk_menu_item_new_with_label(label);
+      g_free(label);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-unexpose-node",
+         g_strdup(v.node_id),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-unexpose-port",
+         g_strdup(v.port_id),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-unexpose-external",
+         g_strdup(v.external_id),g_free);
+      g_object_set_data(G_OBJECT(choice),"rr-ic-unexpose-output",
+         GUINT_TO_POINTER(v.output));
+      g_signal_connect(choice,"activate",
+         G_CALLBACK(audio_typed_unexpose_pin),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(bindings),choice);
+      count++;
+   }
+   gtk_widget_set_sensitive(remove,count>0);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(remove),bindings);
+   gtk_menu_shell_append(GTK_MENU_SHELL(submenu),remove);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(root),submenu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),root);
+   rr_compound_catalog_free(cat);
+}
 static void audio_typed_connect_pins(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    const rr_audio_page_type_t type=audio_typed_domain();
@@ -9821,6 +9916,7 @@ static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
    g_free(draft);
 }
 static void audio_canvas_view_menu(GtkWidget *menu) {
+   audio_typed_inside_interface_menu(menu);
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
                             G_CALLBACK(audio_canvas_menu_page), NULL);
