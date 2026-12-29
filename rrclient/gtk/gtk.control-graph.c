@@ -1823,6 +1823,26 @@ gboolean rr_logic_canvas_duplicate(const char *id) {
    save_model();
    return TRUE;
 }
+/* All canvas additions use the currently edited page, not the model's
+ * default page 1. Keep page assignment and initial position together. */
+static gboolean finish_created(gate_view_t *b) {
+   if (!b) return FALSE;
+   char id[RR_CONTROL_NAME_LEN];
+   g_strlcpy(id, b->id, sizeof(id));
+   if (rr_logic_page_of(id) != active_logic_page &&
+       !rr_logic_page_move(id, active_logic_page)) {
+      g_warning("Cannot assign new logic block %s to page %u", id,
+                (unsigned)active_logic_page);
+      rr_logic_remove(id);
+      place_pending = FALSE;
+      last_created[0] = 0;
+      return FALSE;
+   }
+   placement(b);
+   g_strlcpy(last_created, id, sizeof(last_created));
+   save_model();
+   return TRUE;
+}
 void rr_logic_canvas_add_kind(unsigned kind) {
    last_created[0] = 0;
    if (kind > (unsigned)RR_GATE_XNOR) {
@@ -1834,9 +1854,7 @@ void rr_logic_canvas_add_kind(unsigned kind) {
       place_pending = FALSE;
       return;
    }
-   placement(b);
-   g_strlcpy(last_created, b->id, sizeof(last_created));
-   save_model();
+   finish_created(b);
 }
 void rr_logic_canvas_add(GtkWidget *parent) {
    last_created[0] = 0;
@@ -1873,9 +1891,7 @@ void rr_logic_canvas_add_note(void) {
       place_pending = FALSE;
       return;
    }
-   placement(b);
-   g_strlcpy(last_created, b->id, sizeof(last_created));
-   save_model();
+   finish_created(b);
 }
 void rr_logic_canvas_add_sign(void) {
    last_created[0] = 0;
@@ -1884,9 +1900,7 @@ void rr_logic_canvas_add_sign(void) {
       place_pending = FALSE;
       return;
    }
-   placement(b);
-   g_strlcpy(last_created, b->id, sizeof(last_created));
-   save_model();
+   finish_created(b);
 }
 void rr_logic_canvas_add_text(void) {
    last_created[0] = 0;
@@ -1915,9 +1929,7 @@ void rr_logic_canvas_add_text(void) {
          gate_view_t *b = rr_logic_add_sign(label, 0x26784d);
          if (b) {
             rr_logic_sign_texts(b->id, label, gtk_entry_get_text(GTK_ENTRY(off)));
-            placement(b);
-            g_strlcpy(last_created, b->id, sizeof(last_created));
-            save_model();
+            finish_created(b);
          }
       }
    }
@@ -1930,9 +1942,7 @@ void rr_logic_canvas_add_slew(void) {
    last_created[0]=0;
    gate_view_t *b=rr_logic_add_slew();
    if(!b){place_pending=FALSE;return;}
-   placement(b);
-   g_strlcpy(last_created,b->id,sizeof(last_created));
-   save_model();
+   finish_created(b);
 }
 void rr_logic_canvas_add_timer(unsigned mode) {
    last_created[0] = 0;
@@ -1941,12 +1951,10 @@ void rr_logic_canvas_add_timer(unsigned mode) {
       place_pending = FALSE;
       return;
    }
-   placement(b);
-   g_strlcpy(last_created, b->id, sizeof(last_created));
-   save_model();
+   finish_created(b);
    /* A new Solar Timer needs a location and independent offsets; open its
     * existing properties editor immediately instead of leaving it inert. */
-   if (mode >= 4) {
+   if (mode >= 4 && last_created[0]) {
       properties(b, GTK_IS_WIDGET(callback_user) ? GTK_WIDGET(callback_user) : NULL);
    }
 }
@@ -1957,9 +1965,7 @@ void rr_logic_canvas_add_constant(gboolean high) {
       place_pending = FALSE;
       return;
    }
-   placement(b);
-   g_strlcpy(last_created, b->id, sizeof(last_created));
-   save_model();
+   finish_created(b);
 }
 gchar *rr_logic_canvas_export(void) {
    return rr_logic_export();
