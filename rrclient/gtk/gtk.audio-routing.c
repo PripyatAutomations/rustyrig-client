@@ -923,6 +923,8 @@ static void routing_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
 }
 /* Local Routing's historical A/B interface is separate from the
  * typed catalog. Check BOTH before unwrapping the inside page. */
+static void routing_graph_clear_selection(void);
+static void routing_logic_history_capture(void);
 static void routing_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"trunk-id");
