@@ -17,6 +17,8 @@
 #include <rrclient/map.cache-meta.h>
 #include <rrclient/map.pota.h>
 #include <rrclient/map.pskreporter.h>
+#include <rrclient/api.keys.h>
+#include "gtk.file-editor.config.h"
 #include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
@@ -56,7 +58,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
@@ -70,9 +72,35 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Sea surface temperature (NOAA CoastWatch)", "Sea temperature stations (NOAA NDBC)",
    "Land air temperature (GFS field + METAR stations)", "Weather condition icons (METAR)",
    "METAR wind directions", "METAR station temperatures",
-   "POTA activators (Parks on the Air)"
+   "POTA activators (Parks on the Air)", "Weather Underground PWS"
 };
 /* Missing data-source integrations are never presented as working overlays. */
+
+/* Provider API tokens live exclusively in rrclient/api.keys's private
+ * credential file. Never persist them with map settings or snapshots. */
+static const char *map_layer_api_credential(guint id) {
+   switch(id) {
+   case MAP_WUNDERGROUND: return "weatherunderground";
+   case MAP_REPEATERS: return "openrepeater";
+   case MAP_LIGHTNING: return "lightning.provider";
+   default: return NULL;
+   }
+}
+static gboolean map_layer_has_key(guint id) {
+   const char *name=map_layer_api_credential(id);
+   if(!name)return TRUE;
+   gchar *key=rrclient_api_key_get(name);
+   gboolean present=key && *key;
+   if(key){memset(key,0,strlen(key));g_free(key);}
+   return present;
+}
+static gboolean map_wu_has_station(void) {
+   gchar *station=rrclient_database_setting_get("map.wunderground.station");
+   gboolean ok=station && *station;
+   g_free(station);
+   return ok;
+}
+
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_WSPR || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
@@ -80,7 +108,7 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
-          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER;
+          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER || id==MAP_WUNDERGROUND;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -100,6 +128,8 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_MUF: return 30;
    case MAP_REPEATERS: return 1440;
    case MAP_POTA: return 5;
+   case MAP_WUNDERGROUND: return 10;
+   case MAP_WUNDERGROUND: return 10;
    case MAP_SATELLITES: return 1; /* live ISS position; not TLE polling */
    default: return 0; /* computed locally or event-driven */
    }
@@ -8942,6 +8972,13 @@ static gboolean map_cache_status_refresh(gpointer user) {
    return G_SOURCE_CONTINUE;
 }
 
+static void map_layer_open_api_keys(GtkButton *button,gpointer user) {
+   (void)button;
+   MapView *v=user;
+   rrclient_cfg_api_keys_show(v->page);
+   /* API key state may have changed; rebuild in the same Layers panel. */
+   map_layers_rebuild(v);
+}
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
@@ -8966,16 +9003,43 @@ static void map_layers_rebuild(MapView *v) {
       if(id==MAP_KP || id==MAP_XRAY)continue;
       GtkWidget *group=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
       GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
-      GtkWidget *check=gtk_check_button_new_with_label(map_layer_names[id]);
+      const char *required=map_layer_api_credential(id);
+      const gboolean has_key=map_layer_has_key(id);
+      const gboolean can_enable=map_layer_ready(id) &&
+         (!required || has_key) &&
+         (id!=MAP_WUNDERGROUND || map_wu_has_station());
+      gchar *checkbox_label=required && !has_key?
+         g_strdup_printf("%s — API Key Required",map_layer_names[id]):
+         id==MAP_WUNDERGROUND && !map_wu_has_station()?
+         g_strdup_printf("%s — Station ID Required",map_layer_names[id]):
+         !map_layer_ready(id)?
+         g_strdup_printf("%s — Source adapter pending",map_layer_names[id]):
+         g_strdup(map_layer_names[id]);
+      GtkWidget *check=gtk_check_button_new_with_label(checkbox_label);
+      g_free(checkbox_label);
       gtk_widget_set_hexpand(check,TRUE);
       gtk_widget_set_halign(check,GTK_ALIGN_FILL);
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),v->layer_visible[id]);
-      gtk_widget_set_sensitive(check,map_layer_ready(id));
-      if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
-         "Source adapter not yet implemented; available in a future build.");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),
+         can_enable && v->layer_visible[id]);
+      gtk_widget_set_sensitive(check,can_enable);
+      if(!has_key && required)gtk_widget_set_tooltip_text(check,
+         "API Key Required. Set this credential in the API Keys manager.");
+      else if(id==MAP_WUNDERGROUND && !map_wu_has_station())
+         gtk_widget_set_tooltip_text(check,
+            "Enter the PWS Station ID for your Weather Underground subscription.");
+      else if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
+            "Source adapter pending. Saving a key does not enable unsupported data.");
       g_signal_connect(check,"toggled",
          G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
+
+      if(required) {
+         GtkWidget *keys=gtk_button_new_with_label("API Keys…");
+         gtk_widget_set_tooltip_text(keys,
+             "Open the central credential manager; tokens are stored privately");
+         g_signal_connect(keys,"clicked",G_CALLBACK(map_layer_open_api_keys),v);
+         gtk_box_pack_start(GTK_BOX(header),keys,FALSE,FALSE,2);
+      }
       GtkWidget *grip=gtk_event_box_new();
       GtkWidget *drag_label=gtk_label_new("⠿");
       gtk_widget_set_tooltip_text(grip,"Drag this handle to reorder map layers");
