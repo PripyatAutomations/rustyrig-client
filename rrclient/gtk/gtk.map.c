@@ -2632,6 +2632,15 @@ static gboolean map_sat_alert_next_pass(const MapOmmElement *sat,
       if(in_pass && prev.elevation_rad>=0. && look.elevation_rad<0.) {
          const double end=map_sgp4_horizon_cross(sat,observer_lat,observer_lon,
                                                 t-120,t,FALSE);
+         if(start>0.) {
+            /* Refine peak between coarse samples, especially fast LEO passes. */
+            for(double tpeak=MAX(start,(double)t-180.);
+                       tpeak<end;tpeak+=15.) {
+               sgp4_look_angles_t fine={0};
+               if(map_sgp4_look(sat,tpeak,observer_lat,observer_lon,&fine))
+                  peak=MAX(peak,fine.elevation_rad);
+            }
+         }
          if(start>0. && sgp4_rad_to_deg(peak)+0.001>=minimum) {
             *aos=(gint64)start;*los=(gint64)end;
             *maximum=sgp4_rad_to_deg(peak);
@@ -2662,7 +2671,16 @@ static void map_sat_alert_notify(const MapOmmElement *sat,
       g_application_send_notification(app,id,notification);
       g_free(id);g_object_unref(notification);
    } else {
-      /* Useful fallback for non-GApplication GTK hosts; no modal dialog. */
+      /* GTK hosts without a registered GApplication use desktop notify-send
+       * where installed (Linux), never blocking or raising a modal dialog. */
+      if(g_find_program_in_path("notify-send")) {
+         const gchar *argv[]={"notify-send","--app-name=RustyRig",
+                               "--icon=satellite",title,body,NULL};
+         GError *error=NULL;
+         GSubprocess *proc=g_subprocess_newv(argv,G_SUBPROCESS_FLAGS_NONE,&error);
+         if(proc)g_object_unref(proc);
+         g_clear_error(&error);
+      }
       g_message("Satellite pass alert: %s — %s",title,body);
       GdkDisplay *display=gdk_display_get_default();
       if(display)gdk_display_beep(display);
@@ -2677,7 +2695,7 @@ static gboolean map_sat_alerts_tick(gpointer user) {
    double lat,lon;
    if(!map_follow_position(v,&lat,&lon))return G_SOURCE_CONTINUE;
    const gint64 now=(gint64)time(NULL);
-   gboolean save=FALSE;
+   gboolean save=FALSE,updated=FALSE;
    for(guint i=0;i<v->satellite_alerts->len;i++) {
       MapSatelliteAlert *alert=&g_array_index(v->satellite_alerts,
                                               MapSatelliteAlert,i);
@@ -2696,6 +2714,7 @@ static gboolean map_sat_alerts_tick(gpointer user) {
          alert->next_aos=found?aos:0;
          alert->next_los=found?los:0;
          alert->max_elevation=found?max_el:0.;
+         updated=TRUE;
       }
       if(alert->next_aos && alert->last_fired_aos!=alert->next_aos &&
          now>=alert->next_aos-(gint64)alert->lead_min*60 &&
@@ -2706,6 +2725,7 @@ static gboolean map_sat_alerts_tick(gpointer user) {
       }
    }
    if(save)map_sat_alerts_save(v);
+   if(updated)map_sat_alerts_rebuild(v);
    return G_SOURCE_CONTINUE;
 }
 static void map_sat_alerts_rebuild(MapView *v);
@@ -2731,8 +2751,14 @@ static void map_sat_alerts_rebuild(MapView *v) {
                                                 MapSatelliteAlert,i);
       const MapOmmElement *sat=map_sgp4_find(v,a->norad);
       GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
-      gchar *label=g_strdup_printf("%s · %u min · ≥%u°",
-          sat?sat->name:"NORAD",a->lead_min,a->min_elevation);
+      GDateTime *arrival=a->next_aos?
+         g_date_time_new_from_unix_local(a->next_aos):NULL;
+      gchar *arrival_str=arrival?
+         g_date_time_format(arrival,"%a %H:%M"):g_strdup("awaiting orbit");
+      gchar *label=g_strdup_printf("%s (%"G_GUINT64_FORMAT") · %u min · ≥%u° · %s",
+          sat?sat->name:"NORAD",a->norad,a->lead_min,a->min_elevation,arrival_str);
+      g_free(arrival_str);
+      if(arrival)g_date_time_unref(arrival);
       GtkWidget *name=gtk_label_new(label);
       g_free(label);
       gtk_label_set_xalign(GTK_LABEL(name),0.);
@@ -7261,6 +7287,10 @@ static gboolean map_center_grid(MapView *v, const char *grid, gboolean force) {
 /* Map navigation only. Selecting a target must never change radio CAT/PTT. */
 static gboolean map_follow_position(MapView *v,double *lat,double *lon) {
    const char *key=v->follow_target;
+   if(!strcmp(key,"station")) {
+      if(!v->station_valid)return FALSE;
+      *lat=v->station_lat;*lon=v->station_lon;return TRUE;
+   }
    if(!*key || !strcmp(key,"auto")) {
       /* Fallback until the active-radio selection is published by the client.
        * Stable first connected entry; don't chase unrelated locator events. */
@@ -7281,6 +7311,7 @@ static gboolean map_follow_position(MapView *v,double *lat,double *lon) {
             *lat=b.lat;*lon=b.lon;return TRUE;
          }
       }
+      if(v->station_valid){*lat=v->station_lat;*lon=v->station_lon;return TRUE;}
       return FALSE;
    }
    if(g_str_has_prefix(key,"rig:")) {
@@ -7367,7 +7398,9 @@ static gboolean map_follow_refresh(gpointer data) {
       g_signal_handlers_block_by_func(v->follow_combo,map_follow_select,v);
       GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(v->follow_combo);
       gtk_combo_box_text_remove_all(combo);
-      gtk_combo_box_text_append(combo,"auto","Auto (first connected)");
+      gtk_combo_box_text_append(combo,"auto","Auto (connected / station)");
+      if(v->station_valid)
+         gtk_combo_box_text_append(combo,"station","My station (configured)");
       for(guint i=0;i<v->rig_locator_count;i++) {
          const rrclient_locator_snapshot_t *r=&v->rig_locators[i];
          rr_map_bounds_t b;
