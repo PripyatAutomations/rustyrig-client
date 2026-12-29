@@ -20646,7 +20646,12 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
 }
 
 static gboolean graph_pointer(double x, double y, double *gx, double *gy) {
-   if (!graph_snapshot || graph_scale <= 0) {
+   /* Typed GStreamer/GNU Radio pages edit their own saved IC graph, not
+    * the live PCM snapshot.  Do not disable their canvas interactions
+    * merely because the audio snapshot is unavailable. */
+   if (graph_scale <= 0 ||
+       (!graph_snapshot &&
+        routing_page_domain(rr_logic_canvas_get_page()) == RR_AUDIO_PAGE_ROUTING)) {
       return FALSE;
    }
    *gx = (x - graph_offset_x) / graph_scale;
