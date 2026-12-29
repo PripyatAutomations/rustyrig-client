@@ -23,6 +23,11 @@ bool rrclient_ic_runtime_cv(const char *instance,unsigned page,
 bool rrclient_ic_runtime_midi(const char *instance,unsigned page,
                               const char *public_pin,
                               const uint8_t *bytes,size_t count);
+/* Core-thread-only typed source routing, automatically validated against
+ * explicitly saved parent-graph rr-core:number/midi -> IC cables. */
+void rrclient_ic_runtime_cv_tick(void);
+void rrclient_ic_runtime_midi_source(const char *source,
+                                     const uint8_t *bytes,size_t count);
 void rrclient_ic_pcm_publish(const char *source, const void *samples,
                              size_t frames, const rr_pcm_stream_format_t *format);
 /* Implemented by the local audio owner; invoked only for validated,
