@@ -292,6 +292,7 @@ typedef struct {
    guint rig_locator_count;
    gboolean center_pending, manual_pan, follow_rig;
    GtkWidget *follow_combo, *follow_button;
+   gulong follow_combo_handler;
    guint follow_tick;
    char follow_target[512];
    char *follow_choices;
@@ -7905,7 +7906,8 @@ static gboolean map_follow_refresh(gpointer data) {
    if(g_strcmp0(v->follow_choices,available->str)) {
       g_free(v->follow_choices);
       v->follow_choices=g_string_free(available,FALSE);
-      g_signal_handlers_block_by_func(v->follow_combo,map_follow_select,v);
+      if(v->follow_combo_handler)
+         g_signal_handler_block(v->follow_combo,v->follow_combo_handler);
       GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(v->follow_combo);
       gtk_combo_box_text_remove_all(combo);
       gtk_combo_box_text_append(combo,"auto","Auto (connected / station)");
@@ -7936,7 +7938,8 @@ static gboolean map_follow_refresh(gpointer data) {
             gtk_combo_box_text_append(combo,v->follow_target,"Offline selected radio");
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),v->follow_target);
       }
-      g_signal_handlers_unblock_by_func(v->follow_combo,map_follow_select,v);
+      if(v->follow_combo_handler)
+         g_signal_handler_unblock(v->follow_combo,v->follow_combo_handler);
    } else g_string_free(available,TRUE);
    map_follow_center(v,FALSE);
    return G_SOURCE_CONTINUE;
@@ -8750,8 +8753,9 @@ static gboolean map_layer_is_geographic(guint id) {
 /* Explicit grip-only GTK DnD prevents opacity sliders, buttons and
  * checkboxes from becoming accidental drag sources. Stable IDs, not
  * visible row indices, are transferred within this application. */
+static gchar map_layer_target_mime[]="application/x-rustyrig-map-layer";
 static GtkTargetEntry map_layer_drag_targets[]={
-   {"application/x-rustyrig-map-layer",GTK_TARGET_SAME_APP,0}
+   {map_layer_target_mime,GTK_TARGET_SAME_APP,0}
 };
 static void map_layer_drag_data_get(GtkWidget *widget,GdkDragContext *context,
                                    GtkSelectionData *selection,guint info,
@@ -9443,6 +9447,7 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.legend_quick_toggle = NULL;
    map_view.measure_toggle = NULL;
    map_view.follow_combo = NULL;
+   map_view.follow_combo_handler = 0;
    map_view.follow_button = NULL;
    map_view.measure_panel = NULL;
    map_view.measure_status = NULL;
@@ -9975,7 +9980,8 @@ void rr_gtk_map_show(void) {
    v->follow_combo=follow_combo;
    gtk_widget_set_tooltip_text(follow_combo,"Map reference radio; does not affect CAT or PTT");
    gtk_box_pack_start(GTK_BOX(options),follow_combo,FALSE,FALSE,1);
-   g_signal_connect(follow_combo,"changed",G_CALLBACK(map_follow_select),v);
+   v->follow_combo_handler=g_signal_connect(
+      follow_combo,"changed",G_CALLBACK(map_follow_select),v);
    GtkWidget *follow_button=gtk_button_new_with_label(v->follow_rig?"Following":"Follow");
    v->follow_button=follow_button;
    gtk_widget_set_tooltip_text(follow_button,"Track selected receiver; drag to pause, click Resume to continue");
