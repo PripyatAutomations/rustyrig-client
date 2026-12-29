@@ -51,10 +51,9 @@ static void remote_cfg_selected(GtkComboBox *selector,gpointer unused) {
 static void remote_cfg_refresh(GtkButton *button,gpointer unused) {
    (void)button;(void)unused;
    if(!GTK_IS_COMBO_BOX(view.server))return;
-   gchar *profile=gtk_combo_box_get_active_id(GTK_COMBO_BOX(view.server));
+   const gchar *profile=gtk_combo_box_get_active_id(GTK_COMBO_BOX(view.server));
    if(!profile || !*profile || !strcmp(profile,"none")) {
       remote_cfg_status("Select an authenticated server connection.");
-      g_free(profile);
       return;
    }
    g_strlcpy(view.profile,profile,sizeof(view.profile));
@@ -63,12 +62,11 @@ static void remote_cfg_refresh(GtkButton *button,gpointer unused) {
    if(!gtk_admin_command_event(view.status,profile,
          "server-config-catalog-get","",NULL,NULL))
       remote_cfg_status("Unable to send configuration request to this server.");
-   g_free(profile);
 }
 static void remote_cfg_servers(GtkButton *button,gpointer unused) {
    (void)button;(void)unused;
    if(!GTK_IS_COMBO_BOX_TEXT(view.server))return;
-   gchar *previous=gtk_combo_box_get_active_id(GTK_COMBO_BOX(view.server));
+   gchar *previous=g_strdup(gtk_combo_box_get_active_id(GTK_COMBO_BOX(view.server)));
    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(view.server));
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(view.server),
                              "none","Choose server...");
