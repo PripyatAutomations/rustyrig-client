@@ -467,6 +467,77 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
    if(count)memcpy(ic_aux_routes,next,count*sizeof(next[0]));
    ic_aux_count=count;
 }
+/* The manager has already validated the typed subprocess frame. Only
+ * a saved INSIDE output binding can publish it to the parent graph.
+ * Lookup is performed on the core reactor (never in an audio callback). */
+static void ic_lv2_aux_output(const char *processor,
+                              const struct rr_lv2_aux_frame *event,
+                              void *unused) {
+   (void)unused;
+   if(!processor || !rr_lv2_aux_valid(event) || !ic_workers ||
+      g_atomic_int_get(&ic_stopping))return;
+   const ic_worker_t *worker=NULL;
+   GHashTableIter it;gpointer key,value;
+   g_hash_table_iter_init(&it,ic_workers);
+   while(g_hash_table_iter_next(&it,&key,&value)) {
+      const ic_worker_t *candidate=value;
+      if(candidate->wanted && candidate->ready &&
+         !strcmp(candidate->process+5,processor)) {
+         worker=candidate;break;
+      }
+   }
+   if(!worker || !fwdsp_audio_native_processor_ready(worker->process))
+      return;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *catalog=saved && *saved?
+      rr_compound_catalog_parse(saved,NULL,0):NULL;
+   g_free(saved);
+   if(!catalog)return;
+   const rr_compound_graph_t *def=
+      rr_compound_catalog_graph(catalog,worker->definition);
+   if(!def || rr_compound_graph_page_type(def)!=RR_COMPOUND_PAGE_LV2 ||
+      rr_compound_catalog_revision(catalog,worker->definition)!=worker->revision)
+      goto done;
+   unsigned rate=0;
+   char *recipe=rr_pipeline_compound_lv2_compile(catalog,worker->definition,
+                                                &rate,NULL,0);
+   gchar *hash=recipe?
+      g_compute_checksum_for_string(G_CHECKSUM_SHA256,recipe,-1):NULL;
+   const gboolean matches=hash && rate==worker->rate &&
+      !strcmp(worker->pipeline_hash,hash);
+   g_free(hash);g_free(recipe);
+   if(!matches)goto done;
+   char internal[RR_COMPOUND_NAME_MAX];
+   g_snprintf(internal,sizeof(internal),"%s:%s",
+              event->type==RR_LV2_AUX_CV?"cv":"midi",event->port);
+   for(size_t b=0;b<rr_compound_graph_binding_count(def);b++) {
+      rr_compound_binding_view_t binding={0};
+      if(!rr_compound_graph_binding_at(def,b,&binding) ||
+         !binding.output || binding.signal_type!=event->type ||
+         strcmp(binding.node_id,event->node) ||
+         strcmp(binding.port_id,internal))continue;
+      for(unsigned i=0;i<ic_aux_count;i++) {
+         ic_aux_route_t *route=&ic_aux_routes[i];
+         char prefix[40];
+         g_snprintf(prefix,sizeof(prefix),"page.%u/",route->page);
+         if(!g_str_has_prefix(worker->id,prefix) ||
+            strcmp(route->source,worker->id+strlen(prefix)) ||
+            strcmp(route->source_pin,binding.external_id) ||
+            route->signal!=event->type)continue;
+         if(event->type==RR_LV2_AUX_CV) {
+            if(rrclient_ic_runtime_cv(route->instance,route->page,
+                                      route->pin,event->cv_value)) {
+               route->sent=TRUE;route->last=event->cv_value;
+            }
+         } else if(event->type==RR_LV2_AUX_MIDI) {
+            (void)rrclient_ic_runtime_midi(route->instance,route->page,
+                route->pin,event->midi,event->midi_length);
+         }
+      }
+   }
+done:
+   rr_compound_catalog_free(catalog);
+}
 static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
    if(!ic_workers)
       ic_workers=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,
@@ -563,6 +634,14 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                       fwdsp_audio_native_processor_start(w->process,pipeline,
                                                          ic_output,NULL))) {
                      w->launched=now;
+                     if(native_lv2 &&
+                        !fwdsp_lv2_set_aux_callback(w->process,
+                                                   ic_lv2_aux_output,NULL)) {
+                        Log(LOG_WARN,"ic.local",
+                           "Cannot bind typed LV2 output callback for %s",qualified);
+                        (void)fwdsp_processor_stop(w->process);
+                        w->ready=FALSE;
+                     }
                      /* A live appsrc may need a buffer to complete the
                       * asynchronous PLAYING transition. Do not wait for
                       * READY to send the single silent 20 ms preflight
