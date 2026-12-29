@@ -16,6 +16,7 @@
 #include <rrclient/map.quakes.h>
 #include <rrclient/map.cache-meta.h>
 #include <rrclient/map.pota.h>
+#include <rrclient/map.pskreporter.h>
 #include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
@@ -79,7 +80,7 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
-          id==MAP_SATELLITES || id==MAP_POTA;
+          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -187,6 +188,11 @@ typedef struct {
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
    GtkWidget *iss_status;
+   rr_map_psk_t *psk_snapshot;
+   gint64 psk_updated,psk_attempt;
+   gboolean psk_fetching,psk_stopping;
+   guint psk_timer;
+   char psk_call[40];
    rr_map_pota_t *pota_snapshot;
    gint64 pota_updated,pota_attempt;
    gboolean pota_fetching,pota_stopping;
@@ -3894,6 +3900,159 @@ static gchar *map_quakes_cache_path(void) {
                            "usgs-quakes-day.geojson",NULL);
 }
 
+
+/* PSK Reporter is queried only for our configured station callsign. No
+ * network-wide scrape. The documented service limit is >=5 minutes.
+ * The retrieved path endpoints are Maidenhead grid centers. */
+typedef struct { gchar *body; gchar call[40]; gint64 stamp; } MapPskJob;
+static void map_psk_job_free(gpointer ptr) {
+   MapPskJob *j=ptr;g_free(j->body);g_free(j);
+}
+static gchar *map_psk_cache_path(const char *call) {
+   gchar *safe=g_strdup(call);
+   for(char *p=safe;*p;p++)
+      if(!g_ascii_isalnum(*p))*p='_';
+   gchar *name=g_strdup_printf("pskreporter-%s.xml",safe);
+   gchar *path=g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",name,NULL);
+   g_free(name);g_free(safe);return path;
+}
+static void map_psk_worker(GTask *task,gpointer object,gpointer data,
+                           GCancellable *cancel) {
+   (void)object;(void)cancel;
+   MapPskJob *j=data;
+   rr_map_psk_t *parsed=j->body?
+      rr_map_psk_parse(j->body,strlen(j->body),(gint64)time(NULL),j->call):NULL;
+   if(parsed) {
+      gchar *path=map_psk_cache_path(j->call);
+      gchar *dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0 && j->stamp==0)
+         (void)g_file_set_contents_full(path,j->body,-1,
+                 G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+   }
+   g_task_return_pointer(task,parsed,(GDestroyNotify)rr_map_psk_free);
+}
+static void map_psk_parsed(GObject *object,GAsyncResult *result,gpointer unused) {
+   (void)object;(void)unused;
+   MapPskJob *job=g_task_get_task_data(G_TASK(result));
+   rr_map_psk_t *parsed=g_task_propagate_pointer(G_TASK(result),NULL);
+   map_view.psk_fetching=FALSE;
+   if(map_view.psk_stopping || g_ascii_strcasecmp(map_view.psk_call,job->call) ||
+      (job->stamp && map_view.psk_updated>job->stamp)) {
+      rr_map_psk_free(parsed);return;
+   }
+   if(parsed) {
+      rr_map_psk_free(map_view.psk_snapshot);
+      map_view.psk_snapshot=parsed;
+      map_view.psk_updated=job->stamp?job->stamp:(gint64)time(NULL);
+      if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+   }
+}
+static void map_psk_received(GObject *source,GAsyncResult *result,gpointer unused) {
+   (void)unused;
+   gchar *body=NULL,*err=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(
+      G_SUBPROCESS(source),result,&body,&err,&error);
+   if(ok && g_subprocess_get_successful(G_SUBPROCESS(source)) &&
+      body && strlen(body)<=1024*1024 && !map_view.psk_stopping) {
+      MapPskJob *job=g_new0(MapPskJob,1);
+      job->body=g_steal_pointer(&body);
+      g_strlcpy(job->call,map_view.psk_call,sizeof(job->call));
+      GTask *task=g_task_new(NULL,NULL,map_psk_parsed,NULL);
+      g_task_set_task_data(task,job,map_psk_job_free);
+      g_task_run_in_thread(task,map_psk_worker);
+      g_object_unref(task);
+   } else {
+      map_view.psk_fetching=FALSE;
+      g_debug("map: PSK Reporter unavailable: %s",
+              error?error->message:err?err:"HTTP failure");
+   }
+   g_free(body);g_free(err);g_clear_error(&error);
+}
+static gboolean map_psk_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(v->psk_stopping || !v->layer_visible[MAP_PSKREPORTER] ||
+      v->psk_fetching || !v->own_call[0])return G_SOURCE_CONTINUE;
+   /* Switching stations invalidates the source identity and cache. */
+   if(g_ascii_strcasecmp(v->psk_call,v->own_call)) {
+      rr_map_psk_free(v->psk_snapshot);v->psk_snapshot=NULL;
+      g_strlcpy(v->psk_call,v->own_call,sizeof(v->psk_call));
+      v->psk_updated=v->psk_attempt=0;
+   }
+   gint64 now=(gint64)time(NULL);
+   const gint64 interval=MAX(300,(gint64)v->layer_refresh_min[MAP_PSKREPORTER]*60);
+   if((v->psk_attempt && now-v->psk_attempt<interval) ||
+      (v->psk_updated && now-v->psk_updated<interval))
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   gchar *field=g_strdup_printf("callsign=%s",v->psk_call);
+   const gchar *const argv[]={"curl","--fail","--silent","--show-error",
+       "--location","--proto","=https","--proto-redir","=https",
+       "--max-time","20","--max-filesize","1048576",
+       "--get","--data-urlencode",field,
+       "--data","flowStartSeconds=-3600&rptlimit=400&rronly=1&noactive=1",
+       "https://retrieve.pskreporter.info/query",NULL};
+   GError *error=NULL;
+   GSubprocess *p=g_subprocess_newv(argv,
+       G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   v->psk_attempt=now;
+   if(p) {
+      v->psk_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(p,NULL,NULL,map_psk_received,NULL);
+      g_object_unref(p);
+   } else {
+      g_debug("map: PSK Reporter fetch launch failed: %s",
+         error?error->message:"unknown");
+      g_clear_error(&error);
+   }
+   g_free(field);
+   return G_SOURCE_CONTINUE;
+}
+static void map_psk_load_cache(MapView *v) {
+   if(!v->own_call[0])return;
+   g_strlcpy(v->psk_call,v->own_call,sizeof(v->psk_call));
+   gchar *path=map_psk_cache_path(v->own_call);
+   GStatBuf st={0};
+   gchar *body=NULL;
+   if(g_stat(path,&st)==0 && st.st_size>=20 && st.st_size<=1024*1024 &&
+      (gint64)time(NULL)-st.st_mtime<3600 &&
+      g_file_get_contents(path,&body,NULL,NULL)) {
+      MapPskJob *job=g_new0(MapPskJob,1);
+      job->body=body;job->stamp=st.st_mtime;
+      g_strlcpy(job->call,v->own_call,sizeof(job->call));
+      GTask *task=g_task_new(NULL,NULL,map_psk_parsed,NULL);
+      g_task_set_task_data(task,job,map_psk_job_free);
+      g_task_run_in_thread(task,map_psk_worker);
+      g_object_unref(task);
+   } else g_free(body);
+   g_free(path);
+}
+static void map_psk_draw(MapView *v,cairo_t *cr,int w,int h) {
+   gint64 now=(gint64)time(NULL);
+   if(!v->psk_snapshot || !v->psk_updated || now-v->psk_updated>3600)return;
+   cairo_save(cr);
+   cairo_set_line_width(cr,MAX(1.,v->spot_line_width*.85));
+   for(guint i=0;i<v->psk_snapshot->paths->len;i++) {
+      rr_map_psk_path_t *p=&g_array_index(v->psk_snapshot->paths,rr_map_psk_path_t,i);
+      if(now-p->reported_at>3600 || p->reported_at>now+300)continue;
+      double x1,y1,x2,y2;
+      project(v,p->sender_lon,p->sender_lat,w,h,&x1,&y1);
+      project(v,p->receiver_lon,p->receiver_lat,w,h,&x2,&y2);
+      const double period=w*v->zoom;
+      if(period>0.) {
+         x1+=round((w*.5-x1)/period)*period;
+         x2+=round((x1-x2)/period)*period;
+      }
+      if(fabs(x1-x2)>w*v->zoom*.5)continue;
+      double opacity=CLAMP(1.-(double)(now-p->reported_at)/3600.,.12,.8);
+      cairo_set_source_rgba(cr,.4,.86,.95,opacity);
+      cairo_move_to(cr,x1,y1);cairo_line_to(cr,x2,y2);cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+}
+
 /* POTA activator positions are approximate PARK locations, not operator GPS.
  * The source is keyless but unofficial: respect a 5-minute request floor. */
 static gchar *map_pota_cache_path(void) {
@@ -4536,6 +4695,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LAND_TEMP) map_land_temperature_draw(v,cr,w,h);
    if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
    if (v->active_layer == MAP_POTA) map_pota_draw(v,cr,w,h);
+   if (v->active_layer == MAP_PSKREPORTER) map_psk_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
@@ -8469,6 +8629,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_quakes_refresh(NULL);
    if(id==MAP_POTA && !previous && map_view.layer_visible[id])
       (void)map_pota_refresh(NULL);
+   if(id==MAP_PSKREPORTER && !previous && map_view.layer_visible[id])
+      (void)map_psk_refresh(NULL);
    if(id==MAP_SATELLITES && !previous && map_view.layer_visible[id]) {
       (void)map_tle_refresh(NULL);
       (void)map_iss_refresh(NULL);
@@ -8725,6 +8887,20 @@ static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
             if(e->epoch_unix>m->newest_observed_at)
                m->newest_observed_at=e->epoch_unix;
          }
+      }
+      break;
+   case MAP_PSKREPORTER:
+      m->source="PSK Reporter · N1DQ / Philip Gladstone";
+      m->url="https://pskreporter.info/pskdev.html";
+      m->retrieved_at=v->psk_updated;
+      m->last_attempt_at=v->psk_attempt;
+      m->has_data=v->psk_snapshot!=NULL;
+      m->fetching=v->psk_fetching;
+      m->stale_after_seconds=3600;
+      if(v->psk_snapshot) {
+         m->records=v->psk_snapshot->paths->len;
+         m->oldest_observed_at=v->psk_snapshot->oldest;
+         m->newest_observed_at=v->psk_snapshot->newest;
       }
       break;
    case MAP_POTA:
@@ -9062,6 +9238,9 @@ void rr_gtk_map_init(void) {
    map_sea_points_load_cache(v);
    v->sea_points_tick=g_timeout_add_seconds(60,map_sea_points_refresh,NULL);
    (void)map_sea_points_refresh(NULL);
+   map_psk_load_cache(v);
+   v->psk_timer=g_timeout_add_seconds(60,map_psk_refresh,NULL);
+   (void)map_psk_refresh(NULL);
    map_pota_load_cache();
    v->pota_timer=g_timeout_add_seconds(60,map_pota_refresh,NULL);
    (void)map_pota_refresh(NULL);
@@ -10103,6 +10282,9 @@ void rr_gtk_map_shutdown(void) {
    if(v->sea_points){g_array_unref(v->sea_points);v->sea_points=NULL;}
    if(v->cache_status_tick)g_source_remove(v->cache_status_tick);
    v->cache_status_tick=0;
+   v->psk_stopping=TRUE;
+   if(v->psk_timer)g_source_remove(v->psk_timer);
+   rr_map_psk_free(v->psk_snapshot);v->psk_snapshot=NULL;
    v->pota_stopping=TRUE;
    if(v->pota_timer){g_source_remove(v->pota_timer);v->pota_timer=0;}
    rr_map_pota_free(v->pota_snapshot);v->pota_snapshot=NULL;
