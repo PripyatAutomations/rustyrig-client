@@ -117,7 +117,7 @@ typedef struct {
    guint aurora_refresh, drap_refresh, alerts_refresh;
    rr_map_alerts_t *alerts_snapshot;
    gint64 alerts_last_attempt, alerts_updated;
-   gboolean alerts_fetching;
+   gboolean alerts_fetching, alerts_stopping;
    gint64 drap_updated, drap_last_attempt;
    gboolean drap_fetching;
    gint64 aurora_updated;
@@ -1511,6 +1511,11 @@ static void map_alerts_received(GObject *source,GAsyncResult *result,gpointer un
    gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source),
                                    result,&body,&errors,&error);
    map_view.alerts_fetching=FALSE;
+   if(map_view.alerts_stopping) {
+      g_clear_error(&error);
+      g_free(body);g_free(errors);
+      return;
+   }
    rr_map_alerts_t *snapshot=NULL;
    if(ok && g_subprocess_get_successful(G_SUBPROCESS(source)) && body)
       snapshot=rr_map_alerts_parse(body,strlen(body));
@@ -6489,6 +6494,7 @@ void rr_gtk_map_show(void) {
 }
 void rr_gtk_map_shutdown(void) {
    MapView *v = &map_view;
+   v->alerts_stopping=TRUE;
    if(v->alerts_refresh) {g_source_remove(v->alerts_refresh);v->alerts_refresh=0;}
    rr_map_alerts_free(v->alerts_snapshot);
    v->alerts_snapshot=NULL;
