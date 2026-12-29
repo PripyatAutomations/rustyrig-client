@@ -8,6 +8,7 @@
 #include <rrclient/connection.state.h>
 #include <librustyaxe/json.h>
 #include <glib.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
