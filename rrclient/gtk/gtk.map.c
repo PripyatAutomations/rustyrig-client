@@ -2594,6 +2594,18 @@ static gboolean map_legend_press(GtkWidget *widget,GdkEventButton *event,
       !map_legend_hit(&map_view,gtk_widget_get_allocated_width(widget),
                             gtk_widget_get_allocated_height(widget),
                             event->x,event->y))return FALSE;
+   if(event->type==GDK_2BUTTON_PRESS) {
+      /* The second press follows a normal first press/release. Cancel any
+       * drag before collapsing, and reuse the existing persisted visibility
+       * toggle so the toolbar icon and Settings remain synchronized. */
+      map_view.legend_dragging=FALSE;
+      map_view.dragging=FALSE;
+      if(map_view.legend_quick_toggle)
+         gtk_toggle_button_set_active(
+            GTK_TOGGLE_BUTTON(map_view.legend_quick_toggle),FALSE);
+      return TRUE;
+   }
+   if(event->type!=GDK_BUTTON_PRESS)return TRUE;
    double x,y;
    map_legend_rect(&map_view,gtk_widget_get_allocated_width(widget),
                              gtk_widget_get_allocated_height(widget),&x,&y);
@@ -4631,7 +4643,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(legend_toggle, "toggled", G_CALLBACK(map_legend_toggled), v);
    gtk_box_pack_start(GTK_BOX(appearance_page), legend_toggle, FALSE, FALSE, 0);
    GtkWidget *legend_hint=gtk_label_new(
-      "Drag the legend anywhere on the map to reposition it.");
+      "Drag the legend to reposition it. Double-click to minimize it to the map icon.");
    gtk_label_set_xalign(GTK_LABEL(legend_hint),0.);
    gtk_label_set_line_wrap(GTK_LABEL(legend_hint),TRUE);
    gtk_box_pack_start(GTK_BOX(appearance_page),legend_hint,FALSE,FALSE,0);
