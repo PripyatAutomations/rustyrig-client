@@ -25,9 +25,15 @@ char *rr_map_cache_meta_format(const rr_map_cache_meta_t *m,gint64 now) {
        now-m->retrieved_at>m->stale_after_seconds);
    const gchar *state=m->fetching?"updating":!m->has_data?
       (m->error && *m->error?"error":"awaiting data"):
-      stale?"stale (hidden)":"cached";
+      stale?"stale cache":"cached";
    GString *line=g_string_new(m->source?m->source:"Source unknown");
    g_string_append_printf(line," · %s · cache %s old",state,retrieval);
+   if(m->records)g_string_append_printf(line," · %u records",m->records);
+   if(m->last_attempt_at>m->retrieved_at) {
+      gchar *attempt=age_string(m->last_attempt_at,now);
+      g_string_append_printf(line," · last request %s ago",attempt);
+      g_free(attempt);
+   }
    if(m->newest_observed_at>0) {
       g_string_append_printf(line," · newest observation %s old",newest);
       if(m->oldest_observed_at>0 &&
