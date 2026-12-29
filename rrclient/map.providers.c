@@ -7,14 +7,14 @@
  * normalization, rendering, failure states and licensing review before enable. */
 static const rr_map_provider_desc_t providers[] = {
    {RR_MAP_LAYER_ALERTS,     "weather.alerts",  "NOAA weather alerts",   "NOAA/NWS",             RR_MAP_PROVIDER_HTTP_JSON,   120, 120, false, true},
-   {RR_MAP_LAYER_NEXRAD,     "weather.nexrad",  "NEXRAD radar",          "NOAA nowCOAST",        RR_MAP_PROVIDER_HTTP_RASTER, 300, 300, false, false},
+   {RR_MAP_LAYER_NEXRAD,     "weather.nexrad",  "NEXRAD radar",          "NOAA nowCOAST",        RR_MAP_PROVIDER_HTTP_RASTER, 300, 300, false, true},
    {RR_MAP_LAYER_APRS,       "ham.aprs",        "APRS-IS stations",      "APRS-IS",              RR_MAP_PROVIDER_STREAM,      0,   0, false, false},
    {RR_MAP_LAYER_MAIDENHEAD, "ham.maidenhead",  "Maidenhead grid",       "Calculated locally",   RR_MAP_PROVIDER_LOCAL,       0,   0, false, true},
    {RR_MAP_LAYER_REPEATERS,  "ham.repeaters",   "Repeaters",             "Open Repeater",        RR_MAP_PROVIDER_HTTP_JSON, 86400,3600,true, false},
    {RR_MAP_LAYER_AURORA,     "space.aurora",    "Auroral oval",          "NOAA/SWPC",            RR_MAP_PROVIDER_HTTP_JSON,   900, 300, false, true},
    {RR_MAP_LAYER_GLOTEC,     "space.glotec",    "GloTEC ionosphere",     "NOAA/SWPC",            RR_MAP_PROVIDER_HTTP_JSON,   600, 600, false, false},
    {RR_MAP_LAYER_GREYLINE,   "space.greyline",  "Greyline terminator",   "Calculated locally",   RR_MAP_PROVIDER_LOCAL,        60,  60, false, true},
-   {RR_MAP_LAYER_GOES,       "weather.goes",    "GOES satellite",        "NOAA nowCOAST",        RR_MAP_PROVIDER_HTTP_RASTER, 600, 300, false, false},
+   {RR_MAP_LAYER_GOES,       "weather.goes",    "GOES satellite",        "NOAA nowCOAST",        RR_MAP_PROVIDER_HTTP_RASTER, 600, 300, false, true},
    {RR_MAP_LAYER_WIND_TEMP,  "weather.wind",    "Wind and temperature",  "Open-Meteo",           RR_MAP_PROVIDER_HTTP_JSON,  3600,1800,false, false},
    {RR_MAP_LAYER_METAR,      "weather.metar",   "METAR observations",    "Aviation Weather Ctr", RR_MAP_PROVIDER_HTTP_JSON,  1800, 300, false, true},
    {RR_MAP_LAYER_DRAP,       "space.drap",      "HF absorption (D-RAP)","NOAA/SWPC",            RR_MAP_PROVIDER_HTTP_RASTER, 300, 300, false, true},
