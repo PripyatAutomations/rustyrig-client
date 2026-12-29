@@ -1,5 +1,6 @@
 #include <rrclient/gtk.status-log.h>
 #include "gtk.chat-context.h"
+#include "gtk.satellite-alert.h"
 #include <rrclient/config.layers.h>
 #include <rrclient/database.h>
 //
@@ -1586,6 +1587,7 @@ static bool frontend_gtk_init(int *argc, char ***argv) {
    }
 #endif
    alert_dialogs_init();
+   gtk_satellite_alert_init();
    cfg_gtkcss_init();
    frontend_gtk_config_refresh(NULL);
    reload_event_add(NULL, frontend_gtk_config_refresh_cb, "refresh cached GTK settings after config reload");
@@ -2192,6 +2194,7 @@ void gtk_frontend_stop(void) {
    rr_gtk_spectrum_events_shutdown();
    gtk_clock_shutdown();
    gtk_audio_routing_shutdown();
+   gtk_satellite_alert_shutdown();
    gtk_vfo_instances_shutdown();
    gtk_ui_zoom_shutdown();
 
