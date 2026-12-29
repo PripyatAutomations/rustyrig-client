@@ -1722,6 +1722,57 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
    }
    cairo_restore(cr);
 }
+static gboolean map_metar_context(GtkWidget *widget,GdkEventButton *event,
+                                  gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      !v->layer_visible[MAP_METAR_OBS] || !v->metar_snapshot ||
+      (gint64)time(NULL)-v->metar_updated>10800)return FALSE;
+   int w=gtk_widget_get_allocated_width(widget);
+   int h=gtk_widget_get_allocated_height(widget);
+   double nearest=144.;
+   rr_map_metar_station_t *selected=NULL;
+   for(guint i=0;i<v->metar_snapshot->stations->len;i++) {
+      rr_map_metar_station_t *station=&g_array_index(
+         v->metar_snapshot->stations,rr_map_metar_station_t,i);
+      double x,y;
+      project(v,station->longitude,station->latitude,w,h,&x,&y);
+      double dx=x-event->x;
+      if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
+      const double dy=y-event->y,dist=dx*dx+dy*dy;
+      if(dist<nearest){nearest=dist;selected=station;}
+   }
+   if(!selected)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *heading=g_strdup_printf("METAR: %s",selected->icao);
+   GtkWidget *item=gtk_menu_item_new_with_label(heading);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(heading);
+   gchar *temperature=selected->has_temperature ?
+      g_strdup_printf("Temperature: %.1f C",selected->temperature_c) :
+      g_strdup("Temperature: unavailable");
+   item=gtk_menu_item_new_with_label(temperature);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(temperature);
+   gchar *wind=selected->has_wind ?
+      (isfinite(selected->wind_degrees) ?
+         g_strdup_printf("Wind: %.0f kt from %.0f deg",selected->wind_knots,
+                         selected->wind_degrees) :
+         g_strdup_printf("Wind: %.0f kt, variable",selected->wind_knots)) :
+      g_strdup("Wind: unavailable");
+   item=gtk_menu_item_new_with_label(wind);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(wind);
+   g_signal_connect_swapped(menu,"selection-done",
+                           G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
 static void map_metar_status_update(MapView *v) {
    if(!v->metar_status)return;
    if(!v->metar_snapshot) {
@@ -6610,6 +6661,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas,"button-press-event",
