@@ -18,6 +18,9 @@ typedef struct {
    double width, height;                  /* Custom note size; 0 retains legacy graph geometry. */
    gboolean sign, note;                   /* Notes are persistent signs without signal pins. */
    gboolean timer;                        /* Timer is a control source, never a gate or PTT sink. */
+   gboolean slew; /* Stateful control-voltage limiter; not a Boolean gate. */
+   double slew_rise_ms, slew_fall_ms; /* Persisted property values. */
+
    guint timer_mode;                      /* 0 duration, 1 delay, 2 repeat, 3 daily, 4 dawn, 5 dusk, 6 greyline */
    gboolean timer_solar_dawn;             /* Legacy single-edge timer selection. */
    guint timer_on_event, timer_off_event; /* 0 civil dusk, 1 civil dawn, 2 greyline dusk, 3 greyline dawn */
@@ -68,6 +71,10 @@ gate_view_t *rr_logic_add(rr_gate_kind_t kind, unsigned inputs, bool constant, b
 gate_view_t *rr_logic_add_sign(const char *label, uint32_t color);
 gate_view_t *rr_logic_add_note(const char *label);
 gate_view_t *rr_logic_add_timer(unsigned mode, guint milliseconds, unsigned seconds_of_day);
+/* Native patchbay slew limiter, one CV input and one CV output. */
+gate_view_t *rr_logic_add_slew(void);
+gboolean rr_logic_slew_timings(const char *id,double rise_ms,double fall_ms);
+
 gboolean rr_logic_timer_configure(const char *id, unsigned mode, guint milliseconds, unsigned seconds_of_day);
 gboolean rr_logic_timer_start(const char *id);
 gboolean rr_logic_timer_solar_edge(const char *id, gboolean dawn);
