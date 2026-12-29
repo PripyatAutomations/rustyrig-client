@@ -14,6 +14,16 @@ saved order/visibility/opacity preferences survive upgrades.
   and downwind arrow when direction is known. Last-valid cache, hidden after
   3 hours of unsuccessful refresh. This is *observation data*, not a gridded
   wind/temperature forecast.
+- NOAA nowCOAST MRMS radar and GOES longwave infrared: shared WMS 1.1.1
+  geographic GetMap raster path, alpha-ordered with other map layers.
+  Experimental until observed GetCapabilities layer IDs and PNG payloads
+  have been tested on a real installation. Full-world 1024x512 images,
+  5/10-minute default refresh, 2-hour stale-image hiding and small
+  on-disk cache. Turn on each source explicitly.
+- Solar noon point, anti-solar (midnight) point, equator/tropics/polar
+  circles and local-solar-hour meridians are calculated locally. All
+  are optional and independent of remote feeds. Solar geometry uses
+  existing RustyRig subsolar calculations.
 - Existing locally calculated Maidenhead and greyline, NOAA OVATION and
   D-RAP, KP and solar X-ray continue on existing paths.
 
@@ -24,10 +34,9 @@ saved order/visibility/opacity preferences survive upgrades.
 - `map.alerts.c` and `map.metar.c` normalize API payloads into headless
   snapshot arrays.
 - `map.wms.c` constructs WMS 1.1.1 GetMap URLs in EPSG:4326 using
-  longitude-latitude bounds. Its URL builder is not itself a renderer or
-  source adapter. Do not mark radar/GOES operational until verified current
-  GetCapabilities layer names, image decoding, cache, time dimensions and
-  GTK rendering are wired in.
+  longitude-latitude bounds. The GTK raster adapter now renders GetMap PNG and caches successful responses.
+  GetCapabilities discovery and precise observation-time dimensions remain
+  outstanding; never label acquisition time as actual observation time.
 - Dedicated parser and URL-construction tests are in `rrclient/tests`.
   These have NOT been run by the automated changes.
 
@@ -39,7 +48,8 @@ saved order/visibility/opacity preferences survive upgrades.
    cache behavior, warning expiration and API rate limits.
 3. Introduce shared HTTP fetch/cache and verified WMS capability discovery.
    Prefer RustyAxe's native HTTP interface over external curl on Windows.
-4. NEXRAD and GOES WMS/raster overlays, including safe time filtering.
+4. Verify nowCOAST NEXRAD/GOES capabilities, imagery coverage, time metadata
+   and requested layer IDs; then add GetCapabilities discovery and replay.
 5. GloTEC TEC grid, then APRS-IS and amateur-radio directories. The NOAA
    GloTEC latest product can temporarily contain `[]`; no fabricated data.
 6. Keep local/remote rig/SDR markers and measurement tools independent of
