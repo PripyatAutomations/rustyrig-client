@@ -57,7 +57,7 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
    "Grayline / twilight", "HF absorption (D-RAP)", "Ionosphere foF2",
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
-   "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "ISS live position & footprint",
+   "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "Amateur satellites (SGP4)",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
    "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS earthquakes M2.5+",
@@ -168,7 +168,8 @@ typedef struct {
    gint64 omm_updated[2];
    gint64 tle_updated[2],tle_attempt[2];
    gboolean tle_fetching[2],tle_stopping;
-   GtkWidget *tle_status;
+   GtkWidget *tle_status, *satellite_search;
+   guint64 satellite_selected;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
    GtkWidget *iss_status;
@@ -2454,6 +2455,128 @@ static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
    cairo_restore(cr);
 }
 
+
+static gboolean map_sgp4_select_name(MapView *v,const char *query) {
+   if(!query || !*query)return FALSE;
+   char *end=NULL;
+   guint64 numeric=g_ascii_strtoull(query,&end,10);
+   if(end!=query && !*end && numeric>0 && numeric<1000000000ULL) {
+      v->satellite_selected=numeric;
+   } else {
+      const MapOmmElement *match=NULL;
+      for(guint g=0;g<2 && !match;g++) {
+         GArray *catalog=v->omm_elements[g];
+         if(!catalog)continue;
+         for(guint i=0;i<catalog->len;i++) {
+            const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
+            if(g_ascii_strcasecmp(query,sat->name)==0) {match=sat;break;}
+         }
+      }
+      if(!match)return FALSE;
+      v->satellite_selected=match->norad_id;
+   }
+   gchar *id=g_strdup_printf("%"G_GUINT64_FORMAT,v->satellite_selected);
+   rrclient_database_setting_set("map.satellite.norad",id);
+   g_free(id);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   return TRUE;
+}
+static void map_satellite_search_enter(GtkEntry *entry,gpointer user) {
+   MapView *v=user;
+   if(map_sgp4_select_name(v,gtk_entry_get_text(entry))) {
+      const MapOmmElement *sat=map_sgp4_find(v,v->satellite_selected);
+      if(sat)gtk_entry_set_text(entry,sat->name);
+   }
+   /* Invalid names deliberately do not overwrite the persisted selection. */
+}
+static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
+   const MapOmmElement *selected=map_sgp4_find(v,v->satellite_selected);
+   const double now=(double)time(NULL);
+   double lat,lon,alt;
+   if(!selected || !map_sgp4_position(selected,now,&lat,&lon,&alt)) {
+      /* Live ISS fallback only for ISS, never confuse another satellite
+       * with the telemetry source of NORAD 25544. */
+      if(v->satellite_selected==25544)map_iss_draw(v,cr,w,h);
+      return;
+   }
+   cairo_save(cr);
+   const double period=w*v->zoom;
+   /* Selected satellite ground track: previous 30 min to next 90 min. */
+   gboolean started=FALSE;
+   double last_x=0.;
+   cairo_set_source_rgba(cr,.95,.72,.28,.78);
+   cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
+   for(int step=-30;step<=90;step+=2) {
+      double track_lat,track_lon;
+      if(!map_sgp4_position(selected,now+step*60.,&track_lat,&track_lon,NULL)) {
+         if(started){cairo_stroke(cr);started=FALSE;}
+         continue;
+      }
+      double x,y;
+      project(v,track_lon,track_lat,w,h,&x,&y);
+      if(period>0.)x+=round((w*.5-x)/period)*period;
+      if(!started || fabs(x-last_x)>period*.5) {
+         if(started)cairo_stroke(cr);
+         cairo_new_path(cr);cairo_move_to(cr,x,y);started=TRUE;
+      } else cairo_line_to(cr,x,y);
+      last_x=x;
+   }
+   if(started)cairo_stroke(cr);
+   /* Geometric line-of-sight horizon at zero-degree elevation, sea level.
+    * This is NOT a satellite RF coverage model or link budget. */
+   const double r=acos(6371.0088/(6371.0088+alt));
+   const double lat0=lat*M_PI/180.,lon0=lon*M_PI/180.;
+   started=FALSE;
+   for(int i=0;i<=180;i++) {
+      double theta=2.*M_PI*i/180.;
+      double plat=asin(sin(lat0)*cos(r)+cos(lat0)*sin(r)*cos(theta));
+      double plon=lon0+atan2(sin(theta)*sin(r)*cos(lat0),
+                              cos(r)-sin(lat0)*sin(plat));
+      double x,y;
+      project(v,remainder(plon*180./M_PI,360.),plat*180./M_PI,w,h,&x,&y);
+      if(period>0.)x+=round((w*.5-x)/period)*period;
+      if(!started || fabs(x-last_x)>period*.5) {
+         if(started)cairo_stroke(cr);
+         cairo_new_path(cr);cairo_move_to(cr,x,y);started=TRUE;
+      } else cairo_line_to(cr,x,y);
+      last_x=x;
+   }
+   if(started)cairo_stroke(cr);
+   /* Sparse other amateur satellite markers, without text at world zoom. */
+   guint other_count=0;
+   for(guint group=0;group<2 && other_count<48;group++) {
+      GArray *catalog=v->omm_elements[group];
+      if(!catalog)continue;
+      for(guint i=0;i<catalog->len && other_count<48;i++) {
+         const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
+         if(sat->norad_id==v->satellite_selected ||
+            !map_sgp4_position(sat,now,&lat,&lon,NULL))continue;
+         double x,y;
+         project(v,lon,lat,w,h,&x,&y);
+         if(period>0.)x+=round((w*.5-x)/period)*period;
+         if(x<0.||x>w||y<0.||y>h)continue;
+         cairo_new_path(cr);cairo_arc(cr,x,y,
+            2.5*map_marker_draw_scale(v),0.,2.*M_PI);
+         cairo_set_source_rgba(cr,.48,.78,.92,.66);
+         cairo_fill(cr);
+         other_count++;
+      }
+   }
+   /* Restore selected satellite position after traversing catalog. */
+   if(map_sgp4_position(selected,now,&lat,&lon,NULL)) {
+      double x,y;
+      project(v,lon,lat,w,h,&x,&y);
+      if(period>0.)x+=round((w*.5-x)/period)*period;
+      cairo_new_path(cr);
+      cairo_arc(cr,x,y,5.5*map_marker_draw_scale(v),0.,2.*M_PI);
+      cairo_set_source_rgba(cr,1.,.74,.22,.97);cairo_fill(cr);
+      cairo_set_source_rgba(cr,.99,.98,.89,.98);
+      cairo_set_font_size(cr,map_label_font(v,10.));
+      cairo_move_to(cr,x+10.,y-8.);
+      cairo_show_text(cr,selected->name);
+   }
+   cairo_restore(cr);
+}
 static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
    const gboolean wind_only=v->active_layer==MAP_METAR_WIND;
    const gboolean temp_only=v->active_layer==MAP_METAR_TEMP_LABELS;
@@ -3733,7 +3856,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       }
    }
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
-   if (v->active_layer == MAP_SATELLITES)map_iss_draw(v,cr,w,h);
+   if (v->active_layer == MAP_SATELLITES)map_sgp4_draw(v,cr,w,h);
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
@@ -7809,6 +7932,7 @@ static void map_layers_rebuild(MapView *v) {
    v->metar_status=NULL;
    v->iss_status=NULL;
    v->tle_status=NULL;
+   v->satellite_search=NULL;
    v->quakes_status=NULL;
    v->sea_points_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
@@ -7891,6 +8015,19 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_line_wrap(GTK_LABEL(v->tle_status),TRUE);
          gtk_box_pack_start(GTK_BOX(group),v->tle_status,FALSE,FALSE,1);
          map_tle_status_update(v);
+         GtkWidget *entry=gtk_entry_new();
+         v->satellite_search=entry;
+         gtk_entry_set_placeholder_text(GTK_ENTRY(entry),
+            "NORAD number or exact satellite name, then Enter");
+         gchar *sat_name=NULL;
+         const MapOmmElement *chosen=map_sgp4_find(v,v->satellite_selected);
+         if(chosen) sat_name=g_strdup(chosen->name);
+         else sat_name=g_strdup_printf("%"G_GUINT64_FORMAT,v->satellite_selected);
+         gtk_entry_set_text(GTK_ENTRY(entry),sat_name);
+         g_free(sat_name);
+         g_signal_connect(entry,"activate",
+                          G_CALLBACK(map_satellite_search_enter),v);
+         gtk_box_pack_start(GTK_BOX(group),entry,FALSE,FALSE,1);
       }
       if(id==MAP_NWS_ALERTS) {
          v->alerts_status=gtk_label_new(NULL);
@@ -8089,6 +8226,15 @@ void rr_gtk_map_init(void) {
    v->receiver_sources_mask = rr_sdr_sources_load();
    v->hide_unlocated = TRUE;
    v->zoom = 1.;
+   v->satellite_selected=25544; /* ISS; selection is persistent. */
+   char *sat_setting=rrclient_database_setting_get("map.satellite.norad");
+   if(sat_setting && *sat_setting) {
+      char *end=NULL;
+      guint64 id=g_ascii_strtoull(sat_setting,&end,10);
+      if(end!=sat_setting && !*end && id>0 && id<1000000000ULL)
+         v->satellite_selected=id;
+   }
+   g_free(sat_setting);
    g_strlcpy(v->follow_target,"auto",sizeof(v->follow_target));
    char *follow_setting=rrclient_database_setting_get("map.follow.target");
    if(follow_setting && *follow_setting)
