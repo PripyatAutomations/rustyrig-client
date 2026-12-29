@@ -3520,7 +3520,7 @@ static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
          &v->measure_context_lat,&v->measure_context_lon);
       GtkWidget *menu=gtk_menu_new();
       if(hit>=0)map_measure_menu_add(menu,"Remove point",3,v);
-      else if(v->measure_points<MAP_MEASURE_MAX_POINTS)
+      else if(segment>=0 && v->measure_points<MAP_MEASURE_MAX_POINTS)
          map_measure_menu_add(menu,"Add point",4,v);
       if(!v->measure_active)
          map_measure_menu_add(menu,"Continue measuring",2,v);
