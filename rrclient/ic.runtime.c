@@ -12,6 +12,7 @@
 #include <glib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 
 #define IC_MAX_WORKERS 64u
 #define IC_MAX_ROUTES 128u
@@ -529,6 +530,74 @@ bool rrclient_ic_runtime_ready(const char *instance,unsigned page) {
       GPOINTER_TO_INT(g_hash_table_lookup(ic_ready_status,qualified))==1;
    g_mutex_unlock(&ic_lock);
    return ready;
+}
+/* Never dispatch controls using an arbitrary worker name supplied by a UI.
+ * Resolve the instance through its saved root graph and the exact published
+ * property alias. The worker remains independently owned by reconciliation. */
+bool rrclient_ic_runtime_set_property(const char *instance,unsigned page,
+                                      const char *public_property,double value) {
+   if(!instance || !*instance || !page || !public_property ||
+      !*public_property || !isfinite(value) ||
+      g_atomic_int_get(&ic_stopping) ||
+      !g_main_context_is_owner(rrclient_core_context())) return false;
+   char page_id[40],qualified[128];
+   g_snprintf(page_id,sizeof(page_id),"page.%u",page);
+   if(g_snprintf(qualified,sizeof(qualified),"%s/%s",page_id,instance)>=
+      (int)sizeof(qualified)) return false;
+   ic_worker_t *worker=ic_workers?
+      g_hash_table_lookup(ic_workers,qualified):NULL;
+   if(!worker || !worker->wanted ||
+      !fwdsp_audio_native_processor_ready(worker->process)) return false;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *catalog=saved && *saved?
+      rr_compound_catalog_parse(saved,NULL,0):NULL;
+   g_free(saved);
+   if(!catalog) return false;
+   bool allowed=false;
+   const rr_compound_graph_t *root=rr_compound_catalog_graph(catalog,page_id);
+   const rr_compound_graph_t *definition=rr_compound_catalog_graph(
+      catalog,worker->definition);
+   bool placed=false;
+   for(size_t i=0;root && i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t node={0};
+      if(rr_compound_graph_node_at(root,i,&node) && node.compound &&
+         !strcmp(node.instance_id,instance) && node.definition_id &&
+         !strcmp(node.definition_id,worker->definition)) {
+         placed=true;break;
+      }
+   }
+   if(placed && definition &&
+      rr_compound_catalog_revision(catalog,worker->definition)==worker->revision) {
+      unsigned rate=0;
+      char *pipeline=rr_pipeline_compound_gst_compile(catalog,worker->definition,
+                                                     &rate,NULL,0);
+      gchar *fingerprint=pipeline?
+         g_compute_checksum_for_string(G_CHECKSUM_SHA256,pipeline,-1):NULL;
+      if(pipeline && fingerprint && rate==worker->rate &&
+         !strcmp(worker->pipeline_hash,fingerprint)) {
+         for(size_t i=0;i<rr_compound_graph_property_count(definition);i++) {
+            rr_compound_property_view_t p={0};
+            if(!rr_compound_graph_property_at(definition,i,&p) ||
+               strcmp(p.external_id,public_property)) continue;
+            for(size_t j=0;j<rr_compound_graph_node_count(definition);j++) {
+               rr_compound_node_view_t node={0};
+               if(rr_compound_graph_node_at(definition,j,&node) &&
+                  !node.compound && !strcmp(node.instance_id,p.node_id) &&
+                  node.provider && (!strcmp(node.provider,"gst") ||
+                                    !strcmp(node.provider,"lv2"))) {
+                  allowed=fwdsp_processor_set_property(worker->process,
+                                  p.node_id,p.property_id,value);
+                  break;
+               }
+            }
+            break;
+         }
+      }
+      g_free(fingerprint);
+      g_free(pipeline);
+   }
+   rr_compound_catalog_free(catalog);
+   return allowed;
 }
 void rrclient_ic_pcm_publish(const char *source,const void *samples,
                              size_t frames,const rr_pcm_stream_format_t *format) {
