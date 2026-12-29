@@ -3911,7 +3911,8 @@ static void map_pota_worker(GTask *task,gpointer object,gpointer user,
       g_free(path);
    }
    rr_map_pota_t *result=job->body?
-      rr_map_pota_parse(job->body,strlen(job->body),(gint64)time(NULL)):NULL;
+      rr_map_pota_parse(job->body,strlen(job->body),
+        job->cached?job->timestamp:(gint64)time(NULL)):NULL;
    if(result && !job->cached) {
       gchar *path=map_pota_cache_path();
       gchar *directory=g_path_get_dirname(path);
