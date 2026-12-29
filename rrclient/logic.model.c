@@ -1281,6 +1281,9 @@ static gboolean logic_edit_apply(GVariant *args, char **inverse_id, GVariant **i
       g_set_error_literal(error, g_quark_from_static_string("rrclient-action"), 2,
                           "Control edit rejected: invalid topology, properties or persistence failure");
    }
+   if(!ok && old_slew && logic_slew_graph)
+      rrpb_slew_graph_import(logic_slew_graph,old_slew);
+   g_free(old_slew);
    g_free(old_blocks);
    g_free(old_wires);
    return ok;
@@ -2367,6 +2370,17 @@ gboolean rr_logic_import(const char *serialized) {
       rr_control_graph_free(fresh);
       g_free(old_blocks);
       g_free(old_wires);
+      return FALSE;
+   }
+   char *old_slew=logic_slew_graph ?
+      rrpb_slew_graph_export(logic_slew_graph):NULL;
+   /* Stage a fresh set of CV instances. A failed import restores exactly
+    * the previous owners, wires and timing settings, not live RF state. */
+   if(logic_slew_graph &&
+      !rrpb_slew_graph_import(logic_slew_graph,
+                             "[slew]\nversion=1\ncount=0\n")) {
+      rr_control_graph_free(fresh);
+      g_free(old_blocks);g_free(old_wires);g_free(old_slew);
       return FALSE;
    }
    rr_control_graph_t *old = rr_logic_model;
