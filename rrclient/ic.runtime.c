@@ -12,7 +12,7 @@
 #include <libfwdspmgr/lv2-midi-short.h>
 #include <libfwdspmgr/lv2-aux-frame.h>
 #include <librustyrig/compound.graph.h>
-#include <rustyscript/signal.gate.h>
+#include <librustyscript/signal.gate.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <string.h>
