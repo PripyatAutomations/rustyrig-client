@@ -3,7 +3,7 @@
 from pathlib import Path
 import math
 
-source=(Path(__file__).resolve().parents[2]/"gtk"/"gtk.map.c").read_text()
+source=(Path(__file__).resolve().parents[1]/"gtk"/"gtk.map.c").read_text()
 solar=source[source.index("static void map_solar_subpoint("):
              source.index("static void map_grayline_draw(")]
 gray=source[source.index("static void map_grayline_draw("):
