@@ -9697,6 +9697,55 @@ extern void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page);
 extern GtkWidget *rr_gtk_routing_focus_zoom_button(GtkWidget *page);
 /* Declared here because the canvas menu precedes the page constructor. */
 static GtkWidget *routing_page_widget;
+/* Preserve the inside schematic as a normal page. No ICs are removed:
+ * references and connected interface circuits must be resolved first. */
+static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   if(!audio_loaded || !audio_editable || !audio_document ||
+      *audio_pending_kind || !audio_lock_mine) return;
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *confirm=gtk_message_dialog_new(owner,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+      "Convert this IC inside page back to a normal page?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+      "The inside schematic and its blocks will remain. Its IC interface "
+      "will be removed only if no instance or nested definition references "
+      "it and its interface circuits are disconnected. "
+      "This edit is staged until Apply.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm),
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert to Normal Page",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
+   const gboolean yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
+   gtk_widget_destroy(confirm);
+   if(!yes || !audio_loaded || !audio_editable || !audio_document ||
+      *audio_pending_kind || !audio_lock_mine) return;
+   rr_audio_route_document_t *draft=g_memdup2(audio_document,sizeof(*draft));
+   char error[256]={0};
+   const gboolean ok=draft && rr_audio_route_compound_unwrap_page(
+      draft,audio_active_page,error,sizeof(error));
+   if(ok) {
+      audio_history_capture();
+      *audio_document=*draft;
+      audio_dirty=TRUE;
+      audio_history_capture();
+      memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+      audio_page_fill(audio_active_page);
+      audio_size_canvas();
+      audio_status_set("IC interface removed; normal page retained. Apply pending.");
+   } else {
+      GtkWidget *warning=gtk_message_dialog_new(owner,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Cannot convert this IC while it is referenced or connected");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
+         "%s",*error?error:"The page is not a convertible IC inside page.");
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(warning),audio_canvas);
+      gtk_widget_destroy(warning);
+   }
+   g_free(draft);
+}
 static void audio_canvas_view_menu(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
@@ -9705,6 +9754,14 @@ static void audio_canvas_view_menu(GtkWidget *menu) {
       GtkWidget *remove = gtk_menu_item_new_with_label("Delete Current Page…");
       g_signal_connect(remove, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
+   }
+   if(audio_document && audio_editable && audio_lock_mine) {
+      for(unsigned i=0;i<audio_document->trunk_count;i++)
+         if(audio_document->trunks[i].compound_page==audio_active_page) {
+            rr_gtk_graph_menu_item(menu,"Convert IC to Normal Page…",
+               G_CALLBACK(audio_compound_convert_normal),NULL);
+            break;
+         }
    }
    /* Server configuration is a context action, not another toolbar item. */
    rr_gtk_graph_menu_item(menu,"Setup Wizard…",G_CALLBACK(audio_setup_wizard),NULL);
