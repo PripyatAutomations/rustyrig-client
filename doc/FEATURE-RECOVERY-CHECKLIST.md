@@ -121,6 +121,10 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `rustyrig-client` `f72f053a`: fix undeclared `ok` in Remote Routing IC unexpose callback (reported compiler error). Rebuild pending.
+- 2026-12-29: `librustyrig` `9856c1b7` + `31dd0ae5`: canonicalize persisted Remote Trunk PCM audio-profile validation and add malformed-profile regression tests.
+- 2026-12-29: `librustyrig` `6aa14d7c` + `eb3d4adc`: reject invalid negative/future MESSAGE block types and add regression assertions.
+- Batch policy: larger batches of small commits are welcome; before labeling v1.2.1, perform an explicit cross-repository review, manual test pass, regression cleanup and only then promote tested changes to stable branches. CI remains off unless requested.
 - 2026-12-29: `librustyrig` `1dc6fe2d`: added regression cases for shared IC public-input rates, incompatible AUTO mixer producers and null instance setters. Not executed (CI disabled; user building).
 - 2026-12-29: `librustyrig` `d23d9b42` + `86eada82`: RPC service rejects oversized replies with `response-too-large` instead of claiming success with truncated data; regression test added. Awaiting user build/test.
 - 2026-12-29: `librustyrig` `886c53d4` + `librustyrig-patchbay` `a7ca58c8`: fix duplicate block plugin ABI typedef/enumerator declarations when rrserver includes both public headers; align MAX_PROCESS_FRAMES to 960. Requires reinstalling both -dev headers before rebuilding rrserver; user compile validation pending.
