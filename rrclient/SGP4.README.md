@@ -39,3 +39,40 @@ cc -std=c99 -Wall -Wextra -Irrclient tests/map.sgp4-smoke.c rrclient/sgp4.c -lm 
 
 This file documents the integration; it does not imply that CI or a full
 client build has been run.
+
+## Satellite pass alerts and scripting
+
+The map's satellite picker supports up to 16 watched NORAD IDs per client, each
+with an independent AOS lead time (0, 5, 10, 15, 30, 60 or 120 minutes) and
+minimum peak-elevation threshold. Watches persist locally and are evaluated
+against the map's selected, located rig/SDR (or explicitly configured station).
+Alerts are generated only when recent validated orbital elements and a
+complete qualifying pass exist.
+
+The pass predictor emits the **client event-bus event**
+`satellite.pass.alert`, with a UTF-8 JSON payload containing:
+
+- `kind: "aos_warning"`, `source: "sgp4_omm"`
+- `norad_id`, `name`, `event_id` (NORAD/AOS deduplication key)
+- `aos_unix`, `los_unix`, `lead_minutes`
+- `minimum_peak_elevation_deg`, `maximum_elevation_deg`
+- `observer_latitude`, `observer_longitude`, `observer` station key
+
+The core's default builtin subscriber produces a console/bell/desktop alert.
+Additional event-bus subscribers, including RustyScript event handlers where
+the scripting host exposes the shared bus, may process the same payload. It
+never changes CAT, PTT, or VFO selection.
+
+RustyScript can also request an unrelated desktop notification:
+
+```text
+ui.notify("My title", "Message from the script")
+ui.notify("My title", "Message from the script", "replaceable-id")
+```
+
+This sends the local event `client.desktop.notification.request`; the core
+uses the frontend notification operation, which already targets optional
+**libnotify** on Linux/GTK. If that frontend does not support desktop
+notifications, a registered GApplication may handle the request instead.
+There is no shell execution, and notifications are capped at 12 per minute.
+Return value means request accepted, not guaranteed OS delivery.
