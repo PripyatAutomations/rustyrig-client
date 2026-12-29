@@ -121,6 +121,7 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `rustyrig-rrserver` `cba28624`: fix standalone `test-rrserver-rpc-pending` linking against `librustyrig`. `a5f65701`, `80de1c13`, `7df40abc`: detach a snapshot of all expired pending requests before invoking script/event callbacks, preventing callback-inserted expired entries from being processed in the same sweep or causing unbounded loops; add regression for same-deadline insertion. No CI or tests run.
 - 2026-12-29: fast-forward promoted `v1.2.1-pre` onto `main` (no force) for `librustyrig` (107 commits), `librustyrig-patchbay` (39), `rustyrig-client` (320), and `rustyrig-rrserver` (68). `rustyrig-modems` and `rustyrig-rrbridge` already matched; `rrpk` master unchanged. This is a branch synchronization, NOT a verified release.
 - 2026-12-29: resumed work on `v1.2.1-pre` after the promotion. `rustyrig-rrserver` `93b15cfa`, `99151966` fix timeout callback reentrancy by removing expired entries before emitting notifications, with a regression that immediately queues a new request in the callback. Tests not run.
 - 2026-12-29: `rustyrig-rrserver` `863a4282`, `3448bb64`, `59e494c3`, `42699901`: expiry processing now runs in the existing relay polling loop (~1 s cadence), publishing `routing.server.rpc.timeout` for graph-client RPCs and `cluster.rpc.timeout` for direct mesh RPCs with correlation and peer. Test covers one-time expiry and client identity; CI/build unrun.
