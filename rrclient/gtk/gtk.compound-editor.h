@@ -489,6 +489,33 @@ static gchar *rr_gtk_compound_ask(rr_gtk_compound_workbench_t *w,
 }
 /* LV2 discovery stays in rrlv2dsp: GTK never loads plugin code or
  * links Lilv. URI entry remains editable for plugins on remote hosts. */
+static gchar *rr_gtk_compound_native_lv2_describe(const char *uri) {
+   if(!uri || !*uri)return NULL;
+   const gchar *configured=cfg_get("lv2:path");
+   const gchar *choices[]={
+      (configured && *configured && strcmp(configured,"auto"))?
+         configured:NULL,
+      "rrlv2dsp","/usr/libexec/rustyrig/rrlv2dsp",
+      "/usr/local/libexec/rustyrig/rrlv2dsp","./rrlv2dsp",NULL};
+   for(unsigned i=0;i<G_N_ELEMENTS(choices)-1;i++) {
+      const gchar *exe=choices[i];
+      if(!exe)continue;
+      gchar *path=g_path_is_absolute(exe)?g_strdup(exe):
+         g_find_program_in_path(exe);
+      if(!path || !g_file_test(path,G_FILE_TEST_IS_EXECUTABLE)) {
+         g_free(path);continue;
+      }
+      gchar *argv[]={path,"--describe",(gchar *)uri,NULL};
+      gchar *out=NULL,*err=NULL;
+      gint status=0;GError *error=NULL;
+      gboolean ran=g_spawn_sync(NULL,argv,NULL,0,NULL,NULL,
+                                &out,&err,&status,&error);
+      g_clear_error(&error);g_free(err);g_free(path);
+      if(ran && g_spawn_check_wait_status(status,NULL))return out;
+      g_free(out);
+   }
+   return NULL;
+}
 static gchar *rr_gtk_compound_choose_native_lv2(
    rr_gtk_compound_workbench_t *w) {
    const gchar *configured=cfg_get("lv2:path");
@@ -1066,6 +1093,36 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
                                           native_rate,FALSE,FALSE);
             rr_compound_graph_add_port(w->draft,id,"src",3,
                                        native_rate,TRUE,FALSE);
+            /* Discover actual LV2 control/CV/Atom port symbols from the
+             * isolated native worker, not GStreamer or Lilv in GTK.
+             * Exposing them outside still requires INSIDE/Expose Pin. */
+            gchar *ports=rr_gtk_compound_native_lv2_describe(factory);
+            if(ports) {
+               gchar **lines=g_strsplit(ports,"\n",-1);
+               for(guint i=0;lines[i];i++) {
+                  gchar **fields=g_strsplit(lines[i],"\t",3);
+                  if(fields[0] && fields[1] && fields[2] &&
+                     (!strcmp(fields[1],"in") ||
+                      !strcmp(fields[1],"out"))) {
+                     const gboolean output=!strcmp(fields[1],"out");
+                     guint signal=0;
+                     const char *prefix=NULL;
+                     if(!strcmp(fields[0],"number")) {
+                        signal=2;prefix="cv:";
+                     } else if(!strcmp(fields[0],"midi")) {
+                        signal=9;prefix="midi:";
+                     }
+                     if(prefix && fields[2][0]) {
+                        gchar *pin=g_strconcat(prefix,fields[2],NULL);
+                        (void)rr_compound_graph_add_port(w->draft,id,pin,
+                                         signal,0,output,FALSE);
+                        g_free(pin);
+                     }
+                  }
+                  g_strfreev(fields);
+               }
+               g_strfreev(lines);g_free(ports);
+            }
          } else if(w->remote_host)
             rr_gtk_compound_install_pad_descriptors(w->draft,id,remote_pads,2);
          else
