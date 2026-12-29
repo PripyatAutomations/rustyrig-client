@@ -4993,7 +4993,6 @@ static gboolean map_zoom_at(GtkWidget *widget, double x, double y, double factor
    }
    double old_zoom = v->zoom;
    double new_zoom = CLAMP(old_zoom * factor, 1., 16.);
-   v->manual_pan = TRUE;
    if (new_zoom == old_zoom) {
       return TRUE;
    }
@@ -5323,7 +5322,11 @@ static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer unused)
       return FALSE;
    }
    map_view.dragging = TRUE;
-   map_view.manual_pan = TRUE;
+   if(map_view.follow_rig) {
+      map_view.manual_pan = TRUE;
+      if(map_view.follow_button)
+         gtk_button_set_label(GTK_BUTTON(map_view.follow_button),"Resume");
+   }
    map_view.drag_x = event->x;
    map_view.drag_y = event->y;
    return TRUE;
@@ -6364,13 +6367,24 @@ static void map_follow_select(GtkComboBox *combo,gpointer data) {
    if(!id)return;
    g_strlcpy(v->follow_target,id,sizeof(v->follow_target));
    rrclient_database_setting_set("map.follow.target",v->follow_target);
-   if(v->follow_rig){v->manual_pan=FALSE;map_follow_center(v,TRUE);}
+   if(v->follow_rig){
+      v->manual_pan=FALSE;
+      if(v->follow_button)gtk_button_set_label(GTK_BUTTON(v->follow_button),"Following");
+      map_follow_center(v,TRUE);
+   }
 }
-static void map_follow_toggle(GtkToggleButton *toggle,gpointer data) {
+static void map_follow_clicked(GtkButton *button,gpointer data) {
    MapView *v=data;
-   v->follow_rig=gtk_toggle_button_get_active(toggle);
-   rrclient_database_setting_set("map.follow.enabled",v->follow_rig?"1":"0");
-   if(v->follow_rig){v->manual_pan=FALSE;map_follow_center(v,TRUE);}
+   if(v->follow_rig && v->manual_pan) {
+      /* Resume an intentionally suspended follow without disabling it. */
+      v->manual_pan=FALSE;
+   } else {
+      v->follow_rig=!v->follow_rig;
+      v->manual_pan=FALSE;
+      rrclient_database_setting_set("map.follow.enabled",v->follow_rig?"1":"0");
+   }
+   gtk_button_set_label(button,v->follow_rig?"Following":"Follow");
+   if(v->follow_rig)map_follow_center(v,TRUE);
 }
 static gboolean map_follow_refresh(gpointer data) {
    MapView *v=data;
@@ -8115,11 +8129,10 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_tooltip_text(follow_combo,"Map reference radio; does not affect CAT or PTT");
    gtk_box_pack_start(GTK_BOX(options),follow_combo,FALSE,FALSE,1);
    g_signal_connect(follow_combo,"changed",G_CALLBACK(map_follow_select),v);
-   GtkWidget *follow_button=gtk_toggle_button_new_with_label("Follow");
+   GtkWidget *follow_button=gtk_button_new_with_label(v->follow_rig?"Following":"Follow");
    v->follow_button=follow_button;
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(follow_button),v->follow_rig);
-   gtk_widget_set_tooltip_text(follow_button,"Track selected receiver; drag to pause, toggle to resume");
-   g_signal_connect(follow_button,"toggled",G_CALLBACK(map_follow_toggle),v);
+   gtk_widget_set_tooltip_text(follow_button,"Track selected receiver; drag to pause, click Resume to continue");
+   g_signal_connect(follow_button,"clicked",G_CALLBACK(map_follow_clicked),v);
    gtk_box_pack_start(GTK_BOX(options),follow_button,FALSE,FALSE,1);
    map_follow_refresh(v);
 
