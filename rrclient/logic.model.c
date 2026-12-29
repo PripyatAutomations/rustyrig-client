@@ -1591,13 +1591,15 @@ static void restore_model(const gchar *saved) {
       double x = xs ? g_ascii_strtod(xs, NULL) : -1., y = ys ? g_ascii_strtod(ys, NULL) : -1.;
       gboolean sign = kind && !strcmp(kind, "SIGN");
       gboolean timer = kind && !strcmp(kind, "TIMER");
+      gboolean slew = kind && !strcmp(kind,"SLEW");
       gboolean constant = kind && (!strcmp(kind, "TRUE") || !strcmp(kind, "FALSE"));
       gboolean level = kind && !strcmp(kind, "TRUE");
       if (name &&
-          (g_str_has_prefix(name, "gate.") || g_str_has_prefix(name, "constant.") || g_str_has_prefix(name, "sign.") || g_str_has_prefix(name, "timer.")) &&
-          kind && (sign || constant || timer || rr_gate_kind_parse(kind, &type)) && isfinite(x) && isfinite(y) && x >= 0 && x <= 100000 && y >= 0 &&
+          (g_str_has_prefix(name, "gate.") || g_str_has_prefix(name, "constant.") || g_str_has_prefix(name, "sign.") || g_str_has_prefix(name, "timer.") ||
+           g_str_has_prefix(name,"slew.")) &&
+          kind && (sign || constant || timer || slew || rr_gate_kind_parse(kind, &type)) && isfinite(x) && isfinite(y) && x >= 0 && x <= 100000 && y >= 0 &&
           y <= 100000 &&
-          (sign || ((constant || timer) ? rr_control_graph_source_add(rr_logic_model, name)
+          (sign || ((constant || timer || slew) ? rr_control_graph_source_add(rr_logic_model, name)
                                         : rr_control_graph_gate_add(rr_logic_model, name, type, (unsigned)inputs)))) {
          gate_view_t *b = &rr_logic_blocks[rr_logic_block_count++];
          g_strlcpy(b->id, name, sizeof(b->id));
@@ -1609,6 +1611,17 @@ static void restore_model(const gchar *saved) {
          b->y = y;
          b->sign = sign;
          b->timer = timer;
+         b->slew = slew;
+         if(slew) {
+            b->slew_rise_ms=g_key_file_get_double(k,group,"slew_rise_ms",NULL);
+            b->slew_fall_ms=g_key_file_get_double(k,group,"slew_fall_ms",NULL);
+            rrpb_slew_config_v1 c={.size=sizeof(c),
+               .rise_ms=b->slew_rise_ms,.fall_ms=b->slew_fall_ms,
+               .minimum=0.,.maximum=10.,.safe_value=0.};
+            if(!logic_slew_graph ||
+               !rrpb_slew_graph_add(logic_slew_graph,name,&c))
+               rr_control_graph_source_set_voltage(rr_logic_model,name,false,0.);
+         }
          if (timer) {
             b->timer_mode = (guint)g_key_file_get_integer(k, group, "timer_mode", NULL);
             if (b->timer_mode >= 4 && b->timer_mode <= 6) {
@@ -1663,6 +1676,8 @@ static void restore_model(const gchar *saved) {
          }
          if (constant || timer) {
             rr_control_graph_source_set(rr_logic_model, name, true, constant && level);
+         } else if(slew) {
+            rr_control_graph_source_set_voltage(rr_logic_model,name,false,0.);
          }
          /* Timer sources are armed only after the full graph has passed
           * validation and its replacement transaction has committed. */
@@ -1684,7 +1699,8 @@ static void restore_model(const gchar *saved) {
       if (from && to && rr_control_graph_port_index(from_port, &out, &src_index) && out && src_index == 0 &&
           rr_control_graph_port_index(to_port, &in, &dst_index) && !in) {
          if (!g_str_has_prefix(from, "gate.") && !g_str_has_prefix(from, "constant.") && !g_str_has_prefix(from, "timer.") &&
-             !g_str_has_prefix(from, "sign.")) {
+             !g_str_has_prefix(from, "sign.") &&
+              !g_str_has_prefix(from,"slew.")) {
             rr_control_graph_source_add(rr_logic_model, from);
          }
          rr_logic_connect(from, to, dst_index, FALSE);
