@@ -2789,9 +2789,16 @@ static gboolean scroll_event(GtkWidget *widget, GdkEventScroll *event, gpointer 
 static void map_measure_reset(GtkButton *button,gpointer user) {
    MapView *v=user;
    v->measure_points=0;
+   v->measure_drag_point=0;
    v->measure_hover=FALSE;
    map_measure_refresh(v);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   (void)button;
+}
+static void map_measure_stop(GtkButton *button,gpointer user) {
+   MapView *v=user;
+   if(v->measure_toggle)
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->measure_toggle),FALSE);
    (void)button;
 }
 static void map_measure_mode_changed(GtkComboBox *combo,gpointer user) {
@@ -2806,7 +2813,11 @@ static void map_measure_toggled(GtkToggleButton *toggle,gpointer user) {
    MapView *v=user;
    v->measure_active=gtk_toggle_button_get_active(toggle);
    if(v->measure_panel)gtk_widget_set_visible(v->measure_panel,v->measure_active);
-   if(!v->measure_active)v->measure_hover=FALSE;
+   if(!v->measure_active) {
+      v->measure_hover=FALSE;
+      v->measure_drag_point=0;
+   }
+   map_measure_refresh(v);
    if(v->canvas) {
       GdkWindow *window=gtk_widget_get_window(v->canvas);
       if(window) {
@@ -2818,29 +2829,60 @@ static void map_measure_toggled(GtkToggleButton *toggle,gpointer user) {
       gtk_widget_queue_draw(v->canvas);
    }
 }
+/* Screen-space hit testing uses the nearest wrapped copy at the date line. */
+static gint map_measure_point_hit(MapView *v,GtkWidget *widget,double mx,double my) {
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   const double period=w*v->zoom;
+   double best=11.*11.;
+   gint hit=-1;
+   for(guint i=0;i<v->measure_points;i++) {
+      double x,y;
+      map_measure_project(v,v->measure_lat[i],v->measure_lon[i],w,h,&x,&y);
+      const double dx=period>0.?remainder(mx-x,period):mx-x;
+      const double d=dx*dx+(my-y)*(my-y);
+      if(d<best){best=d;hit=(gint)i;}
+   }
+   return hit;
+}
 static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
                                   gpointer unused) {
    MapView *v=&map_view;
    (void)unused;
    if(!v->measure_active)return FALSE;
-   /* Keep movable legend operable while the measuring tool is enabled. */
-   if(event->button==1 &&
-      map_legend_hit(v,gtk_widget_get_allocated_width(widget),
-       gtk_widget_get_allocated_height(widget),event->x,event->y))return FALSE;
+   if(map_legend_hit(v,gtk_widget_get_allocated_width(widget),
+       gtk_widget_get_allocated_height(widget),event->x,event->y))
+      return FALSE;
    if(event->type!=GDK_BUTTON_PRESS)return TRUE;
+   const gint hit=map_measure_point_hit(v,widget,event->x,event->y);
    if(event->button==3) {
-      map_measure_reset(NULL,v);
+      if(hit<0)return FALSE;
+      for(guint i=(guint)hit+1;i<v->measure_points;i++) {
+         v->measure_lat[i-1]=v->measure_lat[i];
+         v->measure_lon[i-1]=v->measure_lon[i];
+      }
+      v->measure_points--;
+      v->measure_drag_point=0;
+      v->measure_hover=FALSE;
+      map_measure_refresh(v);
+      gtk_widget_queue_draw(widget);
       return TRUE;
    }
-   if(event->button!=1)return TRUE;
+   if(event->button!=1)return FALSE;
+   if(hit>=0) {
+      v->measure_drag_point=hit+1;
+      v->measure_hover=FALSE;
+      gtk_widget_queue_draw(widget);
+      return TRUE;
+   }
+   if(v->measure_points>=MAP_MEASURE_MAX_POINTS)return TRUE;
    double lat,lon;
    map_measure_pixel_to_geo(v,event->x,event->y,
       gtk_widget_get_allocated_width(widget),
       gtk_widget_get_allocated_height(widget),&lat,&lon);
-   const guint index=v->measure_points==2?0:v->measure_points;
+   const guint index=v->measure_points++;
    v->measure_lat[index]=lat;
    v->measure_lon[index]=lon;
-   v->measure_points=index+1;
    v->measure_hover=FALSE;
    map_measure_refresh(v);
    gtk_widget_queue_draw(widget);
@@ -2888,16 +2930,28 @@ static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer unused)
 }
 static gboolean motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)unused;
-   if(map_view.measure_active && map_view.measure_points==1 &&
-      !map_view.legend_dragging) {
-      map_measure_pixel_to_geo(&map_view,event->x,event->y,
-         gtk_widget_get_allocated_width(widget),
-         gtk_widget_get_allocated_height(widget),
-         &map_view.measure_hover_lat,&map_view.measure_hover_lon);
-      map_view.measure_hover=TRUE;
-      map_measure_refresh(&map_view);
-      gtk_widget_queue_draw(widget);
-      return TRUE;
+   if(map_view.measure_active && !map_view.legend_dragging) {
+      if(map_view.measure_drag_point>0 &&
+         (guint)map_view.measure_drag_point<=map_view.measure_points) {
+         const guint at=(guint)map_view.measure_drag_point-1;
+         map_measure_pixel_to_geo(&map_view,event->x,event->y,
+            gtk_widget_get_allocated_width(widget),
+            gtk_widget_get_allocated_height(widget),
+            &map_view.measure_lat[at],&map_view.measure_lon[at]);
+         map_measure_refresh(&map_view);
+         gtk_widget_queue_draw(widget);
+         return TRUE;
+      }
+      if(map_view.measure_points && map_view.measure_points<MAP_MEASURE_MAX_POINTS) {
+         map_measure_pixel_to_geo(&map_view,event->x,event->y,
+            gtk_widget_get_allocated_width(widget),
+            gtk_widget_get_allocated_height(widget),
+            &map_view.measure_hover_lat,&map_view.measure_hover_lon);
+         map_view.measure_hover=TRUE;
+         map_measure_refresh(&map_view);
+         gtk_widget_queue_draw(widget);
+         return TRUE;
+      }
    }
    if(map_view.legend_dragging) {
       int w=gtk_widget_get_allocated_width(widget);
@@ -2928,6 +2982,12 @@ static gboolean release(GtkWidget *widget, GdkEventButton *event, gpointer unuse
    (void)unused;
    if (event->button != 1) {
       return FALSE;
+   }
+   if(map_view.measure_drag_point) {
+      map_view.measure_drag_point=0;
+      map_measure_refresh(&map_view);
+      gtk_widget_queue_draw(widget);
+      return TRUE;
    }
    if(map_view.legend_dragging) {
       map_view.legend_dragging=FALSE;
@@ -5270,9 +5330,15 @@ void rr_gtk_map_show(void) {
    v->measure_status=status;
    gtk_label_set_xalign(GTK_LABEL(status),0.);
    gtk_box_pack_start(GTK_BOX(measure_panel),status,FALSE,FALSE,0);
-   GtkWidget *clear=gtk_button_new_with_label("Clear measurement");
+   GtkWidget *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+   GtkWidget *clear=gtk_button_new_with_label("Clear");
    g_signal_connect(clear,"clicked",G_CALLBACK(map_measure_reset),v);
-   gtk_box_pack_start(GTK_BOX(measure_panel),clear,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(actions),clear,TRUE,TRUE,0);
+   GtkWidget *stop=gtk_button_new_with_label("Stop");
+   gtk_widget_set_tooltip_text(stop,"Finish editing, keep the route visible");
+   g_signal_connect(stop,"clicked",G_CALLBACK(map_measure_stop),v);
+   gtk_box_pack_start(GTK_BOX(actions),stop,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(measure_panel),actions,FALSE,FALSE,0);
    gtk_overlay_add_overlay(GTK_OVERLAY(map_overlay),measure_panel);
    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(map_overlay),measure_panel,FALSE);
    /* The map page calls gtk_widget_show_all() after assembly. Keep this
