@@ -17,16 +17,16 @@ void rr_map_alerts_free(rr_map_alerts_t *s) {
    if(s->features)g_ptr_array_unref(s->features);
    g_free(s);
 }
-static gboolean add_ring(void *context,size_t feature,size_t polygon,
+static bool add_ring(void *context,size_t feature,size_t polygon,
    size_t ring,const axe_geojson_position_t *points,size_t count) {
    rr_map_alerts_t *s=context;
    if(feature>G_MAXUINT || polygon>G_MAXUINT || ring>G_MAXUINT ||
-      count>G_MAXUINT || s->points->len>G_MAXUINT-count)return FALSE;
+      count>G_MAXUINT || s->points->len>G_MAXUINT-count)return false;
    rr_map_alert_ring_t entry={(guint)feature,(guint)polygon,(guint)ring,
                              s->points->len,(guint)count};
    g_array_append_val(s->rings,entry);
    g_array_append_vals(s->points,points,count);
-   return TRUE;
+   return true;
 }
 static gint64 parse_time(const char *input) {
    if(!input || !*input)return 0;
