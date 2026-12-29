@@ -3,7 +3,7 @@
 from pathlib import Path
 s=(Path(__file__).resolve().parents[1]/"gtk/gtk.map.c").read_text()
 section=lambda start,end:s[s.index(start):s.index(end,s.index(start))]
-scale=section("static void map_draw_scale(","static void")
+scale=s[s.index("static void map_draw_scale("):s.index("static void map_measure_format(")]
 # Use explicit range because the next 'static void' may be a forward helper.
 assert 'v->measure_metric?metric:imperial' in scale
 assert 'v->measure_metric?imperial:metric' in scale
@@ -35,7 +35,7 @@ for token in ('gtk_selection_data_set','gtk_selection_data_get_data',
               'GTK_TARGET_SAME_APP','memmove','map_layers_apply(&map_view)',
               'g_idle_add(map_layer_rebuild_idle,NULL)'):
     assert token in drag,token
-rows=section("static void map_layers_rebuild(","static gboolean map_layers_window_scroll(")
+rows=section("static void map_layers_rebuild(MapView *v) {","static gboolean map_layers_window_scroll(")
 assert "gtk_drag_source_set(grip" in rows
 assert "gtk_drag_dest_set(group" in rows
 assert 'gtk_button_new_with_label(n?"▼":"▲")' not in rows
