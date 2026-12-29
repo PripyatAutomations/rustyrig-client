@@ -7247,7 +7247,6 @@ void rr_gtk_map_show(void) {
       "rustyrig-map.png");
    gtk_widget_set_tooltip_text(photo_button,
       "Map Screenshot: Copy to Clipboard or Save as PNG");
-   g_object_set_data(G_OBJECT(photo_button),"rr-graph-photo-canvas",v->canvas);
    gtk_box_pack_end(GTK_BOX(options),photo_button,FALSE,FALSE,1);
    v->decodes_toggle = gtk_button_new_with_label(v->decodes_visible ? "Hide Decodes" : "Show Decodes");
    gtk_widget_set_tooltip_text(v->decodes_toggle, "Show or hide the resizable recent-decodes sidebar");
@@ -7272,6 +7271,7 @@ void rr_gtk_map_show(void) {
    gtk_container_add(GTK_CONTAINER(options_scroll), options);
    gtk_box_pack_start(GTK_BOX(v->page), options_scroll, FALSE, FALSE, 0);
    v->canvas = gtk_drawing_area_new();
+   g_object_set_data(G_OBJECT(photo_button),"rr-graph-photo-canvas",v->canvas);
    gtk_widget_set_hexpand(v->canvas, TRUE);
    gtk_widget_set_vexpand(v->canvas, TRUE);
    gtk_widget_set_size_request(v->canvas, 1, 1);
