@@ -8937,6 +8937,7 @@ static void map_layers_rebuild(MapView *v) {
       gtk_box_pack_end(GTK_BOX(row),state,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(planned),row,FALSE,FALSE,2);
    }
+   map_cache_status_refresh(v);
    gtk_widget_show_all(v->layer_list);
 }
 
@@ -8962,6 +8963,7 @@ void rr_gtk_map_init(void) {
    char *layer=rrclient_database_setting_get(MAP_SAVED_MARKERS_LAYER_KEY);
    if(layer){v->saved_markers=strcmp(layer,"0")!=0;g_free(layer);}
    map_layers_load(v);
+   v->cache_status_tick=g_timeout_add_seconds(30,map_cache_status_refresh,v);
    map_aurora_load_cache(v);
    map_drap_load_cache(v);
    map_alerts_load_cache(v);
@@ -10021,6 +10023,8 @@ void rr_gtk_map_shutdown(void) {
    v->sea_points_stopping=TRUE;
    if(v->sea_points_tick){g_source_remove(v->sea_points_tick);v->sea_points_tick=0;}
    if(v->sea_points){g_array_unref(v->sea_points);v->sea_points=NULL;}
+   if(v->cache_status_tick)g_source_remove(v->cache_status_tick);
+   v->cache_status_tick=0;
    v->pota_stopping=TRUE;
    if(v->pota_timer){g_source_remove(v->pota_timer);v->pota_timer=0;}
    rr_map_pota_free(v->pota_snapshot);v->pota_snapshot=NULL;
