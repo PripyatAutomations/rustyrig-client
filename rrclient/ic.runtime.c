@@ -9,6 +9,7 @@
 #include <libfwdspmgr/compound.recipe.h>
 #include <libfwdspmgr/lv2.recipe.h>
 #include <librustyrig/compound.graph.h>
+#include <rustyscript/signal.gate.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <string.h>
@@ -656,6 +657,97 @@ bool rrclient_ic_runtime_set_property(const char *instance,unsigned page,
    }
    rr_compound_catalog_free(catalog);
    return allowed;
+}
+/* Public typed IC input -> exact native worker effect. UI, MIDI devices and
+ * CV graph adapters may call this ONLY on the client core reactor thread.
+ * Lookups are revision-checked against saved page+worker identity so a
+ * renamed, retargeted or deleted block cannot receive stale events. */
+static bool ic_native_aux_dispatch(const char *instance,unsigned page,
+                                   const char *public_pin,unsigned signal,
+                                   const uint8_t *midi,size_t midi_length,
+                                   double number) {
+   if(!instance || !*instance || !page || !public_pin || !*public_pin ||
+      g_atomic_int_get(&ic_stopping) ||
+      !g_main_context_is_owner(rrclient_core_context()))return false;
+   char page_id[40],qualified[128];
+   g_snprintf(page_id,sizeof(page_id),"page.%u",page);
+   if(g_snprintf(qualified,sizeof(qualified),"%s/%s",page_id,instance)>=
+      (int)sizeof(qualified))return false;
+   ic_worker_t *worker=ic_workers?
+      g_hash_table_lookup(ic_workers,qualified):NULL;
+   if(!worker || !worker->wanted || !worker->ready ||
+      !fwdsp_audio_native_processor_ready(worker->process))return false;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *catalog=saved && *saved?
+      rr_compound_catalog_parse(saved,NULL,0):NULL;
+   g_free(saved);
+   if(!catalog)return false;
+   bool authorized=false;
+   const rr_compound_graph_t *root=rr_compound_catalog_graph(catalog,page_id);
+   const rr_compound_graph_t *g=rr_compound_catalog_graph(catalog,worker->definition);
+   if(!root || !g || rr_compound_graph_page_type(g)!=RR_COMPOUND_PAGE_LV2 ||
+      rr_compound_catalog_revision(catalog,worker->definition)!=worker->revision)
+      goto done;
+   bool placed=false;
+   for(size_t i=0;i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t n={0};
+      if(rr_compound_graph_node_at(root,i,&n) && n.compound &&
+         !strcmp(n.instance_id,instance) && n.definition_id &&
+         !strcmp(n.definition_id,worker->definition)) {
+         placed=true;break;
+      }
+   }
+   if(!placed)goto done;
+   unsigned rate=0;
+   char *recipe=rr_pipeline_compound_lv2_compile(catalog,worker->definition,
+                                                 &rate,NULL,0);
+   gchar *hash=recipe?
+      g_compute_checksum_for_string(G_CHECKSUM_SHA256,recipe,-1):NULL;
+   const bool matching=recipe && hash && worker->rate==rate &&
+      !strcmp(worker->pipeline_hash,hash);
+   g_free(hash);g_free(recipe);
+   if(!matching)goto done;
+   /* An explicit public binding is the only authorization to touch a
+    * private effect's CV/MIDI input. Duplicate bindings fan out, never
+    * bypass the same LV2 page boundary. */
+   for(size_t i=0;i<rr_compound_graph_binding_count(g);i++) {
+      rr_compound_binding_view_t b={0};
+      if(!rr_compound_graph_binding_at(g,i,&b) ||
+         b.output || b.signal_type!=signal ||
+         strcmp(b.external_id,public_pin))continue;
+      bool node_found=false;
+      for(size_t j=0;j<rr_compound_graph_node_count(g);j++) {
+         rr_compound_node_view_t n={0};
+         if(rr_compound_graph_node_at(g,j,&n) &&
+            !n.compound && n.provider && !strcmp(n.provider,"lv2") &&
+            !strcmp(n.instance_id,b.node_id)) {
+            node_found=true;break;
+         }
+      }
+      if(!node_found)continue;
+      if(signal==RR_SIGNAL_NUMBER && g_str_has_prefix(b.port_id,"cv:"))
+         authorized|=fwdsp_lv2_processor_cv(worker->process,b.node_id,
+                                             b.port_id+3,number);
+      else if(signal==RR_SIGNAL_MIDI && !strcmp(b.port_id,"midi"))
+         authorized|=fwdsp_lv2_processor_midi(worker->process,b.node_id,
+                                               midi,midi_length);
+   }
+done:
+   rr_compound_catalog_free(catalog);
+   return authorized;
+}
+bool rrclient_ic_runtime_cv(const char *instance,unsigned page,
+                            const char *public_pin,double value) {
+   return isfinite(value) &&
+      ic_native_aux_dispatch(instance,page,public_pin,RR_SIGNAL_NUMBER,
+                             NULL,0,value);
+}
+bool rrclient_ic_runtime_midi(const char *instance,unsigned page,
+                              const char *public_pin,
+                              const uint8_t *bytes,size_t count) {
+   return bytes && count>=1 && count<=3 &&
+      ic_native_aux_dispatch(instance,page,public_pin,RR_SIGNAL_MIDI,
+                             bytes,count,0);
 }
 void rrclient_ic_pcm_publish(const char *source,const void *samples,
                              size_t frames,const rr_pcm_stream_format_t *format) {
