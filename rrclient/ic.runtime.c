@@ -10,6 +10,7 @@
 #include <libfwdspmgr/compound.recipe.h>
 #include <libfwdspmgr/lv2.recipe.h>
 #include <libfwdspmgr/lv2-midi-short.h>
+#include <libfwdspmgr/lv2-aux-frame.h>
 #include <librustyrig/compound.graph.h>
 #include <rustyscript/signal.gate.h>
 #include <librustyaxe/core.h>
@@ -51,7 +52,7 @@ static unsigned ic_route_count;
 /* Saved typed parent-graph cables, reactor owned. Aux controls are not
  * audio PCM frames and never run on capture or fwdsp callback threads. */
 typedef struct {
-   char source[96],instance[64],pin[64];
+   char source[96],source_pin[64],instance[64],pin[64];
    unsigned page,signal;
    double last;
    gboolean sent;
@@ -299,13 +300,32 @@ static void ic_worker_dispose(gpointer value) {
       g_free(worker);
    }
 }
-static gboolean ic_aux_native_source(const rr_compound_graph_t *root,
+static gboolean ic_aux_native_source(const rr_compound_catalog_t *cat,
+                                             const rr_compound_graph_t *root,
                                              const char *node,const char *pin,
                                              unsigned signal) {
    const char *plugin=signal==RR_SIGNAL_NUMBER?"rr-core:number":
                       signal==RR_SIGNAL_MIDI?"rr-core:midi":NULL;
    const char *expected=signal==RR_SIGNAL_NUMBER?"value":"midi";
-   if(!plugin || strcmp(pin,expected))return FALSE;
+   if(!plugin)return FALSE;
+   /* A published IC output is a legitimate typed source on the parent
+    * page. The parent can see the public pin, never its internal nodes. */
+   for(size_t i=0;i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t n={0};
+      if(!rr_compound_graph_node_at(root,i,&n) || !n.compound ||
+         !n.instance_id || strcmp(n.instance_id,node) || !n.definition_id)
+         continue;
+      const rr_compound_graph_t *def=
+         rr_compound_catalog_graph(cat,n.definition_id);
+      for(size_t j=0;def && j<rr_compound_graph_interface_count(def);j++) {
+         rr_compound_interface_view_t p={0};
+         if(rr_compound_graph_interface_at(def,j,&p) &&
+            p.output && p.signal_type==signal && !p.rate_hz &&
+            !strcmp(p.id,pin))return TRUE;
+      }
+      return FALSE;
+   }
+   if(strcmp(pin,expected))return FALSE;
    gboolean found=FALSE;
    for(size_t i=0;i<rr_compound_graph_node_count(root);i++) {
       rr_compound_node_view_t n={0};
@@ -392,7 +412,7 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
          const unsigned aux_types[]={RR_SIGNAL_NUMBER,RR_SIGNAL_MIDI};
          for(unsigned t=0;t<G_N_ELEMENTS(aux_types);t++) {
             const unsigned signal=aux_types[t];
-            if(!ic_aux_native_source(root,wire.source,wire.output,signal))
+            if(!ic_aux_native_source(cat,root,wire.source,wire.output,signal))
                continue;
             gboolean valid=FALSE;
             for(size_t b=0;b<rr_compound_graph_interface_count(def);b++) {
@@ -407,6 +427,8 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
             ic_aux_route_t *route=&next[count++];
             if(g_strlcpy(route->source,wire.source,sizeof(route->source))>=
                   sizeof(route->source) ||
+               g_strlcpy(route->source_pin,wire.output,sizeof(route->source_pin))>=
+                  sizeof(route->source_pin) ||
                g_strlcpy(route->instance,wire.target,sizeof(route->instance))>=
                   sizeof(route->instance) ||
                g_strlcpy(route->pin,wire.input,sizeof(route->pin))>=
@@ -417,6 +439,7 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
                ic_aux_route_t *old=&ic_aux_routes[k];
                if(old->signal==route->signal && old->page==route->page &&
                   !strcmp(old->source,route->source) &&
+                  !strcmp(old->source_pin,route->source_pin) &&
                   !strcmp(old->instance,route->instance) &&
                   !strcmp(old->pin,route->pin)) {
                   route->sent=old->sent;
@@ -435,6 +458,7 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
          const ic_aux_route_t *now=&next[j];
          if(old->page==now->page && old->signal==now->signal &&
             !strcmp(old->source,now->source) &&
+            !strcmp(old->source_pin,now->source_pin) &&
             !strcmp(old->instance,now->instance) &&
             !strcmp(old->pin,now->pin)) {retained=TRUE;break;}
       }
@@ -913,6 +937,9 @@ void rrclient_ic_runtime_cv_tick(void) {
    for(unsigned i=0;i<ic_aux_count;i++) {
       ic_aux_route_t *route=&ic_aux_routes[i];
       if(route->signal!=RR_SIGNAL_NUMBER)continue;
+      /* IC-originated CV arrives as typed worker output callbacks.
+       * Do not poll a fake rr-core numeric source for that route. */
+      if(g_str_has_prefix(route->source,"ic_"))continue;
       double value=0.;
       if(!audio_numeric_source_value(route->source,&value) ||
          !isfinite(value)) {
@@ -941,7 +968,8 @@ void rrclient_ic_runtime_midi_source(const char *source,
    for(unsigned i=0;i<ic_aux_count;i++) {
       const ic_aux_route_t *route=&ic_aux_routes[i];
       if(route->signal==RR_SIGNAL_MIDI &&
-         !strcmp(route->source,source))
+         !strcmp(route->source,source) &&
+         !strcmp(route->source_pin,"midi"))
          (void)rrclient_ic_runtime_midi(route->instance,route->page,
                                         route->pin,bytes,count);
    }
