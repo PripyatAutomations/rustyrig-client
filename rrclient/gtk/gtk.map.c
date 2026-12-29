@@ -4045,6 +4045,60 @@ static void map_pota_draw(MapView *v,cairo_t *cr,int width,int height) {
    cairo_restore(cr);
 }
 
+
+/* Right-click POTA reports show park identity and spot age. Park coordinates
+ * are approximate reference points, never a claimed activator GPS fix. */
+static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
+                                 gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   const gint64 now=(gint64)time(NULL);
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      !v->layer_visible[MAP_POTA] || !v->pota_snapshot ||
+      now-v->pota_updated>900)return FALSE;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   const rr_map_pota_spot_t *best=NULL;
+   double nearest=14.*14.;
+   for(guint i=0;i<v->pota_snapshot->spots->len;i++) {
+      const rr_map_pota_spot_t *spot=&g_array_index(
+          v->pota_snapshot->spots,rr_map_pota_spot_t,i);
+      if(now>spot->expires_at || now-spot->observed_at>3600)continue;
+      double x,y;
+      project(v,spot->longitude,spot->latitude,w,h,&x,&y);
+      double dx=x-event->x;
+      if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
+      const double dy=y-event->y;
+      const double d=dx*dx+dy*dy;
+      if(d<nearest){nearest=d;best=spot;}
+   }
+   if(!best)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *lines[]={
+      g_strdup_printf("%s · %s",best->call,best->park),
+      g_strdup_printf("%s",best->name),
+      best->frequency_khz>0.?
+         g_strdup_printf("%.3f MHz · %s",
+             best->frequency_khz/1000.,best->mode):
+         g_strdup_printf("Frequency unknown · %s",best->mode),
+      g_strdup_printf("Spotted %lld min ago · %s (via POTA)",
+         (long long)MAX((gint64)0,(now-best->observed_at)/60),
+         best->source),
+      g_strdup("Location is the POTA park reference, not the operator's GPS")
+   };
+   for(guint i=0;i<G_N_ELEMENTS(lines);i++) {
+      GtkWidget *item=gtk_menu_item_new_with_label(lines[i]);
+      gtk_widget_set_sensitive(item,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+      g_free(lines[i]);
+   }
+   g_signal_connect_swapped(menu,"selection-done",
+                            G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
+
 static void map_quakes_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->quakes_snapshot || !v->quakes_updated ||
       (gint64)time(NULL)-v->quakes_updated>7200)return;
@@ -9854,6 +9908,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_pota_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas,"button-press-event",
