@@ -8800,6 +8800,28 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
           g_free(name);
           return;
        }
+   /* Confirm the page-wide move separately from the name prompt. A
+    * compound is a reusable definition, not just a renamed page. */
+   GtkWidget *confirm=gtk_message_dialog_new(parent,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+      "Convert this Routing page to Complex Block (IC) '%s'?",name);
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+      "The page's server-owned blocks and wires will move to a new inside "
+      "schematic, and an IC face will replace them here. Instances of the "
+      "reusable definition have independent runtime state. This changes "
+      "the graph layout and must be applied to activate. Undo is available "
+      "before Apply.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm),
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert to IC",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
+   gboolean confirmed=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
+   gtk_widget_destroy(confirm);
+   if(!confirmed || !audio_loaded || !audio_editable || !audio_document ||
+      *audio_pending_kind) {
+      g_free(name);
+      return;
+   }
    server_audio_view_t view;
    server_audio_view_build(&view);
    GPtrArray *ids=g_ptr_array_new();
