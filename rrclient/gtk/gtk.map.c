@@ -1460,7 +1460,7 @@ static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
        "WHERE rn=1 ORDER BY received_at DESC LIMIT 160";
    if(sqlite3_prepare_v2(v->store.spots,sql,-1,&stmt,NULL)!=SQLITE_OK)return;
    const gint64 now=(gint64)time(NULL);
-   sqlite3_bind_int64(stmt,1,now-24*3600);
+   sqlite3_bind_int64(stmt,1,now-2*3600);
    double source_x,source_y;
    project(v,v->station_lon,v->station_lat,width,height,&source_x,&source_y);
    guint plotted=0;
@@ -1475,8 +1475,8 @@ static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
       gint64 received=sqlite3_column_int64(stmt,2);
       if(received>now+60)continue;
       double age=MAX((gint64)0,now-received);
-      /* Older paths stay faint, but retain their geographical provenance. */
-      double alpha=.08+.55*exp(-age/(8.*3600.));
+      /* Fade the local path in the same 15/30/60-minute tiers. */
+      double alpha=age>=3600.?.38:age>=1800.?.47:age>=900.?.55:.65;
       double shortest=lon-v->station_lon;
       if(shortest>180.)lon-=360.;
       if(shortest< -180.)lon+=360.;
@@ -1979,7 +1979,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
          "WHERE rn=1 ORDER BY received_at DESC LIMIT 180",
          -1,&q,NULL)==SQLITE_OK) {
          const gint64 now=(gint64)time(NULL);
-         sqlite3_bind_int64(q,1,now-24*3600);
+         sqlite3_bind_int64(q,1,now-2*3600);
          guint drawn=0;
          while(sqlite3_step(q)==SQLITE_ROW && drawn<120) {
             const char *source=(const char *)sqlite3_column_text(q,0);
@@ -2011,7 +2011,8 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             if(period>0.)x1+=round((x0-x1)/period)*period;
             const gint64 received=sqlite3_column_int64(q,3);
             const double age=MAX((gint64)0,now-received);
-            const double alpha=.12+.66*exp(-age/(8.*3600.));
+            const double alpha=age>=3600.?.38:age>=1800.?.47:
+                               age>=900.?.55:.78;
             cairo_save(cr);
             map_source(cr,sources[k].color,alpha);
             cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
@@ -3949,6 +3950,8 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
             continue;
          }
       }
+      const gint64 received_at=sqlite3_column_int64(q,6);
+      if(!aprs && received_at<=(gint64)time(NULL)-2*3600)continue;
       double lat = sqlite3_column_double(q, 2);
       double lon = sqlite3_column_double(q, 3);
       double display_lat=lat,display_lon=lon;
