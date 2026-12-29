@@ -118,6 +118,7 @@ typedef struct {
    rr_map_alerts_t *alerts_snapshot;
    gint64 alerts_last_attempt, alerts_updated;
    gboolean alerts_fetching, alerts_stopping;
+   char alerts_error[96];
    gint64 drap_updated, drap_last_attempt;
    gboolean drap_fetching;
    gint64 aurora_updated;
@@ -1508,7 +1509,8 @@ static void map_alerts_draw(MapView *v,cairo_t *cr,int width,int height) {
 static void map_alerts_status_update(MapView *v) {
    if(!v->alerts_status)return;
    if(!v->alerts_snapshot) {
-      gtk_label_set_text(GTK_LABEL(v->alerts_status),"NWS: awaiting alert data");
+      gtk_label_set_text(GTK_LABEL(v->alerts_status),
+          *v->alerts_error?v->alerts_error:"NWS: awaiting alert data");
       return;
    }
    gint64 age=MAX((gint64)0,(gint64)time(NULL)-v->alerts_updated);
@@ -1559,11 +1561,16 @@ static void map_alerts_parsed(GObject *source,GAsyncResult *result,gpointer unus
    if(!job->from_cache)map_view.alerts_fetching=FALSE;
    if(map_view.alerts_stopping || !snapshot ||
       (job->from_cache && map_view.alerts_updated>=job->cached_at)) {
+      if(!map_view.alerts_stopping && !snapshot && !job->from_cache)
+         g_strlcpy(map_view.alerts_error,
+             "NWS: invalid or oversized GeoJSON",sizeof(map_view.alerts_error));
       rr_map_alerts_free(snapshot);
+      map_alerts_status_update(&map_view);
       return;
    }
    rr_map_alerts_free(map_view.alerts_snapshot);
    map_view.alerts_snapshot=snapshot;
+   map_view.alerts_error[0]=0;
    map_view.alerts_updated=job->from_cache?job->cached_at:(gint64)time(NULL);
    map_alerts_status_update(&map_view);
    if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
@@ -1584,9 +1591,13 @@ static void map_alerts_received(GObject *source,GAsyncResult *result,gpointer un
       g_object_unref(task);
    } else {
       map_view.alerts_fetching=FALSE;
-      if(!map_view.alerts_stopping)
+      if(!map_view.alerts_stopping) {
+         g_strlcpy(map_view.alerts_error,"NWS: alert service unavailable",
+                   sizeof(map_view.alerts_error));
+         map_alerts_status_update(&map_view);
          g_debug("map: NWS alert refresh unavailable: %s",
                  error?error->message:errors?errors:"empty response");
+      }
    }
    g_clear_error(&error);
    g_free(body);g_free(errors);
@@ -1604,9 +1615,14 @@ static gboolean map_alerts_refresh(gpointer unused) {
    if((v->alerts_last_attempt && now-v->alerts_last_attempt<interval) ||
       (v->alerts_updated && now-v->alerts_updated<interval))
       return G_SOURCE_CONTINUE;
-   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl")) {
+      g_strlcpy(v->alerts_error,"NWS: curl is unavailable",sizeof(v->alerts_error));
+      map_alerts_status_update(v);
+      return G_SOURCE_CONTINUE;
+   }
    const char *const argv[]={"curl","--fail","--silent","--show-error",
-      "--location","--max-time","25","--max-filesize","8388608",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","25","--max-filesize","8388608",
       "--header","Accept: application/geo+json",
       "--header","User-Agent: RustyRig/1.2.1 (https://github.com/PripyatAutomations/rustyrig-client)",
       MAP_NWS_URL,NULL};
