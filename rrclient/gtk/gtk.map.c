@@ -133,6 +133,8 @@ typedef struct {
    double center_lat, center_lon;
    gdouble zoom, pan_x, pan_y, render_offset_x;
    double label_scale; /* User preference, independent of geographic zoom. */
+   double spot_line_width; /* Cairo logical units for paths and trails. */
+   double marker_scale; /* Relative size of actual map symbols. */
    double font_boost; /* GTK logical HiDPI font scaling; 1 on standard DPI. */
    GtkCssProvider *decode_css;
    guint label_size_save_source;
@@ -261,6 +263,8 @@ static void map_watch_event(const char *event,const char *data,
 #define MAP_SAVED_MARKERS_LAYER_KEY "map.saved-markers.visible"
 #define MAP_LEGEND_SETTINGS_KEY "map.legend.v1"
 #define MAP_LABEL_SIZE_KEY "map.labels.size-percent"
+#define MAP_SPOT_LINE_WIDTH_KEY "map.spots.line-width"
+#define MAP_MARKER_SCALE_KEY "map.spots.marker-scale-percent"
 #define MAP_LABEL_MIN 75
 #define MAP_LABEL_MAX 250
 static double map_label_font(const MapView *v, double points) {
@@ -296,6 +300,27 @@ static gboolean map_label_size_save(gpointer data) {
    g_snprintf(text, sizeof(text), "%u", percent);
    (void)rrclient_database_setting_set(MAP_LABEL_SIZE_KEY, text);
    return G_SOURCE_REMOVE;
+}
+/* Separate visual settings from the map-label font multiplier and DPI. */
+static void map_spot_line_width_changed(GtkRange *range,gpointer user) {
+   MapView *v=user;
+   const double value=CLAMP(gtk_range_get_value(range),.5,5.);
+   if(fabs(v->spot_line_width-value)<.001)return;
+   v->spot_line_width=value;
+   char text[24];
+   g_snprintf(text,sizeof(text),"%.1f",value);
+   (void)rrclient_database_setting_set(MAP_SPOT_LINE_WIDTH_KEY,text);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_marker_scale_changed(GtkRange *range,gpointer user) {
+   MapView *v=user;
+   const unsigned percent=(unsigned)CLAMP(lround(gtk_range_get_value(range)),50,200);
+   if(fabs(v->marker_scale-percent/100.)<.001)return;
+   v->marker_scale=percent/100.;
+   char text[16];
+   g_snprintf(text,sizeof(text),"%u",percent);
+   (void)rrclient_database_setting_set(MAP_MARKER_SCALE_KEY,text);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
 static void map_label_size_changed(GtkRange *range, gpointer data) {
    MapView *v = data;
@@ -3989,6 +4014,24 @@ void rr_gtk_map_init(void) {
    v->legend_visible = FALSE;
    v->legend_corner = 1;
    v->label_scale = 1.;
+   v->spot_line_width = 1.5;
+   v->marker_scale = 1.;
+   char *spot_line_setting=rrclient_database_setting_get(MAP_SPOT_LINE_WIDTH_KEY);
+   if(spot_line_setting) {
+      char *end=NULL;
+      double value=g_ascii_strtod(spot_line_setting,&end);
+      if(end!=spot_line_setting && !*end && isfinite(value) &&
+         value>=.5 && value<=5.)v->spot_line_width=value;
+      g_free(spot_line_setting);
+   }
+   char *marker_setting=rrclient_database_setting_get(MAP_MARKER_SCALE_KEY);
+   if(marker_setting) {
+      char *end=NULL;
+      long percent=strtol(marker_setting,&end,10);
+      if(end!=marker_setting && !*end && percent>=50 && percent<=200)
+         v->marker_scale=percent/100.;
+      g_free(marker_setting);
+   }
    char *label_setting = rrclient_database_setting_get(MAP_LABEL_SIZE_KEY);
    if (label_setting) {
       char *end = NULL;
@@ -4413,6 +4456,34 @@ void rr_gtk_map_show(void) {
    gtk_stack_add_named(GTK_STACK(settings_stack),settings_menu,"menu");
 
    GtkWidget *layers_page=map_settings_section(settings_stack,"Layers & overlays");
+   GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
+   gtk_label_set_xalign(GTK_LABEL(line_label),0.);
+   gtk_box_pack_start(GTK_BOX(layers_page),line_label,FALSE,FALSE,0);
+   GtkWidget *line_slider=gtk_scale_new_with_range(
+      GTK_ORIENTATION_HORIZONTAL,.5,5.,.5);
+   gtk_scale_set_digits(GTK_SCALE(line_slider),1);
+   gtk_scale_set_value_pos(GTK_SCALE(line_slider),GTK_POS_RIGHT);
+   gtk_range_set_value(GTK_RANGE(line_slider),v->spot_line_width);
+   gtk_widget_set_tooltip_text(line_slider,
+      "Line width in logical map units for locally heard paths and APRS trails.");
+   g_signal_connect(line_slider,"value-changed",
+      G_CALLBACK(map_spot_line_width_changed),v);
+   gtk_box_pack_start(GTK_BOX(layers_page),line_slider,FALSE,FALSE,0);
+   GtkWidget *marker_label=gtk_label_new("Marker scale");
+   gtk_label_set_xalign(GTK_LABEL(marker_label),0.);
+   gtk_box_pack_start(GTK_BOX(layers_page),marker_label,FALSE,FALSE,0);
+   GtkWidget *marker_slider=gtk_scale_new_with_range(
+      GTK_ORIENTATION_HORIZONTAL,50,200,10);
+   gtk_scale_set_digits(GTK_SCALE(marker_slider),0);
+   gtk_scale_set_value_pos(GTK_SCALE(marker_slider),GTK_POS_RIGHT);
+   gtk_range_set_value(GTK_RANGE(marker_slider),round(v->marker_scale*100.));
+   gtk_widget_set_tooltip_text(marker_slider,
+      "Scale decoder, APRS, saved-marker and SDR receiver symbols (50–200%).");
+   g_signal_connect(marker_slider,"value-changed",
+      G_CALLBACK(map_marker_scale_changed),v);
+   gtk_box_pack_start(GTK_BOX(layers_page),marker_slider,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(layers_page),
+      gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,4);
    v->layer_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
    gtk_box_pack_start(GTK_BOX(layers_page),v->layer_list,FALSE,FALSE,0);
    map_layers_rebuild(v);
