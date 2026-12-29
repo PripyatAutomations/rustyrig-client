@@ -5786,6 +5786,12 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_GRAYLINE]=65;
    v->layer_opacity[MAP_PLACE_LABELS]=100;
    v->layer_opacity[MAP_AURORA]=75;
+   v->layer_opacity[MAP_NEXRAD]=70;
+   v->layer_opacity[MAP_GOES_IR]=50;
+   v->layer_opacity[MAP_SOLAR_SUBPOINT]=100;
+   v->layer_opacity[MAP_ANTISOLAR_POINT]=90;
+   v->layer_opacity[MAP_LATITUDE_LINES]=65;
+   v->layer_opacity[MAP_SOLAR_HOUR_LINES]=55;
    v->layer_opacity[MAP_LOCAL_PATHS]=75;
    v->layer_opacity[MAP_DISTANCE_RINGS]=70;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
