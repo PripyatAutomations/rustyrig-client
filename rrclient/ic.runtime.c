@@ -226,6 +226,26 @@ static void ic_output(const char *processor,const void *samples,
    (void)unused;
    if(!processor || !samples || !bytes || (bytes&1) ||
       g_atomic_int_get(&ic_stopping)) return;
+   /* Manager callbacks are serialized on the core reactor. During
+    * replacement or warm-up an old routing snapshot may still contain
+    * this process name. It is not eligible to publish audio until the
+    * NEW generation is acknowledged and reconciled. */
+   gboolean permitted=FALSE;
+   if(ic_workers) {
+      GHashTableIter it;
+      gpointer key,value;
+      g_hash_table_iter_init(&it,ic_workers);
+      while(g_hash_table_iter_next(&it,&key,&value)) {
+         const ic_worker_t *worker=value;
+         if(worker->wanted && worker->ready &&
+            !strcmp(worker->process+5,processor) &&
+            fwdsp_audio_native_processor_ready(worker->process)) {
+            permitted=TRUE;
+            break;
+         }
+      }
+   }
+   if(!permitted) return;
    ic_route_t targets[IC_MAX_ROUTES];
    unsigned count=0;
    g_mutex_lock(&ic_lock);
