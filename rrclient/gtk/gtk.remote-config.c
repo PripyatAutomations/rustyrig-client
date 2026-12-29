@@ -58,7 +58,7 @@ static void remote_cfg_refresh(GtkButton *button,gpointer unused) {
    }
    g_strlcpy(view.profile,profile,sizeof(view.profile));
    remote_cfg_clear();
-   remote_cfg_status("Requesting server settings (owner permission required)...");
+   remote_cfg_status("Requesting server settings (admin/owner permission required)...");
    if(!gtk_admin_command_event(view.status,profile,
          "server-config-catalog-get","",NULL,NULL))
       remote_cfg_status("Unable to send configuration request to this server.");
