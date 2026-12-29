@@ -630,7 +630,7 @@ static void api_keys_refresh(ApiKeysDialog *manager) {
     * has a working client integration or that it necessarily requires a key. */
    static const char *const builtins[]={
       "nasa.donki","openweathermap","weatherapi",
-      "weatherunderground","weatherwise.app","openrepeater","lightning.provider",
+      "weatherunderground","openrepeater","lightning.provider",
       "qrz.xml.username","qrz.xml.password",
       "giro.username","giro.password",NULL
    };
