@@ -63,9 +63,11 @@ rr_map_pota_t *rr_map_pota_parse(const char *body,gsize length,gint64 now) {
          now-spot.observed_at>3600)continue;
       g_snprintf(key,sizeof(key),"[%u].expire",i);
       double expiry=0.;
-      if(!rr_pota_double(d,key,0.,86400.,&expiry) ||
-         spot.observed_at+(gint64)expiry<=now)continue;
-      spot.expires_at=spot.observed_at+(gint64)expiry;
+      /* POTA's 'expire' is the remaining lifetime at download time,
+       * NOT an age measured from spotTime. The supplied `now` is the
+       * download timestamp, also used when loading the cached response. */
+      if(!rr_pota_double(d,key,0.,86400.,&expiry) || expiry<=0.)continue;
+      spot.expires_at=now+(gint64)expiry;
       g_snprintf(key,sizeof(key),"[%u].invalid",i);
       const char *invalid=dict_get(d,key,NULL);
       if(invalid && *invalid && g_ascii_strcasecmp(invalid,"null"))
