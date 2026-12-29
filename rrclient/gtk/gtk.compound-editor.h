@@ -624,7 +624,7 @@ static void rr_gtk_compound_new(GtkButton *button,gpointer user) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"Graph — native RustyRig blocks");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GStreamer — GStreamer and LV2 effects (one pipeline)");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GNU Radio — GNU Radio blocks only");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"LV2 — legacy LV2-only page (existing projects)");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"LV2 — native rrlv2dsp subprocess page");
    gtk_combo_box_set_active(GTK_COMBO_BOX(type_combo),0);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),
                       type_combo,FALSE,FALSE,12);
@@ -891,30 +891,60 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
       rr_gtk_compound_alert(w,"GStreamer elements require a GStreamer page; LV2 effects may also use a legacy LV2 page.");
       return;
    }
-   gchar *factory=w->remote_host?
+   const gboolean native_lv2=lv2_only &&
+      rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2;
+   gchar *factory=native_lv2?
+      rr_gtk_compound_ask(w,"Native LV2 Plugin",
+         "Canonical LV2 plugin URI (not a GStreamer factory)",""):
+      w->remote_host?
       rr_gtk_compound_ask(w,
          lv2_only?"Remote LV2 Effect":"Remote GStreamer Element",
          "Factory from selected server GStreamer catalog",
          lv2_only?"lsp-plug-in-plugins-lv2-gate-lr":"tee"):
       rr_gtk_compound_gst_choose(w,lv2_only);
    if(!factory) return;
-   gchar *remote_pads=w->remote_host && w->pad_lookup?
+   gchar *remote_pads=!native_lv2 && w->remote_host && w->pad_lookup?
       w->pad_lookup(factory,"gst",w->user):NULL;
-   if(w->remote_host && !remote_pads) {
+   if(!native_lv2 && w->remote_host && !remote_pads) {
       rr_gtk_compound_alert(w,"Factory not in selected server catalog. Refresh Remote Add and reopen workbench.");
       g_free(factory);
       return;
    }
    gchar *id=rr_gtk_compound_ask(w,
-      lv2_only?"Add LV2 Effect":"Add GStreamer Element","Stable instance ID",factory);
+      lv2_only?"Add LV2 Effect":"Add GStreamer Element","Stable instance ID",
+      native_lv2?"lv2_effect":factory);
    if(id) {
+      unsigned native_rate=0;
+      if(native_lv2) {
+         gchar *requested=rr_gtk_compound_ask(w,"Native LV2 Audio Clock",
+            "PCM rate in Hz: 16000, 44100, or 48000 (no implicit default)","");
+         char *end=NULL;
+         unsigned long parsed=requested?strtoul(requested,&end,10):0;
+         if(requested && end && !*end &&
+            (parsed==16000 || parsed==44100 || parsed==48000))
+            native_rate=(unsigned)parsed;
+         g_free(requested);
+         if(!native_rate) {
+            rr_gtk_compound_alert(w,
+               "Native LV2 requires a resolved PCM clock (16000/44100/48000 Hz).");
+            g_free(id);g_free(factory);g_free(remote_pads);
+            return;
+         }
+      }
       gchar *plugin=g_strdup_printf("%s:%s",lv2_only?"lv2":"gst",factory);
       if(rr_compound_graph_add_native(w->draft,id,plugin,lv2_only?"lv2":"gst")) {
          rr_compound_graph_set_position(w->draft,id,320.,
             80.+180.*rr_compound_graph_node_count(w->draft));
          /* tee creates two independent src_0/src_1 sockets initially.
           * Further REQUEST pads can be discovered without replacing wires. */
-         if(w->remote_host)
+         if(native_lv2) {
+            /* Initial native worker supports one mono in/out. Actual LV2
+             * port layout is verified by rrlv2dsp before READY. */
+            rr_compound_graph_add_port(w->draft,id,"sink",3,
+                                       native_rate,FALSE,FALSE);
+            rr_compound_graph_add_port(w->draft,id,"src",3,
+                                       native_rate,TRUE,FALSE);
+         } else if(w->remote_host)
             rr_gtk_compound_install_pad_descriptors(w->draft,id,remote_pads,2);
          else
             rr_gtk_compound_gst_discover_ports(w->draft,id,factory,2);
@@ -940,8 +970,7 @@ static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
    if(!w->writable || !w->draft ||
-      (rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER &&
-       rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_LV2)) return;
+      rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER) return;
    gchar *instance=rr_gtk_compound_ask(w,"Discover GStreamer Pins",
       "Existing block instance ID","element_1");
    if(!instance) return;
