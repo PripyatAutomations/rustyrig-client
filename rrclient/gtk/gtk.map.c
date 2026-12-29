@@ -2216,13 +2216,33 @@ static void map_quakes_draw(MapView *v,cairo_t *cr,int width,int height) {
       if(x< -30. || x>width+30. || y< -30. || y>height+30.)continue;
       const double r=CLAMP(2.5+MAX(0.,q.magnitude)*1.5,3.,16.)*
                      map_marker_draw_scale(v);
-      if(q.magnitude>=5.)cairo_set_source_rgba(cr,.97,.27,.22,.76);
-      else if(q.magnitude>=3.)cairo_set_source_rgba(cr,1.,.67,.19,.7);
-      else cairo_set_source_rgba(cr,.82,.80,.29,.57);
-      cairo_arc(cr,x,y,r,0.,2.*M_PI);
+      /* Seismograph waveform in a diamond frame. Do not reuse the round
+       * decoder/FT8 spot glyph. Keep symbol geometry in logical map units. */
+      cairo_new_path(cr);
+      cairo_move_to(cr,x,y-r);
+      cairo_line_to(cr,x+r,y);
+      cairo_line_to(cr,x,y+r);
+      cairo_line_to(cr,x-r,y);
+      cairo_close_path(cr);
+      cairo_set_source_rgba(cr,.08,.12,.17,.88);
       cairo_fill_preserve(cr);
-      cairo_set_source_rgba(cr,.18,.16,.15,.85);
-      cairo_set_line_width(cr,1.);
+      if(q.magnitude>=5.)cairo_set_source_rgba(cr,.99,.36,.30,.96);
+      else if(q.magnitude>=3.)cairo_set_source_rgba(cr,1.,.71,.24,.96);
+      else cairo_set_source_rgba(cr,.82,.88,.48,.94);
+      cairo_set_line_width(cr,MAX(1.,r*.15));
+      cairo_stroke(cr);
+      /* Short zig-zag resembles a classic seismic trace, including at
+       * reduced marker scales on standard-DPI displays. */
+      const double trace=MAX(2.5,r*.62);
+      cairo_new_path(cr);
+      cairo_move_to(cr,x-trace,y);
+      cairo_line_to(cr,x-trace*.6,y);
+      cairo_line_to(cr,x-trace*.35,y-trace*.65);
+      cairo_line_to(cr,x,y+trace*.65);
+      cairo_line_to(cr,x+trace*.25,y-trace*.38);
+      cairo_line_to(cr,x+trace*.48,y);
+      cairo_line_to(cr,x+trace,y);
+      cairo_set_line_width(cr,MAX(1.,r*.17));
       cairo_stroke(cr);
       if(v->zoom>=2.5 && q.magnitude>=3.) {
          char label[24];
