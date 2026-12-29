@@ -24,6 +24,13 @@ static void audio_logic_gate_poll(void) {
                        valid ? (high ? 2 : 1) : 0);
    }
 }
+/* Core-owned 20ms control snapshot; never evaluate the mutable logic graph
+ * from a PCM callback. GPIO, decoder and timer changes all converge here. */
+static gboolean audio_logic_gate_poll_tick(gpointer unused) {
+   (void)unused;
+   if(logic_pcm_count)audio_logic_gate_poll();
+   return G_SOURCE_CONTINUE;
+}
 static void audio_logic_gate_graph(rr_audio_graph_t *graph) {
    rr_logic_pcm_instance_t next[MAX_UI_GATES]={0};
    unsigned count=0;
