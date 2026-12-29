@@ -156,29 +156,43 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM spots") == 0);
    assert(count(map.spots, "SELECT count(*) FROM observations") == 0);
    rr_map_store_close(&map);
-   /* Neither located spots nor unlocated observations survive reopening. */
+   /* A separate spots DB survives close/reopen, including protected records. */
+   assert(rr_map_spot_add(&map, "restored", "ft8", "K3SAVE", "FN31",
+                          14074000, "CQ K3SAVE FN31", 1733000400));
+   assert(rr_map_observation_add(&map, "restored", "ft8", 14074000,
+                                  "CQ K3SAVE FN31", 1733000400, true, NULL));
+   assert(rr_map_callsign_note_set(&map, "k3save", "Worked portable; great signal"));
+   assert(rr_map_qso_add(&map, "K3SAVE", 1733000420, "20m", "FT8", 14074000,
+                         "First contact"));
+   assert(!rr_map_callsign_note_set(&map, "INVALID!", "no"));
+   policy.observations_days = 3;
+   policy.max_db_mib = 64;
+   assert(rr_map_retention_set(&map, &policy));
+   rr_map_store_close(&map);
    char file[1100];
    snprintf(file, sizeof(file), "%s/spots.sqlite3", argv[1]);
    struct stat disk;
-   assert(stat(file, &disk) != 0);
+   assert(stat(file, &disk) == 0 && disk.st_size > 0);
    assert(rr_map_store_open(&map, argv[1]));
+   assert(count(map.spots, "SELECT count(*) FROM spots") == 1);
+   assert(count(map.spots, "SELECT count(*) FROM observations") == 1);
+   assert(count(map.spots, "SELECT count(*) FROM qso_history") == 1);
+   char *memo = rr_map_callsign_note_get(&map, "K3SAVE");
+   assert(memo && !strcmp(memo, "Worked portable; great signal"));
+   g_free(memo);
+   assert(rr_map_retention_get(&map, &policy));
+   assert(policy.observations_days == 3 && policy.max_db_mib == 64);
+   assert(rr_map_spots_db_bytes(&map) > 0);
+   assert(rr_map_store_prune(&map, 1733000500));
+   assert(count(map.spots, "SELECT count(*) FROM qso_history") == 1);
+   assert(count(map.spots, "SELECT count(*) FROM callsign_notes") == 1);
+   assert(rr_map_store_clear_decodes(&map));
    assert(count(map.spots, "SELECT count(*) FROM spots") == 0);
    assert(count(map.spots, "SELECT count(*) FROM observations") == 0);
-   assert(count(map.spots, "SELECT count(*) FROM raw_decodes") == 0);
-   assert(!rr_map_log_all_decodes(&map));
-   rr_map_store_close(&map);
-   /* Ignore old persistent spot data rather than resurrecting old spots. */
-   sqlite3 *legacy = NULL;
-   assert(sqlite3_open(file, &legacy) == SQLITE_OK);
-   assert(sqlite3_exec(legacy,
-                       "CREATE TABLE legacy_spots(note TEXT);"
-                       "INSERT INTO legacy_spots VALUES('old session');",
-                       NULL, NULL, NULL) == SQLITE_OK);
-   sqlite3_close(legacy);
-   assert(rr_map_store_open(&map, argv[1]));
-   assert(count(map.spots, "SELECT count(*) FROM spots") == 0);
-   assert(count(map.spots, "SELECT count(*) FROM observations") == 0);
-   assert(count(map.spots, "SELECT count(*) FROM raw_decodes") == 0);
+   assert(count(map.spots, "SELECT count(*) FROM qso_history") == 1);
+   assert(count(map.spots, "SELECT count(*) FROM callsign_notes") == 1);
+   assert(rr_map_callsign_note_set(&map, "K3SAVE", ""));
+   assert(!rr_map_callsign_note_get(&map, "K3SAVE"));
    rr_map_store_close(&map);
    /* Retention caps still bound each session. */
    assert(rr_map_store_open(&map, argv[1]));
@@ -194,6 +208,6 @@ int main(int argc, char **argv) {
    assert(rr_map_store_prune(&map, 1733000300));
    assert(count(map.spots, "SELECT count(*) FROM raw_decodes") == 100);
    rr_map_store_close(&map);
-   puts("PASS: offline Maidenhead/APRS coordinates, session isolation and row caps");
+   puts("PASS: offline Maidenhead/APRS, durable spots, callsign/QSO records and pruning");
    return 0;
 }
