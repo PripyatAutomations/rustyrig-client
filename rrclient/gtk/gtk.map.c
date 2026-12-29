@@ -1969,7 +1969,8 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
          cairo_arc(cr,px,y,3.5*v->marker_scale,0.,2.*M_PI);
          cairo_fill(cr);
          if(px>=0.&&px<w-90.&&y>=18.&&y<h-10.) {
-            char short_name[33];
+            char short_name[96];
+            /* Up to twenty UTF-8 glyphs may take eighty bytes. */
             g_utf8_strncpy(short_name,sources[i].name,20);
             cairo_set_font_size(cr,map_label_font(v,10.));
             cairo_text_extents_t ext;
