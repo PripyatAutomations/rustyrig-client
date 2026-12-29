@@ -3551,7 +3551,19 @@ static void map_user_marker_rename(GtkMenuItem *item, gpointer unused) {
    gtk_container_set_border_width(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dlg))), 12);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))), entry, FALSE, FALSE, 0);
    gtk_widget_show_all(dlg);
-   if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
+   gint response;
+   while ((response = gtk_dialog_run(GTK_DIALOG(dlg))) == GTK_RESPONSE_APPLY) {
+      if (!rr_map_store_compact(&map_view.store)) {
+         gtk_label_set_text(GTK_LABEL(size_label), "Database compaction failed (check for other readers).");
+      } else {
+         gchar *current = g_format_size(rr_map_spots_db_bytes(&map_view.store));
+         gchar *display = g_strdup_printf("SQLite main file allocated: %s (excluding WAL)", current);
+         gtk_label_set_text(GTK_LABEL(size_label), display);
+         g_free(current);
+         g_free(display);
+      }
+   }
+   if (response == GTK_RESPONSE_ACCEPT) {
       char *text = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
       g_strstrip(text);
       if (*text && g_utf8_validate(text, -1, NULL)) {
@@ -5688,7 +5700,8 @@ static void map_history_clicked(GtkButton *button, gpointer unused) {
    extern GtkWidget *main_window;
    GtkWidget *dlg =
       gtk_dialog_new_with_buttons("Spots database settings", GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
-                                  GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+                                  GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
+                                  "_Compact now", GTK_RESPONSE_APPLY, "_Save", GTK_RESPONSE_ACCEPT, NULL);
    GtkWidget *grid = gtk_grid_new();
    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
    gtk_grid_set_row_spacing(GTK_GRID(grid), 9);
@@ -5714,6 +5727,13 @@ static void map_history_clicked(GtkButton *button, gpointer unused) {
    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
    gtk_label_set_xalign(GTK_LABEL(note), 0);
    gtk_grid_attach(GTK_GRID(grid), note, 0, 6, 2, 1);
+   gchar *allocated = g_format_size(rr_map_spots_db_bytes(&map_view.store));
+   gchar *size_message = g_strdup_printf("SQLite main file allocated: %s (excluding WAL)", allocated);
+   GtkWidget *size_label = gtk_label_new(size_message);
+   gtk_label_set_xalign(GTK_LABEL(size_label), 0);
+   gtk_grid_attach(GTK_GRID(grid), size_label, 0, 7, 2, 1);
+   g_free(allocated);
+   g_free(size_message);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))), grid, TRUE, TRUE, 0);
    gtk_widget_show_all(dlg);
    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
