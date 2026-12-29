@@ -1118,8 +1118,21 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
                                     (guint32)hz,output,allow_mix);
       /* Editing an input must not delete/recreate its stable socket
        * or incident cables. The core refuses disabling an active join. */
-      if(!ok && input)
-         ok=rr_compound_graph_set_input_mix(w->draft,node,port,allow_mix);
+      if(!ok && input) {
+         /* A reused socket may update fan-in only when the selected type
+          * and clock still match that socket. Never let a failed Add Pin
+          * silently mutate a different signal contract. */
+         for(size_t i=0;i<rr_compound_graph_port_count(w->draft);i++) {
+            rr_compound_port_view_t old={0};
+            if(rr_compound_graph_port_at(w->draft,i,&old) &&
+               !strcmp(old.node_id,node) && !strcmp(old.port_id,port) &&
+               !old.output && old.signal_type==(guint32)t &&
+               old.rate_hz==(guint32)hz) {
+               ok=rr_compound_graph_set_input_mix(w->draft,node,port,allow_mix);
+               break;
+            }
+         }
+      }
    } else ok=FALSE;
    g_free(mix);
    if (ok) {
