@@ -121,4 +121,7 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
-- 2026-12-29: Created checklist; no feature implementation claimed by this documentation commit. Initial emphasis: Batch A+B, then C+D. WebUI deferred to later 2027.
+- 2026-12-29: Created checklist; initial emphasis Batch A+B, then C+D. WebUI deferred to later 2027.
+- 2026-12-29: Client placement bugfix `1d6260f2`: Alt-left pan disarms pending click without committing block; local smoke test pending.
+- 2026-12-29: Compound workbench fix `a45a5cf7`: suggest first unused `childN` instance ID and treat cancelled definition prompt as a normal cancellation; local smoke test pending.
+- Both code fixes are unverified against a full user build; no checklist item marked complete yet.
