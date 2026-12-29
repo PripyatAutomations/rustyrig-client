@@ -9157,6 +9157,7 @@ static void audio_typed_unexpose_pin(GtkMenuItem *item,gpointer unused) {
    char *updated=rr_compound_catalog_unexpose_binding(
       audio_document->compound_catalog,definition,external,output,
       node,port,reason,sizeof(reason));
+   gboolean ok=FALSE;
    if(updated) {
       rr_audio_route_document_t *draft=g_memdup2(audio_document,sizeof(*draft));
       ok=draft && rr_audio_route_document_compounds_put(
