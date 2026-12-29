@@ -6103,10 +6103,10 @@ static void map_layers_save(MapView *v) {
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
       v->layer_order[i]=i;
-      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_WSPR && i!=MAP_LOCAL_FT_PATHS && i!=MAP_SOLAR_SUBPOINT &&
+      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_LOCAL_FT_PATHS && i!=MAP_SOLAR_SUBPOINT &&
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
-          i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES && i!=MAP_LOCAL_PATHS &&
+          i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
          i!=MAP_DISTANCE_RINGS && i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
@@ -6129,6 +6129,7 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_DISTANCE_RINGS]=70;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
    gboolean place_order_preference=FALSE;
+   gboolean custom_layer_order=FALSE;
    gchar *saved=rrclient_database_setting_get(MAP_LAYERS_KEY);
    if(saved) {
       gchar **parts=g_strsplit(saved,";",MAP_LAYER_COUNT+2);
@@ -6147,6 +6148,7 @@ static void map_layers_load(MapView *v) {
       /* Preserve settings from the former nine-layer format, appending
        * new overlays after the user's existing order instead of resetting it. */
       if(valid && count>0 && (!parts[count] || !*parts[count])) {
+         custom_layer_order=TRUE;
          for(guint id=0;id<MAP_LAYER_COUNT;id++) {
             if(!seen[id])order[count++]=id;
          }
@@ -6161,6 +6163,28 @@ static void map_layers_load(MapView *v) {
       }
       g_strfreev(parts);
       g_free(saved);
+   }
+   /* On first use, radar/satellite/weather fields are a background:
+    * render them before APRS, decoder, SDR and saved-marker overlays.
+    * Preserve operator-customized z-order exactly as stored. */
+   if(!custom_layer_order) {
+      guint layer_ids[MAP_LAYER_COUNT];
+      guint n=0;
+      const guint backgrounds[]={MAP_NWS_ALERTS,MAP_METAR_OBS,
+                                  MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR};
+      for(guint i=0;i<MAP_LAYER_COUNT;i++) {
+         const guint id=v->layer_order[i];
+         if(id==MAP_APRS_TRAILS) {
+            for(guint j=0;j<G_N_ELEMENTS(backgrounds);j++)
+               layer_ids[n++]=backgrounds[j];
+         }
+         gboolean is_weather=FALSE;
+         for(guint j=0;j<G_N_ELEMENTS(backgrounds);j++)
+            if(id==backgrounds[j])is_weather=TRUE;
+         if(!is_weather)layer_ids[n++]=id;
+      }
+      if(n==MAP_LAYER_COUNT)
+         memcpy(v->layer_order,layer_ids,sizeof(layer_ids));
    }
    /* By default, map names are painted above all weather and RF overlays.
     * Once an operator has saved a place-label position, honor their choice. */
