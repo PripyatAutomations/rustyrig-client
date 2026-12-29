@@ -9705,6 +9705,30 @@ static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
       *audio_pending_kind || !audio_lock_mine) return;
    GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
    GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   rr_audio_route_ic_references_t refs={0};
+   char references[2048]={0};
+   if(!rr_audio_route_compound_references(audio_document,audio_active_page,
+      &refs,references,sizeof(references))) return;
+   /* Inventory the affected instances and wires before any mutation. */
+   if(refs.instances || refs.nested_definitions || refs.interface_circuits) {
+      GtkWidget *blocked=gtk_message_dialog_new(owner,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "This IC still has references or connected interface pins");
+      gchar *details=g_strdup_printf(
+         "%u placements, %u external cables, %u nested references, "
+         "%u interface circuits.\n\n%s\n"
+         "Detach or remove these explicitly before converting. "
+         "Nothing has been changed.",
+         refs.instances,refs.wires,refs.nested_definitions,
+         refs.interface_circuits,references);
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(blocked),
+         "%s",details);
+      g_free(details);
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(blocked),audio_canvas);
+      gtk_widget_destroy(blocked);
+      return;
+   }
    GtkWidget *confirm=gtk_message_dialog_new(owner,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
