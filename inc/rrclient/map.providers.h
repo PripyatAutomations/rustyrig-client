@@ -34,6 +34,7 @@ typedef enum {
    RR_MAP_LAYER_GLOBAL_IR,
    RR_MAP_LAYER_LOCAL_WSPR,
    RR_MAP_LAYER_LOCAL_FT,
+   RR_MAP_LAYER_USGS_QUAKES,
    RR_MAP_LAYER_PROVIDER_COUNT
 } rr_map_provider_id_t;
 
