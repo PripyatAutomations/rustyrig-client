@@ -650,7 +650,7 @@ bool rr_map_retention_get(rr_map_store_t *store, rr_map_retention_t *out) {
    if (sqlite3_prepare_v2(store->spots, "SELECT value FROM settings WHERE key=?1", -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
-   for (unsigned i = 0; i < 4; i++) {
+   for (unsigned i = 0; i < 6; i++) {
       sqlite3_reset(q);
       sqlite3_clear_bindings(q);
       sqlite3_bind_text(q, 1, names[i], -1, SQLITE_STATIC);
