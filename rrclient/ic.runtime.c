@@ -395,6 +395,10 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
       const rr_compound_graph_t *root=rr_compound_catalog_graph(cat,page);
       if(!root || rr_compound_graph_page_type(root)!=RR_COMPOUND_PAGE_GRAPH)
          continue;
+      /* No explicit delay exists in the auxiliary event transport.
+       * Feedback between placed IC workers could queue MIDI/CV forever. */
+      if(ic_feedback_cycle(root,page,ic_workers))
+         continue;
       for(size_t i=0;i<rr_compound_graph_wire_count(root) &&
                           count<IC_MAX_ROUTES;i++) {
          rr_compound_wire_view_t wire={0};
