@@ -1105,6 +1105,92 @@ static inline char *rr_gtk_typed_page_factory_insert(
 }
 
 
+/* Typed pages are painted outside the PCM snapshot: hit testing and
+ * movement must use the same saved IC node positions as their renderer.
+ * The shift keeps the INSIDE connector visible on the left. */
+static inline gboolean rr_gtk_typed_page_block_hit(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   double x,double y,char *id,size_t id_capacity,
+   double *origin_x,double *origin_y) {
+   if(!saved || !*saved || !page || type==RR_AUDIO_PAGE_ROUTING) return FALSE;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   if(!catalog) return FALSE;
+   char name[RR_COMPOUND_NAME_MAX];
+   g_snprintf(name,sizeof(name),"page.%u",page);
+   const rr_compound_graph_t *graph=rr_compound_catalog_graph(catalog,name);
+   gboolean found=FALSE;
+   if(graph && rr_compound_graph_page_type(graph)==(rr_compound_page_type_t)type) {
+      double min_x=G_MAXDOUBLE;
+      for(size_t i=0;i<rr_compound_graph_node_count(graph);i++) {
+         rr_compound_node_view_t node={0};
+         if(rr_compound_graph_node_at(graph,i,&node))
+            min_x=MIN(min_x,node.x);
+      }
+      if(min_x==G_MAXDOUBLE) min_x=320.;
+      const double shift=MAX(0.,290.-min_x);
+      for(size_t i=rr_compound_graph_node_count(graph);i>0;i--) {
+         rr_compound_node_view_t node={0};
+         if(!rr_compound_graph_node_at(graph,i-1,&node) ||
+            !node.instance_id) continue;
+         guint inputs=0,outputs=0;
+         for(size_t p=0;p<rr_compound_graph_port_count(graph);p++) {
+            rr_compound_port_view_t port={0};
+            if(!rr_compound_graph_port_at(graph,p,&port) ||
+               strcmp(port.node_id,node.instance_id)) continue;
+            if(port.output) outputs++; else inputs++;
+         }
+         const double nx=node.x+shift,ny=node.y;
+         /* Match ordinary faceplate body while excluding socket margins. */
+         const double height=MAX(80.,60.+23.*MAX(inputs,outputs));
+         if(x<nx+12. || x>nx+RR_GTK_GRAPH_NODE_W-12. ||
+            y<ny+8. || y>ny+height) continue;
+         if(id && id_capacity) g_strlcpy(id,node.instance_id,id_capacity);
+         if(origin_x) *origin_x=node.x;
+         if(origin_y) *origin_y=node.y;
+         found=TRUE;
+         break;
+      }
+   }
+   rr_compound_catalog_free(catalog);
+   return found;
+}
+/* Mutate a typed page's block position only. The original stays untouched
+ * on failure, and remote owners still have to stage / Apply the result. */
+static inline char *rr_gtk_typed_page_block_position(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   const char *instance,double x,double y,
+   char *reason,size_t capacity) {
+   if(reason && capacity) *reason=0;
+   if(!saved || !*saved || !page || !instance || !*instance ||
+      !isfinite(x) || !isfinite(y) || type==RR_AUDIO_PAGE_ROUTING)
+      return NULL;
+   rr_compound_catalog_t *cat=rr_compound_catalog_parse(saved,reason,capacity);
+   if(!cat) return NULL;
+   char name[RR_COMPOUND_NAME_MAX];
+   g_snprintf(name,sizeof(name),"page.%u",page);
+   const rr_compound_graph_t *original=rr_compound_catalog_graph(cat,name);
+   rr_compound_graph_t *draft=original?rr_compound_graph_clone(original):NULL;
+   gboolean ok=draft &&
+      rr_compound_graph_page_type(draft)==(rr_compound_page_type_t)type;
+   gboolean exists=FALSE;
+   for(size_t i=0;ok && i<rr_compound_graph_node_count(draft);i++) {
+      rr_compound_node_view_t node={0};
+      if(rr_compound_graph_node_at(draft,i,&node) &&
+         !strcmp(node.instance_id,instance)) {exists=TRUE;break;}
+   }
+   ok=ok && exists && rr_compound_graph_set_position(draft,instance,
+      MAX(0.,x),MAX(0.,y));
+   if(ok) ok=rr_compound_catalog_publish(cat,name,
+      rr_compound_catalog_revision(cat,name)+1,draft,reason,capacity);
+   if(!ok) {
+      rr_compound_graph_free(draft);
+      rr_compound_catalog_free(cat);
+      return NULL;
+   }
+   char *updated=rr_compound_catalog_format(cat);
+   rr_compound_catalog_free(cat);
+   return updated;
+}
 /* Resolve and draw a named, typed wire between native element pins and
  * the ONE trunk-like IC Interface block. Both logical glue endpoints land
  * on that same visual block; its public pins are inverted for the inside
