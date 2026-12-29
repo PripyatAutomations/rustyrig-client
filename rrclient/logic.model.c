@@ -892,6 +892,8 @@ static gchar *logic_serialize(void) {
                             : rr_logic_blocks[i].constant ? (rr_logic_blocks[i].level ? "TRUE" : "FALSE")
                                                           : rr_gate_kind_name(rr_logic_blocks[i].kind));
       g_key_file_set_integer(k, group, "inputs", (int)rr_logic_blocks[i].inputs);
+      if (rr_logic_blocks[i].pcm_source[0])
+         g_key_file_set_string(k, group, "pcm_source", rr_logic_blocks[i].pcm_source);
       if (rr_logic_blocks[i].slew) {
          g_key_file_set_double(k,group,"slew_rise_ms",
                                 rr_logic_blocks[i].slew_rise_ms);
@@ -1557,6 +1559,20 @@ void rr_logic_save(void) {
       logic_publish_runtime();
    }
 }
+gboolean rr_logic_gate_pcm_bind(const char *gate_id, const char *source) {
+   gate_view_t *b=rr_logic_find(gate_id);
+   if (!b || b->constant || b->timer || b->sign || b->slew ||
+       !source || strlen(source)>=sizeof(b->pcm_source) ||
+       !g_utf8_validate(source,-1,NULL) ||
+       (source[0] && !strcmp(source,gate_id))) return FALSE;
+   if (!strcmp(b->pcm_source,source)) return TRUE;
+   /* Do not create an implicit cross-page cable or producer self-loop. */
+   if (*source && rr_logic_find(source) &&
+       rr_logic_page_of(source)!=rr_logic_page_of(gate_id)) return FALSE;
+   g_strlcpy(b->pcm_source,source,sizeof(b->pcm_source));
+   rr_logic_save();
+   return TRUE;
+}
 gboolean rr_logic_connect(const char *src, const char *dst, unsigned pin, gboolean save) {
    if (!src || !dst) {
       return FALSE;
@@ -1662,6 +1678,13 @@ static void restore_model(const gchar *saved) {
          b->sign = sign;
          b->timer = timer;
          b->slew = slew;
+         if (!sign && !timer && !constant && !slew) {
+            gchar *pcm = g_key_file_get_string(k, group, "pcm_source", NULL);
+            if (pcm && *pcm && strlen(pcm) < sizeof(b->pcm_source) &&
+                g_utf8_validate(pcm,-1,NULL) && strcmp(pcm,name))
+               g_strlcpy(b->pcm_source, pcm, sizeof(b->pcm_source));
+            g_free(pcm);
+         }
          if(slew) {
             b->slew_rise_ms=g_key_file_get_double(k,group,"slew_rise_ms",NULL);
             b->slew_fall_ms=g_key_file_get_double(k,group,"slew_fall_ms",NULL);
