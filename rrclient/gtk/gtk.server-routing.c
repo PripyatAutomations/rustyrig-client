@@ -9704,6 +9704,9 @@ static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
    if(!audio_loaded || !audio_editable || !audio_document ||
       *audio_pending_kind || !audio_lock_mine) return;
    const unsigned inside_page=audio_active_page;
+   /* The destructive confirmation authorizes exactly the inspected graph. */
+   g_autofree char *before_snapshot=rr_audio_route_document_format(audio_document);
+   if(!before_snapshot) return;
    GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
    GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
    rr_audio_route_ic_references_t refs={0};
@@ -9777,6 +9780,18 @@ static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
    if(!audio_loaded || !audio_editable || !audio_document ||
       *audio_pending_kind || !audio_lock_mine ||
       audio_active_page!=inside_page) return;
+   g_autofree char *current_snapshot=rr_audio_route_document_format(audio_document);
+   if(!current_snapshot || strcmp(before_snapshot,current_snapshot)) {
+      GtkWidget *changed=gtk_message_dialog_new(owner,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Routing changed while the IC conversion dialog was open");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(changed),
+         "No changes were made. Review the current IC references and try again.");
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(changed),audio_canvas);
+      gtk_widget_destroy(changed);
+      return;
+   }
    rr_audio_route_document_t *draft=g_memdup2(audio_document,sizeof(*draft));
    char error[256]={0};
    const gboolean ok=draft &&
