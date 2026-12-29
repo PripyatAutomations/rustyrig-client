@@ -1774,6 +1774,13 @@ gboolean rr_logic_canvas_duplicate(const char *id) {
       dst = rr_logic_add_sign(copy.label, copy.color);
    } else if (copy.timer) {
       dst = rr_logic_add_timer(copy.timer_mode, copy.timer_ms, copy.timer_seconds_of_day);
+   } else if(copy.slew) {
+      dst=rr_logic_add_slew();
+      if(dst && !rr_logic_slew_timings(dst->id,
+                        copy.slew_rise_ms,copy.slew_fall_ms)) {
+         rr_logic_remove(dst->id);
+         return FALSE;
+      }
    } else {
       dst = rr_logic_add(copy.kind, copy.inputs, copy.constant, copy.level);
    }
