@@ -115,6 +115,11 @@ typedef struct {
    GdkRGBA color;
 } MapUserMarker;
 typedef struct {
+   char id[20];
+   double lat,lon,celsius;
+   gint64 observed_at;
+} MapSeaPoint;
+typedef struct {
    GtkWidget *page, *canvas, *decodes_view;
    GtkWidget *decodes_paned, *decodes_panel, *decodes_toggle;
    gboolean decodes_visible, decodes_positioned;
@@ -151,6 +156,11 @@ typedef struct {
    guint quakes_timer;
    gboolean quakes_fetching,quakes_stopping;
    GtkWidget *quakes_status;
+   GArray *sea_points;
+   gint64 sea_points_updated,sea_points_attempt;
+   guint sea_points_tick;
+   gboolean sea_points_fetching,sea_points_stopping;
+   GtkWidget *sea_points_status;
    cairo_surface_t *wms_surface[4];
    gint64 wms_updated[4],wms_attempt[4];
    gboolean wms_fetching[4],wms_stopping;
