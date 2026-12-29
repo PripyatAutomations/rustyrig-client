@@ -121,6 +121,8 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `librustyrig` `886c53d4` + `librustyrig-patchbay` `a7ca58c8`: fix duplicate block plugin ABI typedef/enumerator declarations when rrserver includes both public headers; align MAX_PROCESS_FRAMES to 960. Requires reinstalling both -dev headers before rebuilding rrserver; user compile validation pending.
+- 2026-12-29: `librustyrig` `f17df7dd`: reject conflicting fixed-rate PCM sources feeding the same AUTO-rate mix input in compiled IC plans; compile/test pending.
 - 2026-12-29: librustyrig `a6b48695`: shared exposed IC input contract aggregates constrained rate and mix capability across all internal bindings, and nested `port_meta` uses this effective contract rather than the first binding; manual build/behavior validation pending.
 - 2026-12-29: librustyrig `c937fd01`: fixed out-of-bounds definition-catalog access at full capacity; public position/retarget setters reject null IDs. Pending user build and test; no batch task marked complete.
 - 2026-12-29: Created checklist; initial emphasis Batch A+B, then C+D. WebUI deferred to later 2027.
