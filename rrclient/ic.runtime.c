@@ -4,6 +4,7 @@
  * on explicitly saved parent-graph cables. */
 #include <rrclient/ic.runtime.h>
 #include <rrclient/rrclient.h>
+#include <rrclient/audio.h>
 #include <rrclient/database.h>
 #include <libfwdspmgr/fwdsp-mgr.h>
 #include <libfwdspmgr/compound.recipe.h>
@@ -47,6 +48,16 @@ static GHashTable *ic_workers; /* page-qualified instance -> independent process
 static GHashTable *ic_ready_status; /* GTK-safe published PLAYING snapshot */
 static ic_route_t ic_routes[IC_MAX_ROUTES];
 static unsigned ic_route_count;
+/* Saved typed parent-graph cables, reactor owned. Aux controls are not
+ * audio PCM frames and never run on capture or fwdsp callback threads. */
+typedef struct {
+   char source[96],instance[64],pin[64];
+   unsigned page,signal;
+   double last;
+   gboolean sent;
+} ic_aux_route_t;
+static ic_aux_route_t ic_aux_routes[IC_MAX_ROUTES];
+static unsigned ic_aux_count;
 static GMutex ic_lock;
 static GSource *ic_tick;
 static volatile gint ic_generation, ic_queued, ic_stopping;
@@ -108,6 +119,7 @@ static void ic_routes_clear(void) {
    count=ic_route_count;
    if(count) memcpy(previous,ic_routes,count*sizeof(previous[0]));
    ic_route_count=0;
+   ic_aux_count=0;
    /* A removed/invalid catalog revokes both cables and readiness; GTK
     * must not paint a stale worker as PLAYING after graph deletion. */
    if(ic_ready_status) g_hash_table_remove_all(ic_ready_status);
@@ -287,6 +299,102 @@ static void ic_worker_dispose(gpointer value) {
       g_free(worker);
    }
 }
+static gboolean ic_aux_native_source(const rr_compound_graph_t *root,
+                                             const char *node,const char *pin,
+                                             unsigned signal) {
+   const char *plugin=signal==RR_SIGNAL_NUMBER?"rr-core:number":
+                      signal==RR_SIGNAL_MIDI?"rr-core:midi":NULL;
+   const char *expected=signal==RR_SIGNAL_NUMBER?"value":"midi";
+   if(!plugin || strcmp(pin,expected))return FALSE;
+   gboolean found=FALSE;
+   for(size_t i=0;i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t n={0};
+      if(rr_compound_graph_node_at(root,i,&n) && !n.compound &&
+         n.instance_id && !strcmp(n.instance_id,node) &&
+         n.provider && !strcmp(n.provider,"rr-core") &&
+         n.plugin_id && !strcmp(n.plugin_id,plugin)) {
+         found=TRUE;break;
+      }
+   }
+   if(!found)return FALSE;
+   for(size_t i=0;i<rr_compound_graph_port_count(root);i++) {
+      rr_compound_port_view_t p={0};
+      if(rr_compound_graph_port_at(root,i,&p) && p.output &&
+         p.signal_type==signal && !p.rate_hz &&
+         !strcmp(p.node_id,node) && !strcmp(p.port_id,pin))
+         return TRUE;
+   }
+   return FALSE;
+}
+static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
+                           gboolean workers_changed) {
+   ic_aux_route_t next[IC_MAX_ROUTES]={0};
+   unsigned count=0;
+   for(size_t d=0;d<rr_compound_catalog_definition_count(cat);d++) {
+      const char *page=rr_compound_catalog_definition_at(cat,d);
+      if(!page || !g_str_has_prefix(page,"page."))continue;
+      char *end=NULL;
+      guint64 number=g_ascii_strtoull(page+5,&end,10);
+      if(!end || *end || !number || number>G_MAXUINT)continue;
+      const rr_compound_graph_t *root=rr_compound_catalog_graph(cat,page);
+      if(!root || rr_compound_graph_page_type(root)!=RR_COMPOUND_PAGE_GRAPH)
+         continue;
+      for(size_t i=0;i<rr_compound_graph_wire_count(root) &&
+                          count<IC_MAX_ROUTES;i++) {
+         rr_compound_wire_view_t wire={0};
+         if(!rr_compound_graph_wire_at(root,i,&wire))continue;
+         char qualified[128];
+         if(g_snprintf(qualified,sizeof(qualified),"%s/%s",
+                       page,wire.target)>=(int)sizeof(qualified))continue;
+         const ic_worker_t *worker=ic_workers?
+            g_hash_table_lookup(ic_workers,qualified):NULL;
+         if(!worker || !worker->wanted)continue;
+         const rr_compound_graph_t *def=
+            rr_compound_catalog_graph(cat,worker->definition);
+         if(!def || rr_compound_graph_page_type(def)!=RR_COMPOUND_PAGE_LV2)
+            continue;
+         for(unsigned signal=RR_SIGNAL_NUMBER;signal<=RR_SIGNAL_MIDI;
+             signal+=(RR_SIGNAL_MIDI-RR_SIGNAL_NUMBER)) {
+            if(signal!=RR_SIGNAL_NUMBER && signal!=RR_SIGNAL_MIDI)continue;
+            if(!ic_aux_native_source(root,wire.source,wire.output,signal))
+               continue;
+            gboolean valid=FALSE;
+            for(size_t b=0;b<rr_compound_graph_interface_count(def);b++) {
+               rr_compound_interface_view_t in={0};
+               if(rr_compound_graph_interface_at(def,b,&in) &&
+                  !in.output && !in.rate_hz &&
+                  in.signal_type==signal && !strcmp(in.id,wire.input)) {
+                  valid=TRUE;break;
+               }
+            }
+            if(!valid)continue;
+            ic_aux_route_t *route=&next[count++];
+            if(g_strlcpy(route->source,wire.source,sizeof(route->source))>=
+                  sizeof(route->source) ||
+               g_strlcpy(route->instance,wire.target,sizeof(route->instance))>=
+                  sizeof(route->instance) ||
+               g_strlcpy(route->pin,wire.input,sizeof(route->pin))>=
+                  sizeof(route->pin)) {count--;continue;}
+            route->page=(unsigned)number;
+            route->signal=signal;
+            if(!workers_changed)for(unsigned k=0;k<ic_aux_count;k++) {
+               ic_aux_route_t *old=&ic_aux_routes[k];
+               if(old->signal==route->signal && old->page==route->page &&
+                  !strcmp(old->source,route->source) &&
+                  !strcmp(old->instance,route->instance) &&
+                  !strcmp(old->pin,route->pin)) {
+                  route->sent=old->sent;
+                  route->last=old->last;
+                  break;
+               }
+            }
+            break;
+         }
+      }
+   }
+   if(count)memcpy(ic_aux_routes,next,count*sizeof(next[0]));
+   ic_aux_count=count;
+}
 static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
    if(!ic_workers)
       ic_workers=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,
@@ -416,6 +524,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          g_hash_table_iter_remove(&it);
          workers_changed=TRUE;
       }
+   ic_aux_rebuild(cat,workers_changed);
    /* Rebuild only from public, already type-checked root graph wires.
     * No arbitrary source names, implicit resampling, or PCM feedback. */
    ic_route_t next[IC_MAX_ROUTES]={0};
@@ -749,6 +858,35 @@ bool rrclient_ic_runtime_midi(const char *instance,unsigned page,
    return rr_lv2_midi_short_valid(bytes,count) &&
       ic_native_aux_dispatch(instance,page,public_pin,RR_SIGNAL_MIDI,
                              bytes,count,0);
+}
+void rrclient_ic_runtime_cv_tick(void) {
+   if(g_atomic_int_get(&ic_stopping) ||
+      !g_main_context_is_owner(rrclient_core_context()))return;
+   for(unsigned i=0;i<ic_aux_count;i++) {
+      ic_aux_route_t *route=&ic_aux_routes[i];
+      if(route->signal!=RR_SIGNAL_NUMBER)continue;
+      double value=0.;
+      if(!audio_numeric_source_value(route->source,&value) ||
+         !isfinite(value)) {route->sent=FALSE;continue;}
+      if(route->sent && route->last==value)continue;
+      if(rrclient_ic_runtime_cv(route->instance,route->page,
+                                route->pin,value)) {
+         route->sent=TRUE;route->last=value;
+      } else route->sent=FALSE;
+   }
+}
+void rrclient_ic_runtime_midi_source(const char *source,
+                                     const uint8_t *bytes,size_t count) {
+   if(!source || !rr_lv2_midi_short_valid(bytes,count) ||
+      g_atomic_int_get(&ic_stopping) ||
+      !g_main_context_is_owner(rrclient_core_context()))return;
+   for(unsigned i=0;i<ic_aux_count;i++) {
+      const ic_aux_route_t *route=&ic_aux_routes[i];
+      if(route->signal==RR_SIGNAL_MIDI &&
+         !strcmp(route->source,source))
+         (void)rrclient_ic_runtime_midi(route->instance,route->page,
+                                        route->pin,bytes,count);
+   }
 }
 void rrclient_ic_pcm_publish(const char *source,const void *samples,
                              size_t frames,const rr_pcm_stream_format_t *format) {
