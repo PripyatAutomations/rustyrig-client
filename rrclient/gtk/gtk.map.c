@@ -99,7 +99,7 @@ typedef struct {
    guint layer_refresh_min[MAP_LAYER_COUNT]; /* 0: locally computed / event driven */
    gint64 aurora_last_attempt;
    gboolean aurora_fetching;
-   GtkWidget *layer_list;
+   GtkWidget *layer_list, *layers_window, *layers_scroll;
    GtkWidget *aurora_status;
    cairo_surface_t *aurora_surface;
    cairo_surface_t *drap_surface;
@@ -4467,18 +4467,106 @@ static void map_settings_popup_show(GtkWidget *popover,gpointer scroll) {
    g_object_set_data(G_OBJECT(popover),"map-settings-open-page",NULL);
    map_filters_popup_size(popover,scroll);
 }
+/* Layers are an independent, reusable floating panel, not a popover page.
+ * The list is the ONLY scrollable region: other controls always remain
+ * visible. GTK uses logical coordinates across HiDPI and fractional scaling. */
+static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
+   MapView *v=user;
+   (void)widget;
+   v->layers_window=NULL;
+   v->layers_scroll=NULL;
+   v->layer_list=NULL;
+}
+static void map_layers_panel_resize(MapView *v) {
+   if(!v->layers_window || !v->layers_scroll || !v->layer_list)return;
+   GdkDisplay *display=gtk_widget_get_display(v->layers_window);
+   GdkWindow *gwindow=gtk_widget_get_window(v->layers_window);
+   GdkMonitor *monitor=gwindow ?
+      gdk_display_get_monitor_at_window(display,gwindow) :
+      gdk_display_get_primary_monitor(display);
+   GdkRectangle work={0,0,900,700};
+   if(monitor)gdk_monitor_get_workarea(monitor,&work);
+   gint minimum=0,natural=0;
+   gtk_widget_get_preferred_height(v->layer_list,&minimum,&natural);
+   /* The footer and two map-style controls use roughly 180 logical units.
+    * Reserve room for window decoration and constrain only list height. */
+   const gint max_list=MAX(120,MIN(620,work.height-260));
+   const gint list_height=MIN(MAX(1,natural),max_list);
+   const gint list_width=MIN(390,MAX(220,work.width-90));
+   gtk_widget_set_size_request(v->layers_scroll,list_width,list_height);
+}
 static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
-   GtkWidget *popover=GTK_WIDGET(user);
-   gtk_popover_set_relative_to(GTK_POPOVER(popover),GTK_WIDGET(button));
-   GtkWidget *scroll=gtk_bin_get_child(GTK_BIN(popover));
-   GtkStack *stack=scroll ?
-      g_object_get_data(G_OBJECT(scroll),"map-settings-stack") : NULL;
-   /* The same compact popover can be entered via Settings or directly via
-    * Layers. No duplicate controls, callbacks or persistent state. */
-   g_object_set_data(G_OBJECT(popover),"map-settings-open-page","layers");
-   gtk_popover_popup(GTK_POPOVER(popover));
-   if(stack)gtk_stack_set_visible_child_name(stack,"layers");
-   if(scroll)map_filters_popup_size(popover,scroll);
+   MapView *v=user;
+   if(v->layers_window) {
+      map_layers_panel_resize(v);
+      gtk_widget_show(v->layers_window);
+      gtk_window_present(GTK_WINDOW(v->layers_window));
+      return;
+   }
+   GtkWidget *window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   v->layers_window=window;
+   gtk_window_set_title(GTK_WINDOW(window),"Map Layers");
+   gtk_window_set_type_hint(GTK_WINDOW(window),GDK_WINDOW_TYPE_HINT_UTILITY);
+   gtk_window_set_resizable(GTK_WINDOW(window),FALSE);
+   gtk_window_set_destroy_with_parent(GTK_WINDOW(window),TRUE);
+   GtkWidget *top=v->page?gtk_widget_get_toplevel(v->page):NULL;
+   if(GTK_IS_WINDOW(top))gtk_window_set_transient_for(GTK_WINDOW(window),GTK_WINDOW(top));
+   g_signal_connect(window,"destroy",G_CALLBACK(map_layers_panel_destroy),v);
+   g_signal_connect(window,"delete-event",G_CALLBACK(gtk_widget_hide_on_delete),NULL);
+   if(v->page)g_signal_connect_object(v->page,"destroy",
+      G_CALLBACK(gtk_widget_destroy),window,G_CONNECT_SWAPPED);
+   GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
+   gtk_container_set_border_width(GTK_CONTAINER(panel),8);
+   gtk_container_add(GTK_CONTAINER(window),panel);
+   GtkWidget *title=gtk_label_new(NULL);
+   gtk_label_set_markup(GTK_LABEL(title),"<b>Layers &amp; overlays</b>");
+   gtk_label_set_xalign(GTK_LABEL(title),0.);
+   gtk_box_pack_start(GTK_BOX(panel),title,FALSE,FALSE,0);
+   GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
+   gtk_label_set_xalign(GTK_LABEL(line_label),0.);
+   gtk_box_pack_start(GTK_BOX(panel),line_label,FALSE,FALSE,0);
+   GtkWidget *line_slider=gtk_scale_new_with_range(
+      GTK_ORIENTATION_HORIZONTAL,.5,5.,.5);
+   gtk_scale_set_digits(GTK_SCALE(line_slider),1);
+   gtk_scale_set_value_pos(GTK_SCALE(line_slider),GTK_POS_RIGHT);
+   gtk_range_set_value(GTK_RANGE(line_slider),v->spot_line_width);
+   gtk_widget_set_tooltip_text(line_slider,
+      "Line width in logical map units for locally heard paths and APRS trails.");
+   g_signal_connect(line_slider,"value-changed",
+      G_CALLBACK(map_spot_line_width_changed),v);
+   gtk_box_pack_start(GTK_BOX(panel),line_slider,FALSE,FALSE,0);
+   GtkWidget *marker_label=gtk_label_new("Marker scale");
+   gtk_label_set_xalign(GTK_LABEL(marker_label),0.);
+   gtk_box_pack_start(GTK_BOX(panel),marker_label,FALSE,FALSE,0);
+   GtkWidget *marker_slider=gtk_scale_new_with_range(
+      GTK_ORIENTATION_HORIZONTAL,50,200,10);
+   gtk_scale_set_digits(GTK_SCALE(marker_slider),0);
+   gtk_scale_set_value_pos(GTK_SCALE(marker_slider),GTK_POS_RIGHT);
+   gtk_range_set_value(GTK_RANGE(marker_slider),round(v->marker_scale*100.));
+   gtk_widget_set_tooltip_text(marker_slider,
+      "Scale decoder, APRS, saved-marker and SDR receiver symbols (50–200%).");
+   g_signal_connect(marker_slider,"value-changed",
+      G_CALLBACK(map_marker_scale_changed),v);
+   gtk_box_pack_start(GTK_BOX(panel),marker_slider,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(panel),
+      gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,4);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   v->layers_scroll=scroll;
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+      GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll),TRUE);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll),FALSE);
+   gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll),FALSE);
+   v->layer_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
+   gtk_container_add(GTK_CONTAINER(scroll),v->layer_list);
+   gtk_box_pack_start(GTK_BOX(panel),scroll,FALSE,FALSE,0);
+   map_layers_rebuild(v);
+
+   gtk_widget_show_all(panel);
+   map_layers_panel_resize(v);
+   gtk_widget_show(window);
+   gtk_window_present(GTK_WINDOW(window));
+   (void)button;
 }
 static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *event,
                                           gpointer user) {
@@ -4597,7 +4685,6 @@ void rr_gtk_map_show(void) {
    gtk_label_set_xalign(GTK_LABEL(menu_title),0.);
    gtk_box_pack_start(GTK_BOX(settings_menu),menu_title,FALSE,FALSE,3);
    const struct {const char *title,*page;} settings_items[]={
-      {"Layers & overlays  ›","layers"},
       {"Decodes & filters  ›","decodes"},
       {"Appearance & legend  ›","appearance"},
       {"Map data & conditions  ›","data"}
@@ -4607,40 +4694,6 @@ void rr_gtk_map_show(void) {
          map_settings_item(settings_stack,settings_items[i].title,settings_items[i].page),
          FALSE,FALSE,0);
    gtk_stack_add_named(GTK_STACK(settings_stack),settings_menu,"menu");
-
-   GtkWidget *layers_page=map_settings_section(settings_stack,"Layers & overlays");
-   GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
-   gtk_label_set_xalign(GTK_LABEL(line_label),0.);
-   gtk_box_pack_start(GTK_BOX(layers_page),line_label,FALSE,FALSE,0);
-   GtkWidget *line_slider=gtk_scale_new_with_range(
-      GTK_ORIENTATION_HORIZONTAL,.5,5.,.5);
-   gtk_scale_set_digits(GTK_SCALE(line_slider),1);
-   gtk_scale_set_value_pos(GTK_SCALE(line_slider),GTK_POS_RIGHT);
-   gtk_range_set_value(GTK_RANGE(line_slider),v->spot_line_width);
-   gtk_widget_set_tooltip_text(line_slider,
-      "Line width in logical map units for locally heard paths and APRS trails.");
-   g_signal_connect(line_slider,"value-changed",
-      G_CALLBACK(map_spot_line_width_changed),v);
-   gtk_box_pack_start(GTK_BOX(layers_page),line_slider,FALSE,FALSE,0);
-   GtkWidget *marker_label=gtk_label_new("Marker scale");
-   gtk_label_set_xalign(GTK_LABEL(marker_label),0.);
-   gtk_box_pack_start(GTK_BOX(layers_page),marker_label,FALSE,FALSE,0);
-   GtkWidget *marker_slider=gtk_scale_new_with_range(
-      GTK_ORIENTATION_HORIZONTAL,50,200,10);
-   gtk_scale_set_digits(GTK_SCALE(marker_slider),0);
-   gtk_scale_set_value_pos(GTK_SCALE(marker_slider),GTK_POS_RIGHT);
-   gtk_range_set_value(GTK_RANGE(marker_slider),round(v->marker_scale*100.));
-   gtk_widget_set_tooltip_text(marker_slider,
-      "Scale decoder, APRS, saved-marker and SDR receiver symbols (50–200%).");
-   g_signal_connect(marker_slider,"value-changed",
-      G_CALLBACK(map_marker_scale_changed),v);
-   gtk_box_pack_start(GTK_BOX(layers_page),marker_slider,FALSE,FALSE,0);
-   gtk_box_pack_start(GTK_BOX(layers_page),
-      gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,4);
-   v->layer_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
-   gtk_box_pack_start(GTK_BOX(layers_page),v->layer_list,FALSE,FALSE,0);
-   map_layers_rebuild(v);
-   gtk_stack_add_named(GTK_STACK(settings_stack),layers_page,"layers");
 
    GtkWidget *decodes_page=map_settings_section(settings_stack,"Decodes & filters");
    GtkWidget *appearance_page=map_settings_section(settings_stack,"Appearance & legend");
@@ -4730,9 +4783,9 @@ void rr_gtk_map_show(void) {
    gtk_box_pack_end(GTK_BOX(options), filters_button, FALSE, FALSE, 1);
    GtkWidget *layers_shortcut=gtk_button_new_with_label("Layers");
    gtk_widget_set_tooltip_text(layers_shortcut,
-      "Open map layer order, opacity, spot line width and marker scale");
+      "Open the floating map layers panel (order, opacity and scale)");
    g_signal_connect(layers_shortcut,"clicked",
-      G_CALLBACK(map_layers_toolbar_clicked),filters_popover);
+      G_CALLBACK(map_layers_toolbar_clicked),v);
    gtk_box_pack_end(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
    v->decodes_toggle = gtk_button_new_with_label(v->decodes_visible ? "Hide Decodes" : "Show Decodes");
    gtk_widget_set_tooltip_text(v->decodes_toggle, "Show or hide the resizable recent-decodes sidebar");
