@@ -12481,6 +12481,75 @@ static void audio_ic_instance_label_popup(GdkEventButton *event,
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
 }
+/* Typed-page IC nodes live in the compound catalog rather than the
+ * server_audio_view PCM array. Keep the same drag semantics and lock
+ * boundary; edits stay in the local draft until Apply. */
+static char audio_typed_selected[RR_COMPOUND_NAME_MAX];
+static char audio_typed_drag[RR_COMPOUND_NAME_MAX];
+static double audio_typed_start_x,audio_typed_start_y;
+static double audio_typed_origin_x,audio_typed_origin_y;
+static gboolean audio_typed_drag_moved;
+static gboolean audio_typed_block_press(GdkEventButton *event) {
+   if(!event || event->type!=GDK_BUTTON_PRESS ||
+      event->button!=GDK_BUTTON_PRIMARY ||
+      (event->state&GDK_MOD1_MASK) || !audio_document ||
+      !audio_loaded || !audio_editable || !audio_lock_mine ||
+      *audio_pending_kind || audio_typed_domain()==RR_AUDIO_PAGE_ROUTING)
+      return FALSE;
+   const double x=event->x/MAX(.01,audio_zoom);
+   const double y=event->y/MAX(.01,audio_zoom);
+   char hit[RR_COMPOUND_NAME_MAX]={0};
+   double nx=0.,ny=0.;
+   if(!rr_gtk_typed_page_block_hit(audio_document->compound_catalog,
+         audio_active_page,audio_typed_domain(),x,y,hit,sizeof(hit),
+         &nx,&ny)) {
+      audio_typed_selected[0]=0;
+      if(audio_canvas) gtk_widget_queue_draw(audio_canvas);
+      return FALSE;
+   }
+   g_strlcpy(audio_typed_selected,hit,sizeof(audio_typed_selected));
+   g_strlcpy(audio_typed_drag,hit,sizeof(audio_typed_drag));
+   audio_typed_start_x=x;audio_typed_start_y=y;
+   audio_typed_origin_x=nx;audio_typed_origin_y=ny;
+   audio_typed_drag_moved=FALSE;
+   gtk_widget_queue_draw(audio_canvas);
+   return TRUE;
+}
+static gboolean audio_typed_block_motion(GdkEventMotion *event) {
+   if(!audio_typed_drag[0]) return FALSE;
+   if(!(event->state&GDK_BUTTON1_MASK) || !audio_document ||
+      !audio_editable || !audio_lock_mine ||
+      audio_typed_domain()==RR_AUDIO_PAGE_ROUTING) {
+      audio_typed_drag[0]=0;
+      return TRUE;
+   }
+   const double x=event->x/MAX(.01,audio_zoom);
+   const double y=event->y/MAX(.01,audio_zoom);
+   if(!audio_typed_drag_moved &&
+      hypot(x-audio_typed_start_x,y-audio_typed_start_y)<2.)
+      return TRUE;
+   char reason[256]={0};
+   char *updated=rr_gtk_typed_page_block_position(
+      audio_document->compound_catalog,audio_active_page,
+      audio_typed_domain(),audio_typed_drag,
+      audio_typed_origin_x+x-audio_typed_start_x,
+      audio_typed_origin_y+y-audio_typed_start_y,
+      reason,sizeof(reason));
+   if(updated) {
+      /* One undo snapshot for the whole gesture, not one per motion. */
+      if(!audio_typed_drag_moved) audio_history_capture();
+      gboolean ok=rr_audio_route_document_compounds_put(
+         audio_document,updated,reason,sizeof(reason));
+      rr_compound_catalog_text_free(updated);
+      if(ok) {
+         audio_typed_drag_moved=TRUE;
+         audio_dirty=TRUE;
+         audio_size_canvas();
+         gtk_widget_queue_draw(audio_canvas);
+      } else audio_typed_drag[0]=0;
+   }
+   return TRUE;
+}
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
    if (!audio_canvas_is_active(widget)) return FALSE;
@@ -12525,6 +12594,10 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
                               event->type == GDK_BUTTON_PRESS;
       rr_gtk_block_placement_button(&audio_place,event);
       if (cancel) audio_status_set("Block placement cancelled.");
+      return TRUE;
+   }
+   if(audio_typed_block_press(event)) {
+      gtk_widget_grab_focus(widget);
       return TRUE;
    }
    if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
@@ -13166,6 +13239,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
 static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user) {
    (void)user;
    if (!audio_canvas_is_active(widget)) return FALSE;
+   if(audio_typed_block_motion(event)) return TRUE;
    if (!audio_place_active && !(event->state & GDK_BUTTON1_MASK) &&
        (audio_drag_node >= 0 || audio_drag_bounded)) {
       audio_end_block_gesture(FALSE);
@@ -13455,6 +13529,14 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
 static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
    if (!audio_canvas_is_active(widget)) return FALSE;
+   if(audio_typed_drag[0] && event->button==GDK_BUTTON_PRIMARY) {
+      audio_typed_drag[0]=0;
+      if(audio_typed_drag_moved) {
+         audio_history_capture();
+         audio_status_set("IC block moved in typed-page draft; Apply pending.");
+      }
+      return TRUE;
+   }
    if (audio_panning && rrui_patch_pointer_up(&audio_patch_drag, event->button)) {
       audio_panning = FALSE;
       return TRUE;
