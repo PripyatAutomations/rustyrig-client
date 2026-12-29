@@ -8,6 +8,7 @@
 #include <rrclient/map.store.h>
 #include <rrclient/map.providers.h>
 #include <rrclient/map.alerts.h>
+#include <rrclient/map.metar.h>
 #include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
@@ -44,7 +45,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_DRAP, MAP_FOF2, MAP_MUF, MAP_KP, MAP_XRAY, MAP_LIGHTNING,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
-       MAP_NWS_ALERTS, MAP_LAYER_COUNT };
+       MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -52,16 +53,17 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
    "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
-   "Great-circle distance rings", "Station antipode", "NOAA weather alerts"
+   "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
-          id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_NWS_ALERTS;
+          id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
    case MAP_NWS_ALERTS: return 2;
+   case MAP_METAR_OBS: return 30;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_WSPR: case MAP_PSKREPORTER: return 5;
@@ -116,6 +118,11 @@ typedef struct {
    GtkWidget *drap_status;
    guint aurora_refresh, drap_refresh, alerts_refresh;
    rr_map_alerts_t *alerts_snapshot;
+   rr_map_metar_snapshot_t *metar_snapshot;
+   guint metar_refresh;
+   gint64 metar_last_attempt,metar_updated;
+   gboolean metar_fetching,metar_stopping;
+   GtkWidget *metar_status;
    gint64 alerts_last_attempt, alerts_updated;
    gboolean alerts_fetching, alerts_stopping;
    char alerts_error[96];
@@ -1655,6 +1662,170 @@ static void map_alerts_load_cache(MapView *v) {
    map_alerts_status_update(v);
 }
 
+/* METAR observations are independent of radar imagery and are limited to a
+ * small, stable global airport sample. Future viewport subscriptions can
+ * replace this sample without touching the headless observation parser. */
+#define MAP_METAR_URL "https://aviationweather.gov/api/site/metar?ids=KSEA,KSFO,KLAX,KSAN,KPHX,KDEN,KDFW,KIAH,KMSP,KORD,KSTL,KMCI,KBNA,KATL,KMIA,KTPA,KCLT,KIAD,KDCA,KBWI,KPHL,KEWR,KJFK,KLGA,KBOS,KDTW,KCLE,KPIT,KBUF,KALB,KBDL,KPWM,KRIC,KORF,KCHS,KJAX,KMCO,KMSY,KBHM,KMEM,KOKC,KABQ,KSLC,KLAS,KPDX,PANC,PHNL,CYYZ,CYVR,CYUL,EGLL,LFPG,EDDF,EHAM,RJTT,YSSY,NZAA&format=json"
+static gchar *map_metar_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                           "awc-metar.json",NULL);
+}
+static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->metar_snapshot || !v->metar_updated ||
+      (gint64)time(NULL)-v->metar_updated>10800)return;
+   cairo_save(cr);
+   for(guint i=0;i<v->metar_snapshot->stations->len;i++) {
+      rr_map_metar_station_t station=g_array_index(
+         v->metar_snapshot->stations,rr_map_metar_station_t,i);
+      double x,y;
+      project(v,station.longitude,station.latitude,width,height,&x,&y);
+      if(x< -25. || x>width+25. || y< -25. || y>height+25.)continue;
+      cairo_arc(cr,x,y,3.8*v->marker_scale,0.,2.*M_PI);
+      cairo_set_source_rgba(cr,.09,.68,.86,.87);
+      cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,.07,.16,.23,.9);
+      cairo_set_line_width(cr,1.);
+      cairo_stroke(cr);
+      if(v->zoom<2.5)continue;
+      cairo_set_source_rgba(cr,.94,.97,.99,.95);
+      cairo_set_font_size(cr,map_label_font(v,9.));
+      cairo_move_to(cr,x+6,y-4);
+      cairo_show_text(cr,station.icao);
+      if(station.has_temperature) {
+         char temperature[24];
+         g_snprintf(temperature,sizeof(temperature),"%.0f C",
+                    station.temperature_c);
+         cairo_move_to(cr,x+6,y+8);
+         cairo_show_text(cr,temperature);
+      }
+   }
+   cairo_restore(cr);
+}
+static void map_metar_status_update(MapView *v) {
+   if(!v->metar_status)return;
+   if(!v->metar_snapshot) {
+      gtk_label_set_text(GTK_LABEL(v->metar_status),
+                         "METAR: awaiting Aviation Weather data");
+      return;
+   }
+   gint64 age=MAX((gint64)0,(gint64)time(NULL)-v->metar_updated);
+   gchar *label=g_strdup_printf("METAR: %u stations · %lld min old%s",
+      v->metar_snapshot->stations->len,(long long)(age/60),
+      age>10800?" · stale (hidden)":"");
+   gtk_label_set_text(GTK_LABEL(v->metar_status),label);
+   g_free(label);
+}
+typedef struct {
+   gchar *body;
+   gboolean cached;
+   gint64 timestamp;
+} MapMetarJob;
+static void map_metar_job_free(gpointer ptr) {
+   MapMetarJob *job=ptr;
+   g_free(job->body);g_free(job);
+}
+static void map_metar_worker(GTask *task,gpointer object,gpointer data,
+                             GCancellable *cancel) {
+   (void)object;(void)cancel;
+   MapMetarJob *job=data;
+   if(job->cached) {
+      gchar *path=map_metar_cache_path();
+      GStatBuf st;
+      if(g_file_get_contents(path,&job->body,NULL,NULL) &&
+         g_stat(path,&st)==0)job->timestamp=st.st_mtime;
+      g_free(path);
+   }
+   rr_map_metar_snapshot_t *snapshot=job->body ?
+      rr_map_metar_parse(job->body,strlen(job->body)):NULL;
+   if(snapshot && !job->cached) {
+      gchar *path=map_metar_cache_path(),*dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,job->body,-1,
+                G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+   }
+   g_task_return_pointer(task,snapshot,(GDestroyNotify)rr_map_metar_free);
+}
+static void map_metar_parsed(GObject *object,GAsyncResult *result,gpointer user) {
+   (void)object;(void)user;
+   MapMetarJob *job=g_task_get_task_data(G_TASK(result));
+   rr_map_metar_snapshot_t *snapshot=g_task_propagate_pointer(G_TASK(result),NULL);
+   if(!job->cached)map_view.metar_fetching=FALSE;
+   if(map_view.metar_stopping ||
+      (job->cached && map_view.metar_updated>=job->timestamp)) {
+      rr_map_metar_free(snapshot);return;
+   }
+   if(snapshot) {
+      rr_map_metar_free(map_view.metar_snapshot);
+      map_view.metar_snapshot=snapshot;
+      map_view.metar_updated=job->cached?job->timestamp:(gint64)time(NULL);
+      if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+   }
+   map_metar_status_update(&map_view);
+}
+static void map_metar_received(GObject *object,GAsyncResult *result,gpointer user) {
+   (void)user;
+   gchar *body=NULL,*errors=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object),
+                                   result,&body,&errors,&error);
+   if(!map_view.metar_stopping && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(object)) && body) {
+      MapMetarJob *job=g_new0(MapMetarJob,1);
+      job->body=g_steal_pointer(&body);
+      GTask *task=g_task_new(NULL,NULL,map_metar_parsed,NULL);
+      g_task_set_task_data(task,job,map_metar_job_free);
+      g_task_run_in_thread(task,map_metar_worker);
+      g_object_unref(task);
+   } else {
+      map_view.metar_fetching=FALSE;
+      g_debug("map: METAR refresh failed: %s",
+              error?error->message:errors?errors:"empty response");
+   }
+   g_clear_error(&error);g_free(errors);g_free(body);
+}
+static gboolean map_metar_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   map_metar_status_update(v);
+   if(!v->layer_visible[MAP_METAR_OBS] || v->metar_fetching ||
+      v->metar_stopping)return G_SOURCE_CONTINUE;
+   gint64 now=(gint64)time(NULL);
+   gint64 interval=(gint64)v->layer_refresh_min[MAP_METAR_OBS]*60;
+   if((v->metar_last_attempt && now-v->metar_last_attempt<interval) ||
+      (v->metar_updated && now-v->metar_updated<interval))
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","25","--max-filesize","2097152",
+      "--header","Accept: application/json",
+      "--header","User-Agent: RustyRig/1.2.1 (https://github.com/PripyatAutomations/rustyrig-client)",
+      MAP_METAR_URL,NULL};
+   GError *error=NULL;
+   GSubprocess *p=g_subprocess_newv(argv,
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   if(p) {
+      v->metar_last_attempt=now;
+      v->metar_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(p,NULL,NULL,map_metar_received,NULL);
+      g_object_unref(p);
+   } else {
+      g_debug("map: METAR process failed: %s",
+              error?error->message:"unknown");
+      g_clear_error(&error);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void map_metar_load_cache(void) {
+   MapMetarJob *job=g_new0(MapMetarJob,1);
+   job->cached=TRUE;
+   GTask *task=g_task_new(NULL,NULL,map_metar_parsed,NULL);
+   g_task_set_task_data(task,job,map_metar_job_free);
+   g_task_run_in_thread(task,map_metar_worker);
+   g_object_unref(task);
+}
+
 /* Grid decodes are AREA estimates, not point fixes. Jitter their drawing
  * locations deterministically within the reported Maidenhead cell so two
  * callsigns in FN20 don't obscure one another. APRS fixes remain exact.
@@ -1874,6 +2045,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
+   if (v->active_layer == MAP_METAR_OBS) map_metar_draw(v, cr, w, h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
    if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h);
    if (v->active_layer == MAP_DISTANCE_RINGS) map_distance_rings_draw(v, cr, w, h);
@@ -5379,6 +5551,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_drap_refresh(NULL);
    if(id==MAP_NWS_ALERTS && !previous && map_view.layer_visible[id])
       (void)map_alerts_refresh(NULL);
+   if(id==MAP_METAR_OBS && !previous && map_view.layer_visible[id])
+      (void)map_metar_refresh(NULL);
 }
 static void map_layer_refresh_changed(GtkSpinButton *spin,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
@@ -5477,6 +5651,7 @@ static void map_layer_move(GtkButton *button,gpointer user) {
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
+   v->metar_status=NULL;
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
    g_list_free(children);
@@ -5545,6 +5720,13 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_line_wrap(GTK_LABEL(v->alerts_status),TRUE);
          gtk_box_pack_start(GTK_BOX(group),v->alerts_status,FALSE,FALSE,1);
          map_alerts_status_update(v);
+      }
+      if(id==MAP_METAR_OBS) {
+         v->metar_status=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(v->metar_status),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(v->metar_status),TRUE);
+         gtk_box_pack_start(GTK_BOX(group),v->metar_status,FALSE,FALSE,1);
+         map_metar_status_update(v);
       }
       gtk_box_pack_start(GTK_BOX(v->layer_list),group,FALSE,FALSE,3);
       gtk_box_pack_start(GTK_BOX(v->layer_list),
@@ -5622,6 +5804,9 @@ void rr_gtk_map_init(void) {
    map_alerts_load_cache(v);
    v->alerts_refresh=g_timeout_add_seconds(60,map_alerts_refresh,NULL);
    (void)map_alerts_refresh(NULL);
+   map_metar_load_cache();
+   v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
+   (void)map_metar_refresh(NULL);
    v->drap_refresh=g_timeout_add_seconds(60,map_drap_refresh,NULL);
    (void)map_drap_refresh(NULL);
    v->aurora_refresh=g_timeout_add_seconds(60,map_aurora_refresh,NULL);
@@ -6006,6 +6191,7 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    v->layers_scroll=NULL;
    v->layer_list=NULL;
    v->alerts_status=NULL;
+   v->metar_status=NULL;
 }
 static void map_layers_panel_resize(MapView *v) {
    if(!v->layers_window || !v->layers_scroll || !v->layer_list)return;
@@ -6566,6 +6752,10 @@ void rr_gtk_map_show(void) {
 void rr_gtk_map_shutdown(void) {
    MapView *v = &map_view;
    v->alerts_stopping=TRUE;
+   v->metar_stopping=TRUE;
+   if(v->metar_refresh) {g_source_remove(v->metar_refresh);v->metar_refresh=0;}
+   rr_map_metar_free(v->metar_snapshot);
+   v->metar_snapshot=NULL;
    if(v->alerts_refresh) {g_source_remove(v->alerts_refresh);v->alerts_refresh=0;}
    rr_map_alerts_free(v->alerts_snapshot);
    v->alerts_snapshot=NULL;
