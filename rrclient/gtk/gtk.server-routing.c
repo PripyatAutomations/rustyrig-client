@@ -5139,7 +5139,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const gboolean remote_pair=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
          const gboolean local_source=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN);
          const gboolean local_sink=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN);
-         const gboolean message=remote_pair || remote_in || remote_out || local_source || local_sink;
+         const gboolean rpc_client=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN);
+         const gboolean rpc_service=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN);
+         const gboolean rpc=rpc_client || rpc_service;
+         const gboolean message=remote_pair || remote_in || remote_out || local_source || local_sink || rpc;
          const gboolean native_slew=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN);
          const gboolean native_cv_source=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN);
          const gboolean native_cv=native_slew || native_cv_source;
@@ -5175,6 +5178,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
          } else
             v->titles[n]=g_strdup(native_slew?"Slew Limiter":
                native_cv_source?"CV Source":message?
+               rpc_client?"RPC Client":rpc_service?"RPC Service":
                local_source?"Message Source":"Message Sink":
                definition && addon->label[0]?addon->label:
                definition?definition:addon->plugin_id);
@@ -5213,7 +5217,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   binding.remote_node,binding.endpoint,
                   tx_wired?"wired":"unwired",rx_wired?"wired":"unwired",
                   peer_text,audio_text):
-               g_strdup(local_source?"RustyScript MESSAGE producer":
+               g_strdup(rpc?
+                  "RPC sockets staged; no service dispatch or authorization active":
+                  local_source?"RustyScript MESSAGE producer":
                                        "Local MESSAGE event sink")):
             g_strdup_printf(
                "IC %s • %s • worker health not yet subscribed; external pins inactive",
@@ -5224,9 +5230,27 @@ static void server_audio_view_build(server_audio_view_t *v) {
             media_selected?audio_profile.channels:0u;
          const guint port_count=native_slew?2u:native_cv_source?1u:
             remote_pair?2u+pcm_channels*2u:
-            message?1u:graph?
+            rpc?2u:message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
-         if(message) {
+         if(rpc) {
+            const char *request=rpc_client?"REQUEST OUT":"REQUEST IN";
+            const char *reply=rpc_client?"REPLY IN":"REPLY OUT";
+            const gboolean req_out=rpc_client,rep_out=rpc_service;
+            v->port_labels[n*256u]=g_strdup(request);
+            v->port_labels[n*256u+1u]=g_strdup(reply);
+            pins[0]=(rr_gtk_graph_port_t){
+               .name=v->port_labels[n*256u],
+               .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,
+               .output=req_out,.allow_inactive_patch=TRUE,
+               .socket_id=RR_MSG_PORT_REQUEST,
+               .x=req_out?RR_GTK_GRAPH_NODE_W:0.,.y=98.};
+            pins[1]=(rr_gtk_graph_port_t){
+               .name=v->port_labels[n*256u+1u],
+               .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,
+               .output=rep_out,.allow_inactive_patch=TRUE,
+               .socket_id=RR_MSG_PORT_REPLY,
+               .x=rep_out?RR_GTK_GRAPH_NODE_W:0.,.y=130.};
+         } else if(message) {
             v->port_labels[n*256u]=g_strdup(remote_pair?"MESSAGE IN":
                                                 output?"MESSAGE OUT":"MESSAGE IN");
             pins[0]=(rr_gtk_graph_port_t){
@@ -9586,17 +9610,18 @@ static void audio_add_message(GtkMenuItem *item,gpointer user) {
    (void)item;
    guint kind=GPOINTER_TO_UINT(user);
    if(!audio_document || !audio_editable || !audio_lock_request_for_edit() ||
-      kind<1u || kind>7u || audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS)
+      kind<1u || kind>9u || audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS)
       return;
    const char *plugins[]={
       RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN,
       RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN,
       RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN,
-      RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN,RR_AUDIO_ROUTE_SLEW_PLUGIN
+      RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN,RR_AUDIO_ROUTE_SLEW_PLUGIN,
+      RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN
    };
    const char *prefix[]={
       "message.source","message.sink","message.remote_in","message.remote_out",
-      "message.remote_pair","cv.source","slew"
+      "message.remote_pair","cv.source","slew","rpc.client","rpc.service"
    };
    rr_audio_route_addon_t node={0};
    g_strlcpy(node.plugin_id,plugins[kind-1u],sizeof(node.plugin_id));
@@ -9707,6 +9732,8 @@ static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *messages=rr_gtk_graph_menu_category(menu,"Messages (Advanced)");
    rr_gtk_graph_menu_item(messages,"MESSAGE Source",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(1u));
    rr_gtk_graph_menu_item(messages,"MESSAGE Sink",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(2u));
+   rr_gtk_graph_menu_item(messages,"RPC Client (request/reply)",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(8u));
+   rr_gtk_graph_menu_item(messages,"RPC Service (request/reply)",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(9u));
    rr_gtk_graph_menu_item(messages,"Remote MESSAGE IN…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(3u));
    rr_gtk_graph_menu_item(messages,"Remote MESSAGE OUT…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(4u));
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
@@ -12863,6 +12890,8 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          const gboolean is_message=
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN) ||
@@ -12878,10 +12907,19 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
             return TRUE;
          }
          if(is_message) {
+            if((!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) ||
+                !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN)) &&
+               !hit.on_port && event->button==GDK_BUTTON_SECONDARY) {
+               server_audio_view_clear(&v);
+               audio_message_menu(event,index);
+               return TRUE;
+            }
             if(!hit.on_port && event->button==GDK_BUTTON_PRIMARY &&
                event->type==GDK_2BUTTON_PRESS) {
                server_audio_view_clear(&v);
-               if(audio_editable && audio_lock_request_for_edit()) {
+               if(audio_editable && audio_lock_request_for_edit() &&
+                  strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) &&
+                  strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN)) {
                   rr_audio_route_addon_t next=*addon;
                   if(audio_message_settings(&next) &&
                      rr_audio_route_document_addon_put(audio_document,&next)) {
