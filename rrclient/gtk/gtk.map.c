@@ -1943,15 +1943,28 @@ static guint map_listening_sources(MapView *v,
          if(!grid && node->receiver_grid[0])
             grid=node->receiver_grid;
       }
-      if(!grid && node->stream_profile[0]) {
+      if(!grid && node->receiver_grid[0])grid=node->receiver_grid;
+      if(!grid && (node->stream_profile[0] || node->rig[0])) {
          for(guint k=0;k<v->rig_locator_count;k++) {
             const rrclient_locator_snapshot_t *rig=&v->rig_locators[k];
-            if(!rig->online || strcmp(rig->profile,node->stream_profile))continue;
-            if(node->stream_room[0] && strcmp(rig->room,node->stream_room))
+            if(!rig->online)continue;
+            /* Local-rig graph nodes can lack a stream profile/room. Only
+             * accept an exact rig/room identity in that case, never the
+             * operator station's configured location as a proxy. */
+            const gboolean exact_room=node->rig[0] &&
+               (!strcmp(node->rig,rig->room) ||
+                (strstr(node->rig,rig->room) &&
+                 strlen(node->rig)>strlen(rig->room) &&
+                 node->rig[strlen(node->rig)-strlen(rig->room)-1]=='.'));
+            if(node->stream_profile[0] &&
+               strcmp(rig->profile,node->stream_profile) && !exact_room)
                continue;
+            if(node->stream_room[0] && strcmp(rig->room,node->stream_room) &&
+               !exact_room)continue;
+            if(!node->stream_profile[0] && !exact_room)continue;
             /* Missing stream_room cannot identify an arbitrary station if
              * several rooms are connected under the same server profile. */
-            if(!node->stream_room[0]) {
+            if(!node->stream_room[0] && !exact_room) {
                guint matches=0;
                for(guint m=0;m<v->rig_locator_count;m++)
                   if(v->rig_locators[m].online &&
