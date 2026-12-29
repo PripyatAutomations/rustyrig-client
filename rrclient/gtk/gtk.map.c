@@ -3573,7 +3573,8 @@ static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer unused)
 }
 static gboolean motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)unused;
-   if(map_view.measure_active && !map_view.legend_dragging) {
+   if((map_view.measure_active || map_view.measure_drag_point) &&
+      !map_view.legend_dragging) {
       if(map_view.measure_drag_point>0 &&
          (guint)map_view.measure_drag_point<=map_view.measure_points) {
          const guint at=(guint)map_view.measure_drag_point-1;
@@ -3585,7 +3586,8 @@ static gboolean motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused
          gtk_widget_queue_draw(widget);
          return TRUE;
       }
-      if(map_view.measure_points && map_view.measure_points<MAP_MEASURE_MAX_POINTS) {
+      if(map_view.measure_active && map_view.measure_points &&
+         map_view.measure_points<MAP_MEASURE_MAX_POINTS) {
          map_measure_pixel_to_geo(&map_view,event->x,event->y,
             gtk_widget_get_allocated_width(widget),
             gtk_widget_get_allocated_height(widget),
@@ -6107,9 +6109,30 @@ void rr_gtk_map_show(void) {
    gtk_label_set_line_wrap(GTK_LABEL(status),TRUE);
    gtk_label_set_max_width_chars(GTK_LABEL(status),42);
    gtk_widget_set_tooltip_text(status,
-      "Click to append a waypoint. Drag a waypoint to reposition it; "
+      "Click to add, double-click to stop. Drag to move points; "
       "right-click a waypoint to remove it. Stop keeps the line on the map.");
    gtk_box_pack_start(GTK_BOX(measure_panel),status,FALSE,FALSE,0);
+   /* Compact, vertically scrolling waypoint list with native GTK DnD. */
+   GtkListStore *points=gtk_list_store_new(2,G_TYPE_INT,G_TYPE_STRING);
+   v->measure_store=points;
+   GtkWidget *list=gtk_tree_view_new_with_model(GTK_TREE_MODEL(points));
+   v->measure_list=list;
+   gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(list),FALSE);
+   gtk_tree_view_set_reorderable(GTK_TREE_VIEW(list),TRUE);
+   GtkCellRenderer *renderer=gtk_cell_renderer_text_new();
+   gtk_tree_view_insert_column_with_attributes(GTK_TREE_VIEW(list),-1,
+                                                "Points",renderer,"text",1,NULL);
+   g_signal_connect(points,"rows-reordered",
+                    G_CALLBACK(map_measure_rows_reordered),v);
+   GtkWidget *point_scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(point_scroll),
+                                  GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_size_request(point_scroll,310,118);
+   gtk_widget_set_tooltip_text(list,
+      "Drag rows to reorder points; drag map points to reposition them.");
+   gtk_container_add(GTK_CONTAINER(point_scroll),list);
+   gtk_box_pack_start(GTK_BOX(measure_panel),point_scroll,FALSE,FALSE,0);
+   g_object_unref(points);
    GtkWidget *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
    GtkWidget *clear=gtk_button_new_with_label("Clear");
    g_signal_connect(clear,"clicked",G_CALLBACK(map_measure_reset),v);
