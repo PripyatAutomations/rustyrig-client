@@ -2435,7 +2435,7 @@ static void map_sea_points_draw(MapView *v,cairo_t *cr,int w,int h) {
  * share the same layer and never form an invented interpolation surface. */
 static void map_land_temperature_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(v->wms_surface[4] && v->wms_updated[4] &&
-      (gint64)time(NULL)-v->wms_updated[4]<=7200) {
+      (gint64)time(NULL)-v->wms_updated[4]<=43200) {
       const int edition=v->data[1]?1:v->data[0]?0:-1;
       if(edition>=0) {
          char sql[128];
@@ -6764,28 +6764,10 @@ static gboolean map_layers_window_scroll(GtkWidget *window,
 static gboolean map_layer_is_geographic(guint id) {
    return id!=MAP_KP && id!=MAP_XRAY;
 }
-static gint map_layer_neighbor(MapView *v,gint position,gint step) {
-   for(gint next=position+step;next>=0 && next<MAP_LAYER_COUNT;next+=step)
-      if(map_layer_is_geographic(v->layer_order[next]))return next;
-   return -1;
-}
-static void map_layer_move(GtkButton *button,gpointer user) {
-   guint position=GPOINTER_TO_UINT(user)>>1;
-   gint delta=(GPOINTER_TO_UINT(user)&1)?1:-1;
-   if(position>=MAP_LAYER_COUNT)return;
-   gint other=map_layer_neighbor(&map_view,(gint)position,delta);
-   if(other<0)return;
-   guint tmp=map_view.layer_order[position];
-   map_view.layer_order[position]=map_view.layer_order[other];
-   map_view.layer_order[other]=tmp;
-   map_layers_apply(&map_view);
-   map_layers_rebuild(&map_view);
-   (void)button;
-}
 /* Explicit grip-only GTK DnD prevents opacity sliders, buttons and
  * checkboxes from becoming accidental drag sources. Stable IDs, not
  * visible row indices, are transferred within this application. */
-static const GtkTargetEntry map_layer_drag_targets[]={
+static GtkTargetEntry map_layer_drag_targets[]={
    {"application/x-rustyrig-map-layer",GTK_TARGET_SAME_APP,0}
 };
 static void map_layer_drag_data_get(GtkWidget *widget,GdkDragContext *context,
