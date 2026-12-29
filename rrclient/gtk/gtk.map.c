@@ -1765,6 +1765,10 @@ static GArray *map_weather_pins(MapView *v,int w,int h) {
              (p->observed_at>now+600 || now-p->observed_at>10800)))continue;
          double x,y;
          project(v,p->longitude,p->latitude,w,h,&x,&y);
+         /* Choose the visible world tile before spacing/hit testing so
+          * stations near the date line do not vanish while panning. */
+         const double period=w*v->zoom;
+         if(period>0.)x+=round((w*.5-x)/period)*period;
          if(x<10.||x>w-10.||y<10.||y>h-10.)continue;
          gboolean blocked=FALSE;
          for(guint j=0;j<pins->len;j++) {
