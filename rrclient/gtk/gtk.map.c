@@ -1559,9 +1559,13 @@ static void map_alerts_parsed(GObject *source,GAsyncResult *result,gpointer unus
    MapAlertsJob *job=g_task_get_task_data(G_TASK(result));
    rr_map_alerts_t *snapshot=g_task_propagate_pointer(G_TASK(result),NULL);
    if(!job->from_cache)map_view.alerts_fetching=FALSE;
-   if(map_view.alerts_stopping || !snapshot ||
+   if(map_view.alerts_stopping) {
+      rr_map_alerts_free(snapshot);
+      return;
+   }
+   if(!snapshot ||
       (job->from_cache && map_view.alerts_updated>=job->cached_at)) {
-      if(!map_view.alerts_stopping && !snapshot && !job->from_cache)
+      if(!snapshot && !job->from_cache)
          g_strlcpy(map_view.alerts_error,
              "NWS: invalid or oversized GeoJSON",sizeof(map_view.alerts_error));
       rr_map_alerts_free(snapshot);
