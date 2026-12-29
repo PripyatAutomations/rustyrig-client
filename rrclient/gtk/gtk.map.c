@@ -1905,51 +1905,84 @@ static guint map_listening_sources(MapView *v,
    const rr_audio_graph_snapshot_t *graph,
    MapListeningSource *items,guint capacity) {
    guint count=0;
-   if(!graph)return 0;
+   /* A connected local receiver is a legitimate listening source even
+    * when the decoded-media graph has no remote stream_room. The directory
+    * is a location source only; connection state comes from live receiver
+    * and bridge sessions. This also works with the directory layer hidden. */
+   for(size_t i=0;i<v->receiver_count && count<capacity;i++) {
+      const rr_receiver_directory_snapshot_row_t *r=&v->receivers[i];
+      if(!r->url[0] || !r->grid[0] ||
+         !(rrclient_local_bridge_ui_connected(r->url) ||
+           rrclient_receiver_is_connected_any(r->url)))continue;
+      rr_map_bounds_t place={0};
+      if(!rr_map_grid_bounds(r->grid,&place))continue;
+      gboolean seen=FALSE;
+      for(guint k=0;k<count;k++)
+         if(!strcmp(items[k].id,r->url)){seen=TRUE;break;}
+      if(seen)continue;
+      MapListeningSource *item=&items[count];
+      g_strlcpy(item->id,r->url,sizeof(item->id));
+      g_strlcpy(item->name,r->name[0]?r->name:r->url,sizeof(item->name));
+      item->lat=place.lat;item->lon=place.lon;
+      item->color=map_listening_color(count++);
+   }
+   if(!graph)return count;
    for(guint i=0;i<graph->node_count && count<capacity;i++) {
       const rr_ag_view_node_t *node=&graph->nodes[i];
       if(node->type!=RR_AG_SOURCE ||
-         node->health==RR_AG_FAILED || node->health==RR_AG_STOPPED ||
-         !node->stream_room[0])continue;
+         node->health==RR_AG_FAILED || node->health==RR_AG_STOPPED)continue;
       const char *grid=NULL,*name=NULL;
-      const rr_receiver_directory_snapshot_row_t *receiver=NULL;
-      if(node->receiver_room_confirmed && node->receiver_url[0]) {
+      if(node->receiver_url[0]) {
          for(size_t k=0;k<v->receiver_count;k++)
             if(!strcmp(v->receivers[k].url,node->receiver_url)) {
-               receiver=&v->receivers[k];break;
-            }
-         grid=receiver && receiver->grid[0] ?
-              receiver->grid : node->receiver_grid;
-         name=receiver && receiver->name[0] ?
-              receiver->name : node->rig;
-      } else if(node->stream_profile[0]) {
-         for(guint k=0;k<v->rig_locator_count;k++) {
-            const rrclient_locator_snapshot_t *rig=&v->rig_locators[k];
-            if(!strcmp(rig->profile,node->stream_profile) &&
-               !strcmp(rig->room,node->stream_room) && rig->online) {
-               grid=rig->grid;
-               name=node->rig[0]?node->rig:rig->room;
+               const rr_receiver_directory_snapshot_row_t *r=&v->receivers[k];
+               if(r->grid[0])grid=r->grid;
+               if(r->name[0])name=r->name;
                break;
             }
+         if(!grid && node->receiver_grid[0])
+            grid=node->receiver_grid;
+      }
+      if(!grid && node->stream_profile[0]) {
+         for(guint k=0;k<v->rig_locator_count;k++) {
+            const rrclient_locator_snapshot_t *rig=&v->rig_locators[k];
+            if(!rig->online || strcmp(rig->profile,node->stream_profile))continue;
+            if(node->stream_room[0] && strcmp(rig->room,node->stream_room))
+               continue;
+            /* Missing stream_room cannot identify an arbitrary station if
+             * several rooms are connected under the same server profile. */
+            if(!node->stream_room[0]) {
+               guint matches=0;
+               for(guint m=0;m<v->rig_locator_count;m++)
+                  if(v->rig_locators[m].online &&
+                     !strcmp(v->rig_locators[m].profile,node->stream_profile))
+                     matches++;
+               if(matches!=1)continue;
+            }
+            grid=rig->grid;
+            name=node->rig[0]?node->rig:rig->room;
+            break;
          }
       }
-      rr_map_bounds_t place;
+      rr_map_bounds_t place={0};
       if(!grid || !rr_map_grid_bounds(grid,&place))continue;
-      /* Multiple codec/transport nodes may refer to one receiver. */
       gboolean repeated=FALSE;
       for(guint k=0;k<count;k++)
-         if(!strcmp(items[k].profile,node->stream_profile) &&
-            !strcmp(items[k].room,node->stream_room))
+         if((node->receiver_url[0] &&
+             !strcmp(items[k].id,node->receiver_url)) ||
+            (node->stream_room[0] && items[k].room[0] &&
+             !strcmp(items[k].profile,node->stream_profile) &&
+             !strcmp(items[k].room,node->stream_room)) ||
+            !strcmp(items[k].id,node->id))
             repeated=TRUE;
       if(repeated)continue;
       MapListeningSource *item=&items[count];
       g_strlcpy(item->id,node->id,sizeof(item->id));
       g_strlcpy(item->profile,node->stream_profile,sizeof(item->profile));
       g_strlcpy(item->room,node->stream_room,sizeof(item->room));
-      g_strlcpy(item->name,name && *name?name:node->stream_room,
-                sizeof(item->name));
-      item->lat=place.lat;
-      item->lon=place.lon;
+      g_strlcpy(item->name,name && *name?name:
+                 node->rig[0]?node->rig:node->id,sizeof(item->name));
+      item->lat=place.lat;item->lon=place.lon;
       item->color=map_listening_color(count++);
    }
    return count;
