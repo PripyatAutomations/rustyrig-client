@@ -7,6 +7,7 @@
 #include <gio/gio.h>
 #include <rrclient/map.store.h>
 #include <rrclient/map.providers.h>
+#include <rrclient/map.alerts.h>
 #include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
@@ -43,7 +44,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_DRAP, MAP_FOF2, MAP_MUF, MAP_KP, MAP_XRAY, MAP_LIGHTNING,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
-       MAP_LAYER_COUNT };
+       MAP_NWS_ALERTS, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -51,15 +52,16 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
    "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
-   "Great-circle distance rings", "Station antipode"
+   "Great-circle distance rings", "Station antipode", "NOAA weather alerts"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
-          id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE;
+          id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_NWS_ALERTS;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
+   case MAP_NWS_ALERTS: return 2;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_WSPR: case MAP_PSKREPORTER: return 5;
@@ -71,6 +73,7 @@ static guint map_layer_refresh_default(guint id) {
 }
 static guint map_layer_refresh_floor(guint id) {
    switch(id) {
+   case MAP_NWS_ALERTS: return 2;
    case MAP_REPEATERS: return 60;
    case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
@@ -111,7 +114,10 @@ typedef struct {
    cairo_surface_t *grayline_surface;
    gint64 grayline_minute;
    GtkWidget *drap_status;
-   guint aurora_refresh, drap_refresh;
+   guint aurora_refresh, drap_refresh, alerts_refresh;
+   rr_map_alerts_t *alerts_snapshot;
+   gint64 alerts_last_attempt, alerts_updated;
+   gboolean alerts_fetching;
    gint64 drap_updated, drap_last_attempt;
    gboolean drap_fetching;
    gint64 aurora_updated;
@@ -1428,6 +1434,131 @@ static void map_drap_load_cache(MapView *v) {
 }
 
 
+/* Public active alerts are GeoJSON FeatureCollections. The headless parser
+ * is shared with future server/TUI views; GTK only owns Cairo rendering. */
+#define MAP_NWS_URL "https://api.weather.gov/alerts/active"
+#define MAP_NWS_MAX_BYTES (2u * 1024u * 1024u)
+static gchar *map_alerts_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                           "nws-active-alerts.geojson",NULL);
+}
+static void map_alerts_draw(MapView *v,cairo_t *cr,int width,int height) {
+   if(!v->alerts_snapshot)return;
+   rr_map_alerts_t *s=v->alerts_snapshot;
+   const gint64 now=(gint64)time(NULL);
+   guint previous_feature=G_MAXUINT,previous_polygon=G_MAXUINT;
+   guint severity=1;
+   gboolean active=FALSE,have_path=FALSE;
+   for(guint i=0;i<=s->rings->len;i++) {
+      rr_map_alert_ring_t ring={0};
+      if(i<s->rings->len)ring=g_array_index(s->rings,rr_map_alert_ring_t,i);
+      if(have_path && (i==s->rings->len || ring.feature!=previous_feature ||
+                       ring.polygon!=previous_polygon)) {
+         const double red=severity>=3?.90:severity==2?.91:.85;
+         const double green=severity>=3?.23:severity==2?.59:.81;
+         const double blue=severity>=3?.18:severity==2?.18:.25;
+         cairo_set_fill_rule(cr,CAIRO_FILL_RULE_EVEN_ODD);
+         cairo_set_source_rgba(cr,red,green,blue,.23);
+         cairo_fill_preserve(cr);
+         cairo_set_source_rgba(cr,red,green,blue,.86);
+         cairo_set_line_width(cr,1.25);
+         cairo_stroke(cr);
+         have_path=FALSE;
+      }
+      if(i==s->rings->len)break;
+      if(ring.feature>=s->features->len)continue;
+      rr_map_alert_feature_t *f=g_ptr_array_index(s->features,ring.feature);
+      if(ring.feature!=previous_feature || ring.polygon!=previous_polygon) {
+         previous_feature=ring.feature;
+         previous_polygon=ring.polygon;
+         active=!f->expires || f->expires>now;
+         severity=f->severity;
+         cairo_new_path(cr);
+      }
+      if(!active || ring.count<4 || ring.first>s->points->len ||
+         ring.count>s->points->len-ring.first)continue;
+      for(guint n=0;n<ring.count;n++) {
+         const axe_geojson_position_t p=g_array_index(s->points,
+                                        axe_geojson_position_t,ring.first+n);
+         double x,y;
+         project(v,p.longitude,p.latitude,width,height,&x,&y);
+         if(!n)cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+      }
+      cairo_close_path(cr);
+      have_path=TRUE;
+   }
+}
+static void map_alerts_received(GObject *source,GAsyncResult *result,gpointer unused) {
+   (void)unused;
+   gchar *body=NULL,*errors=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source),
+                                   result,&body,&errors,&error);
+   map_view.alerts_fetching=FALSE;
+   rr_map_alerts_t *snapshot=NULL;
+   if(ok && g_subprocess_get_successful(G_SUBPROCESS(source)) && body)
+      snapshot=rr_map_alerts_parse(body,strlen(body));
+   if(snapshot) {
+      rr_map_alerts_free(map_view.alerts_snapshot);
+      map_view.alerts_snapshot=snapshot;
+      map_view.alerts_updated=(gint64)time(NULL);
+      gchar *path=map_alerts_cache_path();
+      gchar *dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,body,-1,
+             G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+      if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+   } else
+      g_debug("map: NWS alert refresh unavailable: %s",
+              error?error->message:errors?errors:"invalid GeoJSON");
+   g_clear_error(&error);
+   g_free(body);g_free(errors);
+}
+static gboolean map_alerts_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(!v->layer_visible[MAP_NWS_ALERTS] || v->alerts_fetching)
+      return G_SOURCE_CONTINUE;
+   const gint64 now=(gint64)time(NULL);
+   const gint64 interval=(gint64)v->layer_refresh_min[MAP_NWS_ALERTS]*60;
+   if((v->alerts_last_attempt && now-v->alerts_last_attempt<interval) ||
+      (v->alerts_updated && now-v->alerts_updated<interval))
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--max-time","25","--max-filesize","2097152",
+      "--header","Accept: application/geo+json",
+      "--header","User-Agent: RustyRig/1.2.1 (https://github.com/PripyatAutomations/rustyrig-client)",
+      MAP_NWS_URL,NULL};
+   GError *error=NULL;
+   GSubprocess *p=g_subprocess_newv(argv,
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   if(p) {
+      v->alerts_last_attempt=now;
+      v->alerts_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(p,NULL,NULL,map_alerts_received,NULL);
+      g_object_unref(p);
+   } else {
+      g_debug("map: NWS alert fetch failed: %s",
+              error?error->message:"unknown");
+      g_clear_error(&error);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void map_alerts_load_cache(MapView *v) {
+   gchar *path=map_alerts_cache_path(),*body=NULL;
+   gsize len=0;
+   if(g_file_get_contents(path,&body,&len,NULL)) {
+      v->alerts_snapshot=rr_map_alerts_parse(body,len);
+      GStatBuf st;
+      if(v->alerts_snapshot && g_stat(path,&st)==0)
+         v->alerts_updated=st.st_mtime;
+   }
+   g_free(body);g_free(path);
+}
+
 /* Grid decodes are AREA estimates, not point fixes. Jitter their drawing
  * locations deterministically within the reported Maidenhead cell so two
  * callsigns in FN20 don't obscure one another. APRS fixes remain exact.
@@ -1646,6 +1777,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
+   if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
    if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h);
    if (v->active_layer == MAP_DISTANCE_RINGS) map_distance_rings_draw(v, cr, w, h);
@@ -5149,6 +5281,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_aurora_refresh(NULL);
    if(id==MAP_DRAP && !previous && map_view.layer_visible[id])
       (void)map_drap_refresh(NULL);
+   if(id==MAP_NWS_ALERTS && !previous && map_view.layer_visible[id])
+      (void)map_alerts_refresh(NULL);
 }
 static void map_layer_refresh_changed(GtkSpinButton *spin,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
@@ -5381,6 +5515,9 @@ void rr_gtk_map_init(void) {
    map_layers_load(v);
    map_aurora_load_cache(v);
    map_drap_load_cache(v);
+   map_alerts_load_cache(v);
+   v->alerts_refresh=g_timeout_add_seconds(60,map_alerts_refresh,NULL);
+   (void)map_alerts_refresh(NULL);
    v->drap_refresh=g_timeout_add_seconds(60,map_drap_refresh,NULL);
    (void)map_drap_refresh(NULL);
    v->aurora_refresh=g_timeout_add_seconds(60,map_aurora_refresh,NULL);
@@ -6323,6 +6460,9 @@ void rr_gtk_map_show(void) {
 }
 void rr_gtk_map_shutdown(void) {
    MapView *v = &map_view;
+   if(v->alerts_refresh) {g_source_remove(v->alerts_refresh);v->alerts_refresh=0;}
+   rr_map_alerts_free(v->alerts_snapshot);
+   v->alerts_snapshot=NULL;
    if (v->decode_css) {
       g_object_unref(v->decode_css);
       v->decode_css=NULL;
