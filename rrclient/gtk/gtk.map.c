@@ -3007,6 +3007,57 @@ static void map_path_distance_bearing(double lat1,double lon1,double lat2,double
    const double north=cos(p1)*sin(p2)-sin(p1)*cos(p2)*cos(dl);
    *bearing_deg=fmod(atan2(east,north)*180./M_PI+360.,360.);
 }
+/* Distance rings follow every real SDR/rig receiving marker. They are
+ * geodesic radius contours and do not depend on the operator's own grid. */
+static void map_listening_distance_rings(MapView *v,cairo_t *cr,int w,int h,
+                                         const MapListeningSource *sources,
+                                         guint count) {
+   if(!v->layer_visible[MAP_DISTANCE_RINGS] ||
+      !v->layer_opacity[MAP_DISTANCE_RINGS])return;
+   static const double kilometers[]={1000.,3000.,5000.,10000.};
+   const double period=w*v->zoom,earth_km=6371.0088;
+   cairo_save(cr);
+   cairo_set_line_width(cr,MAX(.55,v->spot_line_width*.7));
+   const double dash[]={4.,5.};
+   cairo_set_dash(cr,dash,G_N_ELEMENTS(dash),0.);
+   for(guint k=0;k<count;k++) {
+      const double lat0=sources[k].lat*M_PI/180.;
+      const double lon0=sources[k].lon*M_PI/180.;
+      for(guint ring=0;ring<G_N_ELEMENTS(kilometers);ring++) {
+         const double radius=kilometers[ring]/earth_km;
+         map_source(cr,sources[k].color,
+            (ring==0?.48:.31)*v->layer_opacity[MAP_DISTANCE_RINGS]/100.);
+         double previous_x=0.;
+         cairo_new_path(cr);
+         for(unsigned step=0;step<=180;step++) {
+            const double bearing=2.*M_PI*step/180.;
+            const double lat=asin(CLAMP(sin(lat0)*cos(radius)+
+               cos(lat0)*sin(radius)*cos(bearing),-1.,1.));
+            const double lon=lon0+atan2(sin(bearing)*sin(radius)*cos(lat0),
+               cos(radius)-sin(lat0)*sin(lat));
+            double x,y;
+            project(v,remainder(lon*180./M_PI,360.),lat*180./M_PI,w,h,&x,&y);
+            if(step && period>0.)x+=round((previous_x-x)/period)*period;
+            if(!step)cairo_move_to(cr,x,y);
+            else cairo_line_to(cr,x,y);
+            previous_x=x;
+         }
+         cairo_path_t *path=cairo_copy_path(cr);
+         cairo_new_path(cr);
+         if(path && path->status==CAIRO_STATUS_SUCCESS) {
+            for(int copy=-2;copy<=2;copy++) {
+               cairo_save(cr);
+               cairo_translate(cr,copy*period,0.);
+               cairo_append_path(cr,path);
+               cairo_stroke(cr);
+               cairo_restore(cr);
+            }
+         }
+         if(path)cairo_path_destroy(path);
+      }
+   }
+   cairo_restore(cr);
+}
 static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
    MapListeningSource sources[32]={0};
@@ -3014,6 +3065,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                                            G_N_ELEMENTS(sources));
    if(!count)return;
    const double period=w*v->zoom;
+   map_listening_distance_rings(v,cr,w,h,sources,count);
    /* One color belongs to each receiver, from its map pin to all
     * currently attributable recent spots. No proxy through the client. */
    if(v->store.spots && v->layer_visible[MAP_DECODES]) {
