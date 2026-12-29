@@ -35,13 +35,18 @@ The compiler follows actual wires, not editor placement order, and
 rejects execution cycles and unsupported plugin port contracts.
 
 **Valid graph wiring is not the same as runtime backend support.**
-The native host still requires a mono PCM input/output execution path.
-Other typed signals may be wired and exposed by INSIDE, but their
-subprocess transport or execution adapter must exist before they can be
-activated. Public CV/MIDI *inputs* are connected below; public CV/MIDI
-*outputs*, synth-only nodes, sample-accurate MIDI, stereo, generic
-MESSAGE/RPC and other typed runtime dispatch remain outstanding.
-Unsupported configurations fail explicitly, without hidden conversions.
+Native LV2 execution now supports PCM/CV/MIDI internal edges, typed CV and
+MIDI outputs across INSIDE to **other placed ICs**, and self-clocked
+MIDI instruments with no PCM input. The standalone `rrlv2dsp` process
+advertises standard LV2 host options, and the GTK Add LV2 dialog lists
+installed plugins and imports numeric/CV/MIDI port symbols via the external
+process. The user still decides which private pins to expose publicly.
+
+The preview runtime remains mono with one public PCM output; native
+stereo/multi-output taps, sample-accurate MIDI, SysEx, generic MESSAGE/RPC,
+other non-LV2 typed execution adapters, and server-side LV2 activation
+are still unfinished. Unsupported worker configurations fail explicitly,
+without hidden conversions or shared state between IC placements.
 
 ### Connecting CV and MIDI to a placed native LV2 IC
 
@@ -49,10 +54,13 @@ The local core now consumes **saved parent-graph typed cables** for both
 control domains. No unconnected controller, physical device, or raw worker
 name may address a private LV2 effect.
 
-1. On the **native LV2 definition page**, use **Add Pin** to declare the
-   effect's NUMBER input as `cv:<LV2 port symbol>` and MIDI input as
-   `midi:<actual Atom input symbol>` (both rate 0). Use **Expose Pin** to publish those under
-   stable external names such as `CUTOFF` and `NOTES`.
+1. On the **native LV2 definition page**, use **Add LV2** to choose
+   an installed plugin URI. The editor queries `rrlv2dsp --describe`
+   to create its real NUMBER/CV and MIDI sockets (for example
+   `cv:cutoff` or `midi:events`). Alternatively use **Add Pin** to
+   create missing typed sockets manually. Use **Expose Pin** to publish
+   only the desired inputs or outputs through INSIDE, such as `CUTOFF`
+   and `NOTES`. Choose the instrument role for a synth with no PCM IN.
 2. On the outer **Routing** page, place an IC instance of that definition.
    Use **Add → Routing → Numeric CV Source…** to name an **existing**
    numeric source (for example `control.myknob`). This creates the typed
