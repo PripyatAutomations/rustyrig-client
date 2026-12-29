@@ -6684,6 +6684,59 @@ static void map_layer_move(GtkButton *button,gpointer user) {
    map_layers_rebuild(&map_view);
    (void)button;
 }
+/* Explicit grip-only GTK DnD prevents opacity sliders, buttons and
+ * checkboxes from becoming accidental drag sources. Stable IDs, not
+ * visible row indices, are transferred within this application. */
+static const GtkTargetEntry map_layer_drag_targets[]={
+   {"application/x-rustyrig-map-layer",GTK_TARGET_SAME_APP,0}
+};
+static void map_layer_drag_data_get(GtkWidget *widget,GdkDragContext *context,
+                                   GtkSelectionData *selection,guint info,
+                                   guint time_,gpointer user) {
+   (void)widget;(void)context;(void)info;(void)time_;
+   guint id=GPOINTER_TO_UINT(user);
+   gtk_selection_data_set(selection,
+      gdk_atom_intern_static_string("application/x-rustyrig-map-layer"),
+      8,(const guchar *)&id,sizeof(id));
+}
+static gboolean map_layer_rebuild_idle(gpointer unused) {
+   (void)unused;
+   if(map_view.layer_list)map_layers_rebuild(&map_view);
+   return G_SOURCE_REMOVE;
+}
+static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
+                                    gint x,gint y,GtkSelectionData *data,
+                                    guint info,guint time_,gpointer user) {
+   (void)widget;(void)x;(void)y;(void)info;
+   gboolean success=FALSE;
+   if(gtk_selection_data_get_length(data)==sizeof(guint) &&
+      gtk_selection_data_get_format(data)==8) {
+      guint source=MAP_LAYER_COUNT,target=GPOINTER_TO_UINT(user);
+      memcpy(&source,gtk_selection_data_get_data(data),sizeof(source));
+      if(source<MAP_LAYER_COUNT && target<MAP_LAYER_COUNT &&
+         source!=target && map_layer_is_geographic(source) &&
+         map_layer_is_geographic(target)) {
+         guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
+         for(guint i=0;i<MAP_LAYER_COUNT;i++) {
+            if(map_view.layer_order[i]==source)from=i;
+            if(map_view.layer_order[i]==target)to=i;
+         }
+         if(from<MAP_LAYER_COUNT && to<MAP_LAYER_COUNT) {
+            if(from<to)
+               memmove(&map_view.layer_order[from],&map_view.layer_order[from+1],
+                       (to-from)*sizeof(guint));
+            else
+               memmove(&map_view.layer_order[to+1],&map_view.layer_order[to],
+                       (from-to)*sizeof(guint));
+            map_view.layer_order[to]=source;
+            map_layers_apply(&map_view);
+            g_idle_add(map_layer_rebuild_idle,NULL);
+            success=TRUE;
+         }
+      }
+   }
+   gtk_drag_finish(context,success,FALSE,time_);
+}
 /* Layer rows deliberately use two lines. A one-line row with a long
  * label, scale, refresh spin and two move buttons forces the entire GTK
  * settings popover wider than the monitor and creates a horizontal scrollbar.
@@ -6713,15 +6766,21 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(check,"toggled",
          G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
-      for(guint n=0;n<2;n++) {
-         GtkWidget *move=gtk_button_new_with_label(n?"▼":"▲");
-         gtk_widget_set_tooltip_text(move,n?"Move layer down":"Move layer up");
-         gtk_widget_set_sensitive(move,
-            map_layer_neighbor(v,(gint)position,n?1:-1)>=0);
-         g_signal_connect(move,"clicked",G_CALLBACK(map_layer_move),
-            GUINT_TO_POINTER((position<<1)|n));
-         gtk_box_pack_end(GTK_BOX(header),move,FALSE,FALSE,0);
-      }
+      GtkWidget *grip=gtk_event_box_new();
+      GtkWidget *drag_label=gtk_label_new("⠿");
+      gtk_widget_set_tooltip_text(grip,"Drag this handle to reorder map layers");
+      gtk_container_add(GTK_CONTAINER(grip),drag_label);
+      gtk_drag_source_set(grip,GDK_BUTTON1_MASK,
+         map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
+         GDK_ACTION_MOVE);
+      g_signal_connect(grip,"drag-data-get",
+         G_CALLBACK(map_layer_drag_data_get),GUINT_TO_POINTER(id));
+      gtk_box_pack_start(GTK_BOX(header),grip,FALSE,FALSE,3);
+      gtk_drag_dest_set(group,GTK_DEST_DEFAULT_ALL,
+         map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
+         GDK_ACTION_MOVE);
+      g_signal_connect(group,"drag-data-received",
+         G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(group),header,FALSE,FALSE,0);
 
       GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
