@@ -2,6 +2,48 @@
 
 ## New IC contract — v1.2.1-pre
 
+### Native GStreamer/LV2 IC execution (development smoke test)
+
+The local client already has an IC PCM runtime in `rrclient/ic.runtime.c`.
+For *linear mono* S16LE definitions with exactly one public input and output,
+it compiles the saved definition to a native-clock fwdsp worker. GStreamer
+pages can contain both `gst:` elements and LV2 elements identified by their
+**GStreamer factory names** (`lv2:`); existing LV2-only pages follow the
+same worker recipe. GNU Radio, multi-output/tap pipelines, and arbitrary
+branched GStreamer pages are not executable through this conservative
+worker recipe yet. Only explicitly saved Routing cables become audio routes.
+
+The worker receives one bounded silent 20 ms frame after startup, before
+the READY check, to let a live appsrc complete asynchronous PLAYING.
+Its output is discarded until that *instance* is acknowledged and reconciled.
+That warm-up is not an audio wire, does not add resamplers, and grants no TX
+or PTT access. Edits or retargeting that change the definition, rate, or
+compiled pipeline retire the previous worker generation; pending PCM
+frames from that generation are discarded.
+
+When ready to run the full developer build/test pass, exercise:
+
+1. Place two instances of the same linear LV2/Gst IC with independent PCM
+   inputs and distinct outputs. Confirm two worker identities and actual
+   audio passing through the explicitly wired RX path.
+2. Confirm both 16 kHz LQ and native 44.1/48 kHz HQ contracts independently;
+   an unresolved AUTO rate must **not** silently pick 16 or 48 kHz.
+3. Observe READY without manually forcing the first input frame. Verify no
+   silent warm-up frame appears at an external mixer or TX endpoint.
+4. Retarget one instance to a different definition **at the same revision**
+   and verify only its worker changes, wires remain safe, and stale queued
+   output/controls cannot affect the new generation.
+5. Change a published numeric property on one instance through the core
+   IC runtime API. Confirm the other instance remains unchanged and an
+   unexposed property is rejected.
+6. Disconnect the input/output wire, delete an instance, and stop/restart
+   the client. Confirm no hidden audio or PTT route appears.
+
+These are acceptance criteria, **not** claims that manual tests have passed.
+The automatic `make test` suite also includes the headless compound worker
+recipe and mocked native-fwdsp lifecycle tests.
+
+
 ICs are a new feature; there are no deployed IC definitions requiring
 legacy migration. The target is one reusable `rr_compound_catalog` model
 for Routing, GStreamer, GNU Radio, and LV2.
