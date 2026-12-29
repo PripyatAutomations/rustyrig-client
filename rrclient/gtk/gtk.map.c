@@ -40,6 +40,7 @@
 #include <ctype.h>
 #include <glib/gstdio.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2618,19 +2619,19 @@ static gboolean map_sat_alert_next_pass(const MapOmmElement *sat,
       return FALSE;
    gboolean in_pass=prev.elevation_rad>=0.;
    double start=0.,peak=in_pass?prev.elevation_rad:-M_PI_2;
-   for(gint64 t=now+60;t<=now+36*3600;t+=60) {
+   for(gint64 t=now+120;t<=now+24*3600;t+=120) {
       sgp4_look_angles_t look={0};
       if(!map_sgp4_look(sat,(double)t,observer_lat,observer_lon,&look))
          return FALSE;
       if(!in_pass && prev.elevation_rad<0. && look.elevation_rad>=0.) {
          start=map_sgp4_horizon_cross(sat,observer_lat,observer_lon,
-                                     t-60,t,TRUE);
+                                     t-120,t,TRUE);
          in_pass=TRUE;peak=look.elevation_rad;
       }
       if(in_pass && look.elevation_rad>peak)peak=look.elevation_rad;
       if(in_pass && prev.elevation_rad>=0. && look.elevation_rad<0.) {
          const double end=map_sgp4_horizon_cross(sat,observer_lat,observer_lon,
-                                                t-60,t,FALSE);
+                                                t-120,t,FALSE);
          if(start>0. && sgp4_rad_to_deg(peak)+0.001>=minimum) {
             *aos=(gint64)start;*los=(gint64)end;
             *maximum=sgp4_rad_to_deg(peak);
@@ -2672,6 +2673,7 @@ static void map_sat_alert_notify(const MapOmmElement *sat,
 static gboolean map_sat_alerts_tick(gpointer user) {
    MapView *v=user;
    if(!v->satellite_alerts || !v->satellite_alerts->len)return G_SOURCE_CONTINUE;
+   /* Notifications must work even with the satellite map layer hidden. */
    double lat,lon;
    if(!map_follow_position(v,&lat,&lon))return G_SOURCE_CONTINUE;
    const gint64 now=(gint64)time(NULL);
