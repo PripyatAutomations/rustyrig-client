@@ -3534,14 +3534,8 @@ static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
    if(event->button!=1)return FALSE;
    if(event->type==GDK_2BUTTON_PRESS) {
       if(v->measure_active) {
-         /* GTK sends the second single press before a double press.
-          * Remove only that provisional point; preserve the intended
-          * last waypoint, then stop measuring. */
-         if(v->measure_last_added>=0 &&
-            (guint)v->measure_last_added<v->measure_points &&
-            hypot(event->x-v->measure_last_x,
-                  event->y-v->measure_last_y)<12.)
-            map_measure_delete_point(v,(guint)v->measure_last_added);
+         /* GDK_2BUTTON_PRESS replaces the normal second BUTTON_PRESS:
+          * the first click already added the intended final waypoint. */
          v->measure_last_added=-1;
          map_measure_stop(NULL,v);
       } else if(hit<0) {
