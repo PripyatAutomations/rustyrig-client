@@ -553,6 +553,19 @@ static bool rr_gtk_compound_command(rrui_gtk_patch_command_t command,
       if(command==RRUI_GTK_PATCH_COMPOUND_ENTER ||
          command==RRUI_GTK_PATCH_COMPOUND_EDIT_DEFINITION)
          return !!rr_gtk_compound_open_definition(w,definition,TRUE);
+      if(command==RRUI_GTK_PATCH_COMPOUND_EDIT_LABEL && w->writable) {
+         gchar *label=rr_gtk_compound_ask(w,"Edit Instance Label",
+            "Label for this IC placement only",
+            n.label && *n.label?n.label:n.definition_id);
+         if(!label)return false;
+         bool ok=rr_compound_graph_set_instance_label(w->draft,id,label);
+         if(ok) {
+            w->modified=TRUE;
+            rr_gtk_compound_refresh(w);
+         } else rr_gtk_compound_alert(w,"Invalid IC instance label");
+         g_free(label);
+         return ok;
+      }
       if(command==RRUI_GTK_PATCH_COMPOUND_INDEPENDENT && w->writable) {
          gchar *name=rr_gtk_compound_ask(w,"Make Independent Copy",
              "New unique definition ID","user.radio.copy");
