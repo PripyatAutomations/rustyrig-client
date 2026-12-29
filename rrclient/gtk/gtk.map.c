@@ -2715,19 +2715,24 @@ static void map_measure_refresh(MapView *v) {
          "Click map to add points");
       return;
    }
-   double km=0.;
-   for(guint i=1;i<v->measure_points;i++)
-      km+=map_measure_distance(v->measure_lat[i-1],v->measure_lon[i-1],
+   double km=0.,span_km=0.;
+   for(guint i=1;i<v->measure_points;i++) {
+      span_km=map_measure_distance(v->measure_lat[i-1],v->measure_lon[i-1],
          v->measure_lat[i],v->measure_lon[i],v->measure_mode);
+      km+=span_km;
+   }
    if(v->measure_active && v->measure_hover &&
-      v->measure_points<MAP_MEASURE_MAX_POINTS)
-      km+=map_measure_distance(v->measure_lat[v->measure_points-1],
+      v->measure_points<MAP_MEASURE_MAX_POINTS) {
+      span_km=map_measure_distance(v->measure_lat[v->measure_points-1],
          v->measure_lon[v->measure_points-1],
          v->measure_hover_lat,v->measure_hover_lon,v->measure_mode);
-   char msg[192],distance[40];
+      km+=span_km;
+   }
+   char msg[192],distance[40],span[40];
    map_measure_format(v,km,distance,sizeof(distance));
-   g_snprintf(msg,sizeof(msg),"%u points • total %s%s",
-      v->measure_points,distance,
+   map_measure_format(v,span_km,span,sizeof(span));
+   g_snprintf(msg,sizeof(msg),"%u points • span %s • total %s%s",
+      v->measure_points,span,distance,
       v->measure_points==MAP_MEASURE_MAX_POINTS?" • point limit reached":
       " • drag to move, right-click point to remove");
    gtk_label_set_text(GTK_LABEL(v->measure_status),msg);
@@ -2797,6 +2802,27 @@ static void map_measure_route(MapView *v,cairo_t *cr,int w,int h,
    if(path)cairo_path_destroy(path);
    (void)first_x;(void)first_y;
 }
+static void map_measure_midpoint(double lat1,double lon1,double lat2,double lon2,
+                                 guint mode,double *lat,double *lon) {
+   if(mode==0) {
+      *lat=(lat1+lat2)*.5;
+      *lon=lon1+map_measure_lon_delta(lon1,lon2)*90./M_PI;
+      return;
+   }
+   double a[3],b[3],axis[3];
+   map_measure_vector(lat1,lon1,a);
+   map_measure_vector(lat2,lon2,b);
+   const double angle=map_measure_angle(a,b,axis);
+   const double phase=(mode==2?angle-2.*M_PI:angle)*.5;
+   const double cs=cos(phase),sn=sin(phase);
+   const double cross[3]={axis[1]*a[2]-axis[2]*a[1],
+                          axis[2]*a[0]-axis[0]*a[2],
+                          axis[0]*a[1]-axis[1]*a[0]};
+   const double p[3]={a[0]*cs+cross[0]*sn,a[1]*cs+cross[1]*sn,
+                      a[2]*cs+cross[2]*sn};
+   *lat=atan2(p[2],hypot(p[0],p[1]))*180./M_PI;
+   *lon=atan2(p[1],p[0])*180./M_PI;
+}
 static void map_measure_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(!v->measure_points)return;
    cairo_save(cr);
@@ -2805,6 +2831,7 @@ static void map_measure_draw(MapView *v,cairo_t *cr,int w,int h) {
    const guint segments=(v->measure_points>1?v->measure_points-1:0)+
       (v->measure_active && v->measure_hover &&
        v->measure_points<MAP_MEASURE_MAX_POINTS?1:0);
+   double cumulative_km=0.;
    for(guint i=0;i<segments;i++) {
       const gboolean preview=i==v->measure_points-1;
       const double lat2=preview?v->measure_hover_lat:v->measure_lat[i+1];
@@ -2817,6 +2844,35 @@ static void map_measure_draw(MapView *v,cairo_t *cr,int w,int h) {
       cairo_set_line_width(cr,2.);
       map_measure_route(v,cr,w,h,v->measure_lat[i],v->measure_lon[i],
                         lat2,lon2,v->measure_mode);
+      const double span_km=map_measure_distance(
+         v->measure_lat[i],v->measure_lon[i],lat2,lon2,v->measure_mode);
+      cumulative_km+=span_km;
+      char span_text[40],total_text[40],caption[120];
+      map_measure_format(v,span_km,span_text,sizeof(span_text));
+      map_measure_format(v,cumulative_km,total_text,sizeof(total_text));
+      g_snprintf(caption,sizeof(caption),"%u: %s  total %s",
+                 i+1,span_text,total_text);
+      double mid_lat,mid_lon,x,y;
+      map_measure_midpoint(v->measure_lat[i],v->measure_lon[i],
+                           lat2,lon2,v->measure_mode,&mid_lat,&mid_lon);
+      map_measure_project(v,mid_lat,mid_lon,w,h,&x,&y);
+      const double period=w*v->zoom;
+      cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
+      cairo_set_font_size(cr,map_label_font(v,10.));
+      cairo_text_extents_t ext;
+      cairo_text_extents(cr,caption,&ext);
+      for(int tile=-2;tile<=2;tile++) {
+         const double px=x+tile*period;
+         if(px-ext.x_advance*.5<4.||px+ext.x_advance*.5>w-4.||
+            y<18.||y>h-16.)continue;
+         const double left=px-ext.x_advance*.5-5.,top=y-22.;
+         cairo_set_source_rgba(cr,.06,.09,.13,.88);
+         cairo_rectangle(cr,left,top,ext.x_advance+10.,20.);
+         cairo_fill(cr);
+         cairo_set_source_rgb(cr,1.,.82,.37);
+         cairo_move_to(cr,left+5.,top+14.);
+         cairo_show_text(cr,caption);
+      }
    }
    const double period=w*v->zoom;
    for(guint j=0;j<v->measure_points;j++) {
