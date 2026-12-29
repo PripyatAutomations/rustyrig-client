@@ -121,6 +121,8 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `librustyrig` `1dc6fe2d`: added regression cases for shared IC public-input rates, incompatible AUTO mixer producers and null instance setters. Not executed (CI disabled; user building).
+- 2026-12-29: `librustyrig` `d23d9b42` + `86eada82`: RPC service rejects oversized replies with `response-too-large` instead of claiming success with truncated data; regression test added. Awaiting user build/test.
 - 2026-12-29: `librustyrig` `886c53d4` + `librustyrig-patchbay` `a7ca58c8`: fix duplicate block plugin ABI typedef/enumerator declarations when rrserver includes both public headers; align MAX_PROCESS_FRAMES to 960. Requires reinstalling both -dev headers before rebuilding rrserver; user compile validation pending.
 - 2026-12-29: `librustyrig` `f17df7dd`: reject conflicting fixed-rate PCM sources feeding the same AUTO-rate mix input in compiled IC plans; compile/test pending.
 - 2026-12-29: librustyrig `a6b48695`: shared exposed IC input contract aggregates constrained rate and mix capability across all internal bindings, and nested `port_meta` uses this effective contract rather than the first binding; manual build/behavior validation pending.
