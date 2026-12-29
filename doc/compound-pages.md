@@ -12,6 +12,17 @@ for the new isolated **`rrlv2dsp`** subprocess using Lilv, and stores
 reuse the same public INSIDE connector, IC instances, PCM wiring and
 worker-supervision lifecycle. GNU Radio remains its own execution domain.
 
+### Selecting and moving typed-page blocks
+
+The rendered GStreamer and native LV2 nodes are editable blocks, even though
+they do not appear in the ordinary PCM worker snapshot. Left-click a
+block body to select it (the border is highlighted) and drag to move it.
+Local positions are stored in the corresponding IC page definition.
+Remote page moves require the editor lock and remain staged until Apply.
+The INSIDE interface is not a movable plugin; its position is derived
+from the page's nodes. Moving a block does not create wires or start
+a DSP worker.
+
 On an actual **GStreamer graph page**, use **Add → LV2 → Browse / Search
 Effects…** to pick an installed GStreamer-wrapped LV2 factory. The
 GStreamer and LV2 categories remain separate in the page Add menu, but
