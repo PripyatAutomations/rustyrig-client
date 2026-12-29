@@ -25,6 +25,7 @@
 #include "gtk.toolbar-icons.h"
 #include "gtk.graph-toolbar.shared.h"
 #include "gtk.typed-factory.menu.h"
+static char audio_typed_selected[RR_COMPOUND_NAME_MAX];
 #include "gtk.mdi-dialog.h"
 #include "gtk.find-block.h"
 #include "gtk.wire-labels.h"
@@ -12485,7 +12486,6 @@ static void audio_ic_instance_label_popup(GdkEventButton *event,
 /* Typed-page IC nodes live in the compound catalog rather than the
  * server_audio_view PCM array. Keep the same drag semantics and lock
  * boundary; edits stay in the local draft until Apply. */
-static char audio_typed_selected[RR_COMPOUND_NAME_MAX];
 static char audio_typed_drag[RR_COMPOUND_NAME_MAX];
 static double audio_typed_start_x,audio_typed_start_y;
 static double audio_typed_origin_x,audio_typed_origin_y;
