@@ -137,6 +137,7 @@ typedef struct {
    size_t receiver_count;
    rr_event_token_t receiver_token, receiver_sources_token;
    guint receiver_refresh, receiver_status_tick, receiver_sources_mask;
+   gint64 graph_last_requested_us;
    rr_event_token_t receiver_catalog_token;
    guint aging_tick, locator_tick, retention_tick;
    guint decode_refresh_source;
@@ -1952,6 +1953,20 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
          cairo_stroke(cr);
          cairo_arc(cr,px,y,3.5*v->marker_scale,0.,2.*M_PI);
          cairo_fill(cr);
+         if(px>=0.&&px<w-90.&&y>=18.&&y<h-10.) {
+            char short_name[33];
+            g_utf8_strncpy(short_name,sources[i].name,20);
+            cairo_set_font_size(cr,map_label_font(v,10.));
+            cairo_text_extents_t ext;
+            cairo_text_extents(cr,short_name,&ext);
+            const double left=px+13.,top=y-14.;
+            cairo_set_source_rgba(cr,.04,.08,.12,.83);
+            cairo_rectangle(cr,left-3.,top-2.,ext.x_advance+7.,18.);
+            cairo_fill(cr);
+            map_source(cr,sources[i].color,1.);
+            cairo_move_to(cr,left,top+11.);
+            cairo_show_text(cr,short_name);
+         }
          cairo_restore(cr);
       }
    }
@@ -1965,6 +1980,14 @@ static void map_receiver_request(void) {
 static gboolean map_receiver_status_tick(gpointer unused) {
    (void)unused;
    if (map_view.canvas && gtk_widget_get_mapped(map_view.canvas)) {
+      const gint64 now=g_get_monotonic_time();
+      if(now-map_view.graph_last_requested_us>=5*G_USEC_PER_SEC) {
+         map_view.graph_last_requested_us=now;
+         const guint8 marker=1;
+         rr_event_message_t request={.name=RRCLIENT_AUDIO_SNAPSHOT_REQUEST,
+                                     .payload=&marker,.length=sizeof(marker)};
+         event_emit_message(&request);
+      }
       gtk_widget_queue_draw(map_view.canvas);
    }
    return G_SOURCE_CONTINUE;
