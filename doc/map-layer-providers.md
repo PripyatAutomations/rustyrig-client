@@ -32,6 +32,12 @@ saved order/visibility/opacity preferences survive upgrades.
   locally decoded session spots with valid Maidenhead grids and this station's
   configured position. These are not remote reception reports or live
   WSPRnet / PSKReporter feeds, and do not initiate network polling.
+- The solar-weather legend also uses the cached NOAA/SWPC 10.7 cm flux
+  observation (SFI in solar flux units), independently of HAMQSL /hf visits.
+  Kp and X-ray are already provided by the same headless cache; timestamp
+  and stale age are shown without pretending that fetch time is observation
+  time. Tested via a deterministic offline cache fixture (source only;
+  execution still required).
 - NOAA global infrared mosaic: third WMS raster source, broader geographic
   coverage and approximately hourly nominal refresh. Available as a separate
   opt-in, independent of the regional GOES layer.
