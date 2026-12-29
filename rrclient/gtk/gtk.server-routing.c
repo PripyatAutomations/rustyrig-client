@@ -9177,8 +9177,58 @@ static void audio_message_codec_changed(GtkComboBox *combo,gpointer user) {
       gtk_combo_box_set_active_id(channels,"1");
    }
 }
+static gboolean audio_slew_settings(rr_audio_route_addon_t *node) {
+   if(!node)return FALSE;
+   double rise=0.,fall=0.;
+   if(!rr_audio_route_slew_config(node,&rise,&fall))return FALSE;
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Remote Slew Limiter",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_grid_set_row_spacing(GTK_GRID(grid),10);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+   GtkWidget *fields[2];
+   const char *labels[]={"Rise time (ms)","Fall time (ms)"};
+   double values[]={rise,fall};
+   for(unsigned i=0;i<2;i++) {
+      GtkWidget *label=gtk_label_new(labels[i]);
+      gtk_widget_set_halign(label,GTK_ALIGN_START);
+      fields[i]=gtk_spin_button_new_with_range(0.,86400000.,10.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(fields[i]),values[i]);
+      gtk_grid_attach(GTK_GRID(grid),label,0,(gint)i,1,1);
+      gtk_grid_attach(GTK_GRID(grid),fields[i],1,(gint)i,1,1);
+   }
+   GtkWidget *description=gtk_label_new(
+      "Time to cross 0–10 V. CV IN is supplied by an explicitly wired "
+      "CV Source (script-controlled) or another native slew block. "
+      "CV OUT can drive the site's CV selectors. Apply the Remote "
+      "Routing graph to activate changes; this never grants PTT.");
+   gtk_label_set_line_wrap(GTK_LABEL(description),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(description),48);
+   gtk_grid_attach(GTK_GRID(grid),description,0,2,2,1);
+   gtk_container_add(GTK_CONTAINER(
+      gtk_dialog_get_content_area(GTK_DIALOG(dialog))),grid);
+   gtk_widget_show_all(dialog);
+   gboolean accepted=FALSE;
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),audio_canvas)==GTK_RESPONSE_ACCEPT) {
+      rr_audio_route_addon_t next=*node;
+      g_snprintf(next.state,sizeof(next.state),"%.0f|%.0f",
+         gtk_spin_button_get_value(GTK_SPIN_BUTTON(fields[0])),
+         gtk_spin_button_get_value(GTK_SPIN_BUTTON(fields[1])));
+      if(rr_audio_route_slew_config(&next,NULL,NULL)) {
+         *node=next;accepted=TRUE;
+      }
+   }
+   gtk_widget_destroy(dialog);
+   return accepted;
+}
 static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    if(!node)return FALSE;
+   if(!strcmp(node->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN))
+      return audio_slew_settings(node);
    if(strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) &&
       strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN) &&
       strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN))
