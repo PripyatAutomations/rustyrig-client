@@ -72,10 +72,17 @@ static inline void rr_gtk_block_placement_pointer_move(
 static inline gboolean rr_gtk_block_placement_button(rr_gtk_block_placement_t *place,
    const GdkEventButton *event) {
    if (!rr_gtk_block_placement_active(place)) return FALSE;
-   /* MMB/Alt-left pan is owned by the normal viewport controller. */
-   if (event->button == GDK_BUTTON_MIDDLE ||
-       (event->button == GDK_BUTTON_PRIMARY &&
-        (event->state & GDK_MOD1_MASK))) return FALSE;
+   /* MMB/Alt-left pan is owned by the normal viewport controller.
+    * In particular, a release with Alt held must disarm any preceding
+    * plain-left press: otherwise it could commit a block accidentally
+    * after the viewport gesture has finished. */
+   if (event->button == GDK_BUTTON_MIDDLE) return FALSE;
+   if (event->button == GDK_BUTTON_PRIMARY &&
+       (event->state & GDK_MOD1_MASK)) {
+      place->pressed = FALSE;
+      place->dragged = FALSE;
+      return FALSE;
+   }
    if (place->confirming) return TRUE;
    if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_SECONDARY) {
       rr_gtk_block_placement_end(place, TRUE);
