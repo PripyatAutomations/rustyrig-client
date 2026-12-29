@@ -91,6 +91,8 @@ typedef struct {
    char controller[64]; /* chat.capture, or empty to disconnect */
 } rr_audio_source_mute_bind_t;
 void audio_request_source_mute_binding(const char *source, const char *controller);
+/* Connect a real PCM source to the DATA IN of the same gate.N block. */
+void audio_request_logic_gate_pcm_binding(const char *gate_id, const char *source);
 /* Refresh physical speaker mute from a saved Boolean graph connection on core. */
 void audio_speaker_mute_poll(void);
 void audio_mute_controls_poll(void);
