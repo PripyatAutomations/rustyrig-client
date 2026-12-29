@@ -557,6 +557,36 @@ static void midi_release_note_gates(midi_port_t *p, unsigned channel) {
       }
    }
 }
+/* Translate normalized backend messages back to exact MIDI 1.0 short
+ * packets on the core reactor. External graph pins are typed MIDI, never
+ * SERIAL or fabricated CV. No SysEx/running status; no implicit IC route. */
+static void midi_ic_route(midi_port_t *p,const rr_midi_event_t *e) {
+   if(!p || !e || !*p->alias || e->channel>=16)return;
+   uint8_t packet[3]={0};
+   size_t len=3;
+   const uint8_t channel=e->channel;
+   switch(e->kind) {
+      case RR_MIDI_NOTE_OFF:
+         packet[0]=0x80|channel;packet[1]=e->number;packet[2]=(uint8_t)e->value;break;
+      case RR_MIDI_NOTE_ON:
+         packet[0]=0x90|channel;packet[1]=e->number;packet[2]=(uint8_t)e->value;break;
+      case RR_MIDI_POLY_PRESSURE:
+         packet[0]=0xA0|channel;packet[1]=e->number;packet[2]=(uint8_t)e->value;break;
+      case RR_MIDI_CC:
+         packet[0]=0xB0|channel;packet[1]=e->number;packet[2]=(uint8_t)e->value;break;
+      case RR_MIDI_PROGRAM_CHANGE:
+         packet[0]=0xC0|channel;packet[1]=e->number;len=2;break;
+      case RR_MIDI_CHANNEL_PRESSURE:
+         packet[0]=0xD0|channel;packet[1]=(uint8_t)e->value;len=2;break;
+      case RR_MIDI_PITCH_BEND:
+         packet[0]=0xE0|channel;packet[1]=(uint8_t)(e->value&0x7f);
+         packet[2]=(uint8_t)((e->value>>7)&0x7f);break;
+      default:return;
+   }
+   char source[64];
+   g_snprintf(source,sizeof(source),"midi.%s.ch%u",p->alias,channel+1);
+   rrclient_ic_runtime_midi_source(source,packet,len);
+}
 static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
    if (!p->online || e->channel >= 16 || strcmp(e->device, p->device)) {
       return;
@@ -570,6 +600,7 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
    if (e->number > 127 || e->value > (e->kind == RR_MIDI_PITCH_BEND ? 16383 : 127)) {
       return;
    }
+   midi_ic_route(p,e); /* only if a typed rr-core:midi cable exists */
    if (e->kind == RR_MIDI_CC && (e->number == 120 || e->number == 123)) {
       midi_release_note_gates(p, e->channel);
    }
