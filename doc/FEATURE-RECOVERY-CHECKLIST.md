@@ -121,6 +121,8 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `librustyrig` `9537c8ee` + `1bddfdbe`: process-local per-authenticated-peer RPC correlation replay cache (128 replies max, expire with request; distinct payloads for same correlation rejected; UUID case normalized). Side-effecting service requests are not executed twice during retries while registry remains live. This is NOT durable exactly-once delivery after process restart.
+- 2026-12-29: `librustyrig` `bcf6cf62`, `775f0b64`: regression cases for repeated delivery, modified payload, capacity saturation, and expiry; `cc6f93c5` documents semantics. Tests committed but not executed (no CI).
 - 2026-12-29: `rustyrig-client` `a6faaab0`: fix satellite-pass Tune Rig compile error by resolving selected connection through declared connman API; pending user build.
 - 2026-12-29: `rustyrig-client` `e8e4c993`: remove map follow GTK pedantic signal handler pointer warnings by storing a handler ID, and fix map layer DnD MIME string const warning; pending user build.
 - 2026-12-29: `librustyrig` `a809c99e`: regression for paired Remote Trunk MESSAGE IN/OUT socket isolation (no accidental loop into outbound stream). Awaiting test execution.
