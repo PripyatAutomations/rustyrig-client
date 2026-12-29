@@ -921,6 +921,96 @@ static void routing_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
       }
    }
 }
+/* Local Routing's historical A/B interface is separate from the
+ * typed catalog. Check BOTH before unwrapping the inside page. */
+static void routing_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"trunk-id");
+   rrui_trunk_block_t face={0};
+   if(!id || !routing_trunk_graph ||
+      !rrui_trunk_block(routing_trunk_graph,id,&face) ||
+      !face.compound || face.outside ||
+      rr_logic_canvas_get_page()!=face.compound_page_id) return;
+   const guint page=face.compound_page_id;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *cat=saved && *saved?
+      rr_compound_catalog_parse(saved,NULL,0):NULL;
+   const gboolean catalog_invalid=saved && *saved && !cat;
+   g_free(saved);
+   GString *references=g_string_new(NULL);
+   guint count=0;
+   for(size_t i=0;cat && i<rr_compound_catalog_definition_count(cat);i++) {
+      const char *owner=rr_compound_catalog_definition_at(cat,i);
+      const rr_compound_graph_t *graph=rr_compound_catalog_graph(cat,owner);
+      for(size_t j=0;graph && j<rr_compound_graph_node_count(graph);j++) {
+         rr_compound_node_view_t node={0};
+         if(rr_compound_graph_node_at(graph,j,&node) && node.compound &&
+            node.definition_id && !strcmp(node.definition_id,definition)) {
+            g_string_append_printf(references,"%s: %s\n",owner,node.instance_id);
+            count++;
+         }
+      }
+   }
+   rr_compound_catalog_free(cat);
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   if(catalog_invalid || count) {
+      GtkWidget *blocked=gtk_message_dialog_new(owner,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Cannot convert an IC with referenced placements");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(blocked),
+         catalog_invalid?"The saved IC catalog could not be validated. Nothing changed.":
+         "Detach these IC placements or nested references first:\n%s",
+         references->str);
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(blocked),graph_canvas);
+      gtk_widget_destroy(blocked);
+      g_string_free(references,TRUE);
+      return;
+   }
+   g_string_free(references,TRUE);
+   GtkWidget *confirm=gtk_message_dialog_new(owner,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+      "Convert this IC inside page back to a normal Routing page?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+      "The inside page and its ordinary blocks will remain. The inside "
+      "IC connector and its outside paired face will be deleted. "
+      "This cannot disconnect live interface wiring automatically.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm),
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert Page",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
+   const gboolean yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),
+      graph_canvas)==GTK_RESPONSE_ACCEPT;
+   gtk_widget_destroy(confirm);
+   if(!yes || rr_logic_canvas_get_page()!=page) return;
+   rrs_patch_graph_t *draft=rrs_patch_graph_copy(routing_trunk_graph);
+   char error[256]={0};
+   gboolean ok=draft && rrui_trunk_uncompound_page(draft,page,error,sizeof(error));
+   if(ok) {
+      routing_logic_history_capture();
+      ok=rrs_patch_graph_restore(routing_trunk_graph,draft);
+      if(ok) {
+         routing_trunks_save();
+         routing_graph_clear_selection();
+         graph_canvas_update_size();
+         if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+      }
+   }
+   rrs_patch_graph_free(draft);
+   if(!ok) {
+      GtkWidget *warn=gtk_message_dialog_new(owner,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Cannot remove the IC interface safely");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
+         "%s",*error?error:"Disconnect inside and outside interface cables first.");
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(warn),graph_canvas);
+      gtk_widget_destroy(warn);
+   }
+}
 static void routing_send_to_page_menu(GtkWidget *menu, const char *target);
 static gboolean routing_trunk_context(GdkEventButton *event, double x, double y) {
    char id[64];
@@ -942,6 +1032,15 @@ static gboolean routing_trunk_context(GdkEventButton *event, double x, double y)
    g_object_set_data_full(G_OBJECT(edit), "trunk-id", g_strdup(id), g_free);
    g_signal_connect(edit, "activate", G_CALLBACK(routing_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit);
+   if(compound && !shape.outside) {
+      GtkWidget *convert=gtk_menu_item_new_with_label(
+         "Convert IC to Normal Page…");
+      g_object_set_data_full(G_OBJECT(convert),"trunk-id",
+         g_strdup(id),g_free);
+      g_signal_connect(convert,"activate",
+         G_CALLBACK(routing_compound_convert_normal),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),convert);
+   }
    if(!compound) routing_send_to_page_menu(menu, id);
    GtkWidget *wires = gtk_menu_item_new_with_label("Wires");
    GtkWidget *wire_submenu = gtk_menu_new();
