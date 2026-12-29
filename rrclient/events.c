@@ -2679,6 +2679,15 @@ static gboolean rrclient_desktop_notify(const char *title,const char *body,
    }
    if(sent_in_window>=12)return FALSE;
    sent_in_window++;
+   /* GTK already routes frontend_ops()->notify through optional libnotify.
+    * The frontend operation marshals to its owning UI thread. Other
+    * frontends may provide their own notification implementation. */
+   const rr_frontend_ops_t *ops=frontend_ops();
+   if(ops && ops->notify) {
+      ops->notify(title,body);
+      return TRUE; /* accepted for frontend dispatch */
+   }
+   /* A registered GApplication can present notifications without libnotify. */
    GApplication *app=g_application_get_default();
    if(app && g_application_get_is_registered(app) &&
       g_application_get_application_id(app)) {
@@ -2689,16 +2698,8 @@ static gboolean rrclient_desktop_notify(const char *title,const char *body,
       g_object_unref(notification);
       return TRUE;
    }
-   if(g_find_program_in_path("notify-send")) {
-      const gchar *argv[]={"notify-send","--app-name=RustyRig",
-                           "--icon=dialog-information",title,body,NULL};
-      GError *error=NULL;
-      GSubprocess *proc=g_subprocess_newv(argv,G_SUBPROCESS_FLAGS_NONE,&error);
-      if(proc)g_object_unref(proc);
-      g_clear_error(&error);
-      return proc!=NULL;
-   }
-   return FALSE;
+   return FALSE; /* no spawning notify-send, especially from scripts */
+
 }
 static void rrclient_desktop_notification_request(const char *event,
             const char *data,rrconn_t *connection,void *unused) {
