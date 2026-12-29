@@ -2,6 +2,7 @@
 #include <rrclient/config.layers.h>
 #include "gtk.toolbar-icons.h"
 #include "gtk.file-editor.config.h"
+#include "gtk.remote-config.h"
 #include "gtk.file-editor.internal.h"
 #include "gtk.file-editor.theme.h"
 #include "gtk.file-editor.backup.h"
@@ -1738,6 +1739,7 @@ GtkWidget *init_config_tab(void) {
    gtk_container_add(GTK_CONTAINER(content_scroll), sections);
    gtk_box_pack_start(GTK_BOX(nw), content_scroll, TRUE, TRUE, 0);
    gtk_notebook_append_page(GTK_NOTEBOOK(sections), settings, gtk_label_new("Settings"));
+   gtk_notebook_append_page(GTK_NOTEBOOK(sections), gtk_remote_config_page(), gtk_label_new("Remote"));
    gtk_notebook_append_page(GTK_NOTEBOOK(sections), rrclient_gtk_theme_panel(), gtk_label_new("Theme"));
    gtk_notebook_append_page(GTK_NOTEBOOK(sections), rrclient_audio_setup_panel(), gtk_label_new("Audio Devices"));
    gtk_notebook_append_page(GTK_NOTEBOOK(sections), rrclient_watched_calls_panel(), gtk_label_new("Watched Calls"));
