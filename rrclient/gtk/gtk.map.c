@@ -5178,6 +5178,38 @@ static void map_prefix_country_open(GtkMenuItem *item,gpointer unused) {
    gtk_dialog_run(GTK_DIALOG(dlg));
    gtk_widget_destroy(dlg);
 }
+/* Canvas actions reuse the exact toolbar controls and their persisted
+ * settings, instead of maintaining a second set of map preferences.
+ * Defer opening a popover until GDK's context-menu grab has ended. */
+static gboolean map_canvas_menu_activate_button(gpointer user) {
+   GtkWidget *button=GTK_WIDGET(user);
+   if(GTK_IS_BUTTON(button))gtk_button_clicked(GTK_BUTTON(button));
+   return G_SOURCE_REMOVE;
+}
+static void map_canvas_menu_toolbar_action(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   GtkWidget *button=GTK_WIDGET(user);
+   if(GTK_IS_BUTTON(button))
+      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,map_canvas_menu_activate_button,
+                     g_object_ref(button),(GDestroyNotify)g_object_unref);
+}
+static void map_canvas_menu_add_item(GtkWidget *menu,const char *label,
+                                     GtkWidget *button) {
+   GtkWidget *item=gtk_menu_item_new_with_label(label);
+   gtk_widget_set_sensitive(item,GTK_IS_BUTTON(button));
+   if(GTK_IS_BUTTON(button))
+      g_signal_connect(item,"activate",G_CALLBACK(map_canvas_menu_toolbar_action),button);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+}
+static void map_canvas_menu_add_actions(GtkWidget *menu,GtkWidget *canvas) {
+   GtkWidget *layers=g_object_get_data(G_OBJECT(canvas),"map-layers-button");
+   GtkWidget *settings=g_object_get_data(G_OBJECT(canvas),"map-settings-button");
+   GtkWidget *sidebar=g_object_get_data(G_OBJECT(canvas),"map-decodes-button");
+   map_canvas_menu_add_item(menu,"Layers",layers);
+   map_canvas_menu_add_item(menu,"Settings",settings);
+   map_canvas_menu_add_item(menu,
+      map_view.decodes_visible?"Hide Decode Sidebar":"Show Decode Sidebar",sidebar);
+}
 static gboolean map_prefix_country_context(GtkWidget *widget,
    GdkEventButton *event,gpointer unused) {
    (void)unused;
@@ -5214,6 +5246,23 @@ static gboolean map_prefix_country_context(GtkWidget *widget,
    g_object_set_data_full(G_OBJECT(item),"map-prefix-country",country,g_free);
    g_signal_connect(item,"activate",G_CALLBACK(map_prefix_country_open),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      gtk_separator_menu_item_new());
+   map_canvas_menu_add_actions(menu,widget);
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
+/* Last right-click handler: station markers/measurements/providers have
+ * already had priority. Empty ocean and basemap areas still expose tools. */
+static gboolean map_canvas_background_context(GtkWidget *widget,
+                                               GdkEventButton *event,
+                                               gpointer unused) {
+   (void)unused;
+   if(event->button!=3 || event->type!=GDK_BUTTON_PRESS)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   map_canvas_menu_add_actions(menu,widget);
    g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
@@ -7344,6 +7393,10 @@ void rr_gtk_map_show(void) {
    gtk_box_pack_start(GTK_BOX(v->page), options_scroll, FALSE, FALSE, 0);
    v->canvas = gtk_drawing_area_new();
    g_object_set_data(G_OBJECT(photo_button),"rr-graph-photo-canvas",v->canvas);
+   /* Context actions reference the live toolbar to keep state in sync. */
+   g_object_set_data(G_OBJECT(v->canvas),"map-layers-button",layers_shortcut);
+   g_object_set_data(G_OBJECT(v->canvas),"map-settings-button",filters_button);
+   g_object_set_data(G_OBJECT(v->canvas),"map-decodes-button",v->decodes_toggle);
    gtk_widget_set_hexpand(v->canvas, TRUE);
    gtk_widget_set_vexpand(v->canvas, TRUE);
    gtk_widget_set_size_request(v->canvas, 1, 1);
@@ -7369,6 +7422,8 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas,"button-press-event",
                     G_CALLBACK(map_prefix_country_context),NULL);
+   g_signal_connect(v->canvas,"button-press-event",
+                    G_CALLBACK(map_canvas_background_context),NULL);
    g_signal_connect(v->canvas, "button-release-event", G_CALLBACK(release), NULL);
    g_signal_connect(v->canvas, "motion-notify-event", G_CALLBACK(motion), NULL);
    /* A persistent, small toggle in the map's lower-right corner.
