@@ -439,7 +439,7 @@ static bool rr_gtk_compound_move_group(const rrui_patch_block_t *blocks,size_t c
    rr_gtk_compound_workbench_t *w=user;
    if(!w->writable || !w->draft || !blocks || !count) return FALSE;
    for(size_t i=0;i<count;i++)
-      if(!blocks[i].id || rr_gtk_compound_node_index(w,blocks[i].id)<2) return FALSE;
+      if(!blocks[i].id || rr_gtk_compound_node_index(w,blocks[i].id)<1) return FALSE;
    for(size_t i=0;i<count;i++)
       if(!rr_compound_graph_set_position(w->draft,blocks[i].id,blocks[i].x,blocks[i].y))
          return FALSE;
