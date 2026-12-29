@@ -5140,6 +5140,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const gboolean local_source=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN);
          const gboolean local_sink=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN);
          const gboolean message=remote_pair || remote_in || remote_out || local_source || local_sink;
+         const gboolean native_slew=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN);
+         const gboolean native_cv_source=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN);
+         const gboolean native_cv=native_slew || native_cv_source;
          const gboolean output=remote_in || local_source;
          rr_message_trunk_t binding={0};
          if(remote_in || remote_out || remote_pair)
@@ -5170,7 +5173,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
             v->titles[n]=g_strdup_printf("Remote Trunk %s to %s",kind,
                peer_short?peer_short:"unknown peer");
          } else
-            v->titles[n]=g_strdup(message?
+            v->titles[n]=g_strdup(native_slew?"Slew Limiter":
+               native_cv_source?"CV Source":message?
                local_source?"Message Source":"Message Sink":
                definition?definition:addon->plugin_id);
          g_free(peer_short);
@@ -5198,7 +5202,11 @@ static void server_audio_view_build(server_audio_view_t *v) {
             " · CODEC MISMATCH":peer_state->audio==3?
             " · codec agreed; media inactive":
             " · audio negotiation pending";
-         v->details[n]=message?
+         v->details[n]=native_cv?
+            (native_slew?
+               g_strdup_printf("Rise/Fall %s ms · native CV",addon->state):
+               g_strdup("Script-controlled 0–10 V source")):
+            message?
             (remote_pair || remote_in || remote_out?
                g_strdup_printf("%s · %s · TX %s / RX %s · %s%s",
                   binding.remote_node,binding.endpoint,
@@ -5213,7 +5221,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
          guint inputs=0,outputs=0;
          const guint pcm_channels=remote_pair &&
             media_selected?audio_profile.channels:0u;
-         const guint port_count=remote_pair?2u+pcm_channels*2u:
+         const guint port_count=native_slew?2u:native_cv_source?1u:
+            remote_pair?2u+pcm_channels*2u:
             message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
          if(message) {
@@ -5260,7 +5269,26 @@ static void server_audio_view_build(server_audio_view_t *v) {
                };
             }
          }
-         for(guint k=0;!message && k<port_count;k++) {
+         if(native_cv) {
+            const guint first=0;
+            if(native_slew) {
+               v->port_labels[n*256u+first]=g_strdup("CV IN");
+               pins[first]=(rr_gtk_graph_port_t){
+                  .name=v->port_labels[n*256u+first],
+                  .signal=rr_gtk_compound_signal(RR_SIGNAL_NUMBER),
+                  .output=FALSE,.socket_id=0,.x=0.,.y=98.
+               };
+            }
+            const guint out=native_slew?1u:0u;
+            v->port_labels[n*256u+out]=g_strdup("CV OUT");
+            pins[out]=(rr_gtk_graph_port_t){
+               .name=v->port_labels[n*256u+out],
+               .signal=rr_gtk_compound_signal(RR_SIGNAL_NUMBER),
+               .output=TRUE,.socket_id=out,
+               .x=RR_GTK_GRAPH_NODE_W,.y=98.
+            };
+         }
+         for(guint k=0;!message && !native_cv && k<port_count;k++) {
             rr_compound_interface_view_t pin={0};
             if(!rr_compound_graph_interface_at(graph,k,&pin)) continue;
             const guint offset=n*256u+k;
@@ -5282,8 +5310,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
          v->nodes[n]=(rr_gtk_graph_node_t){
             .x=addon->x,.y=addon->y,
             .title=v->titles[n],.subtitle=v->details[n],
-            .shape=message?RR_GTK_GRAPH_SHAPE_RECT:RR_GTK_GRAPH_SHAPE_UTILITY,
-            .compound_symbol=!message,.network_transport=remote_pair || remote_in || remote_out,
+            .shape=(message || native_cv)?RR_GTK_GRAPH_SHAPE_RECT:RR_GTK_GRAPH_SHAPE_UTILITY,
+            .compound_symbol=!message && !native_cv,.network_transport=remote_pair || remote_in || remote_out,
             /* The standard top-left transport LED is source-of-truth:
              * grey = unwired/idle, amber = wired but peer unverified.
              * Green requires a real remote session acknowledgment; red
