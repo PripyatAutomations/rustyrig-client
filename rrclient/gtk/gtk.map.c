@@ -1435,7 +1435,7 @@ static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
           (guint64)sqlite3_column_int64(stmt,3));
       cairo_save(cr);
       map_source(cr,color,alpha);
-      cairo_set_line_width(cr,1.4);
+      cairo_set_line_width(cr,v->spot_line_width);
       cairo_move_to(cr,source_x,source_y);
       cairo_curve_to(cr,mx,my-rise,mx,my-rise,x,y);
       cairo_stroke(cr);
@@ -1604,7 +1604,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
          double old_lon = 0, old_lat = 0;
          int64_t old_when = 0;
          map_source(cr, v->palette.trail, .48);
-         cairo_set_line_width(cr, 1.5);
+         cairo_set_line_width(cr, v->spot_line_width);
          while (sqlite3_step(track) == SQLITE_ROW) {
             const char *call = (const char *)sqlite3_column_text(track, 0);
             if (!call || strlen(call) >= sizeof(previous)) {
@@ -1684,16 +1684,18 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             if(rank) {
                cairo_save(cr);
                map_source(cr,map_rgb(.05,.08,.11),opacity);
-               cairo_arc(cr,x,y,10.0,0.,2.*M_PI);
+               cairo_new_path(cr);
+               cairo_arc(cr,x,y,10.0*v->marker_scale,0.,2.*M_PI);
                cairo_fill(cr);
                map_source(cr,marker_color,opacity);
-               cairo_set_line_width(cr,2.4);
-               cairo_arc(cr,x,y,8.2,0.,2.*M_PI);
+               cairo_set_line_width(cr,2.4*v->marker_scale);
+               cairo_new_path(cr);
+               cairo_arc(cr,x,y,8.2*v->marker_scale,0.,2.*M_PI);
                cairo_stroke(cr);
                cairo_restore(cr);
             }
             map_source(cr,rank?marker_color:map_band_color(v,frequency),opacity);
-            map_marker(cr,marker_shape,x,y,rank?5.4:4.8);
+            map_marker(cr,marker_shape,x,y,(rank?5.4:4.8)*v->marker_scale);
             /* Small PSKReporter-style badges only at useful zoom, bounded
              * by both viewport area and collision checks. Decoder sync_score
              * is deliberately NOT used as SNR. */
@@ -1711,7 +1713,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                cairo_set_font_size(cr, map_label_font(v, 9.));
                cairo_text_extents_t ext;
                cairo_text_extents(cr, text, &ext);
-               double left = x + (rank ? 12. : 5.);
+               double left = x + (rank ? 12. : 5.)*v->marker_scale;
                double top = y - ext.height - 7.;
                double width = ext.x_advance + 8., height = ext.height + 8.;
                MapLabelRect bounds = {left + v->render_offset_x, top, left + v->render_offset_x + width, top + height};
@@ -1846,11 +1848,17 @@ static void map_draw_receivers(MapView *v, cairo_t *cr, int w, int h) {
          } else {
             cairo_set_source_rgba(cr, 1., .82, .12, .75);
          }
-         cairo_arc(cr, x, y - 3., 12., 0., 2 * M_PI);
+         cairo_new_path(cr);
+         cairo_arc(cr,x,y-3.*v->marker_scale,
+                   12.*v->marker_scale,0.,2*M_PI);
          cairo_fill(cr);
          cairo_restore(cr);
       }
-      map_receiver_tower(cr, x, y);
+      cairo_save(cr);
+      cairo_translate(cr,x,y);
+      cairo_scale(cr,v->marker_scale,v->marker_scale);
+      map_receiver_tower(cr,0.,0.);
+      cairo_restore(cr);
    }
 }
 static void map_receiver_catalog_changed(const rr_event_message_t *msg, void *unused) {
@@ -1887,14 +1895,16 @@ static void map_user_markers_draw(MapView *v, cairo_t *cr, int width, int height
          }
          cairo_save(cr);
          map_source(cr, m->color, .20);
-         cairo_arc(cr, px, y, 11., 0., 2 * M_PI);
+         cairo_new_path(cr);
+         cairo_arc(cr,px,y,11.*v->marker_scale,0.,2*M_PI);
          cairo_fill(cr);
          map_source(cr, m->color, .98);
-         cairo_set_line_width(cr, 2.);
-         cairo_move_to(cr, px, y - 10.);
-         cairo_line_to(cr, px + 7., y);
-         cairo_line_to(cr, px, y + 10.);
-         cairo_line_to(cr, px - 7., y);
+         cairo_set_line_width(cr,2.*v->marker_scale);
+         cairo_new_path(cr);
+         cairo_move_to(cr,px,y-10.*v->marker_scale);
+         cairo_line_to(cr,px+7.*v->marker_scale,y);
+         cairo_line_to(cr,px,y+10.*v->marker_scale);
+         cairo_line_to(cr,px-7.*v->marker_scale,y);
          cairo_close_path(cr);
          cairo_fill_preserve(cr);
          cairo_set_source_rgba(cr, 0., 0., 0., .73);
@@ -1912,7 +1922,7 @@ static void map_user_markers_draw(MapView *v, cairo_t *cr, int width, int height
          }
          cairo_text_extents_t ext;
          cairo_text_extents(cr, caption, &ext);
-         double label_x = px - ext.x_bearing + 12.;
+         double label_x = px - ext.x_bearing + 12.*v->marker_scale;
          if (label_x + ext.width > width - 3.) {
             label_x = px - ext.x_bearing - ext.width - 14.;
          }
