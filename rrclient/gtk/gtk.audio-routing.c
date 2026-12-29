@@ -14587,7 +14587,7 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    GtkListStore *store = gtk_list_store_new(LV2_N, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
    gsize count = 0;
    gchar **groups = g_key_file_get_groups(catalog, &count);
-   guint found = 0, factory_count = 0;
+   guint found = 0, factory_count = 0, compatible_count = 0;
    for (gsize i = 0; i < count; i++) {
       const char *group = groups[i];
       if (!g_str_has_prefix(group, "factory:")) {
@@ -14601,6 +14601,9 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
       g_autofree gchar *description = g_key_file_get_string(catalog, group, "description", NULL);
       g_autofree gchar *longname = g_key_file_get_string(catalog, group, "longname", NULL);
       g_autofree gchar *klass = g_key_file_get_string(catalog, group, "klass", NULL);
+      if(g_key_file_get_boolean(catalog,group,"mono_io",NULL) ||
+         g_key_file_get_boolean(catalog,group,"stereo_io",NULL))
+         compatible_count++;
       GtkTreeIter row;
       gtk_list_store_append(store, &row);
       gtk_list_store_set(store, &row, LV2_NAME, group + 8, LV2_DESC, description,
@@ -14609,6 +14612,17 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    }
    g_strfreev(groups);
    g_key_file_unref(catalog);
+   if(found && !compatible_count) {
+      GtkWidget *notice=gtk_label_new(
+         "LV2 factories were found, but none has a compatible mono/stereo "
+         "audio input and output in the current fwdsp inventory. "
+         "The Add action is disabled for those plugins.");
+      gtk_label_set_line_wrap(GTK_LABEL(notice),TRUE);
+      gtk_label_set_xalign(GTK_LABEL(notice),0);
+      gtk_grid_attach(GTK_GRID(grid),notice,0,5,2,1);
+      Log(LOG_WARN,"gtk.lv2","LV2 inventory has %u plugins but none with "
+          "supported PCM input/output",found);
+   }
    if (!found) {
       gchar *detail=factory_count?
          g_strdup_printf("fwdsp returned %u factories, but none identified "
