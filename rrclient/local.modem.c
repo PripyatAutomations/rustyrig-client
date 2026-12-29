@@ -2191,12 +2191,6 @@ static gboolean modem_restore_saved(gpointer unused) {
     * inventory otherwise refreshed only on startup/core.rehash. Retry
     * discovery periodically, without starting or modifying active workers. */
    static gint64 last_registry_scan_us;
-   const gint64 now_us=g_get_monotonic_time();
-   if (!last_registry_scan_us ||
-       now_us-last_registry_scan_us>=30 * G_USEC_PER_SEC) {
-      modem_inventory_scan("restore/reinstall");
-      last_registry_scan_us=now_us;
-   }
    /* Log transitions of a saved modem's restore blocker, not one warning
     * on every timer retry while a provider or PCM source is absent. */
    static unsigned blocked_reason[RR_LOCAL_MODEM_MAX] = {0};
@@ -2217,7 +2211,16 @@ static gboolean modem_restore_saved(gpointer unused) {
       const gboolean valid = strlen(engine) < sizeof(((rr_local_modem_request_t *)0)->engine) &&
          (!mode || strlen(mode) < sizeof(((rr_local_modem_request_t *)0)->option)) &&
          (!source || strlen(source) < sizeof(((rr_local_modem_request_t *)0)->source));
-      const gboolean worker_ok = valid && rr_local_modem_worker_available(engine);
+      gboolean worker_ok = valid && rr_local_modem_worker_available(engine);
+      if(valid && !worker_ok) {
+         const gint64 now_us=g_get_monotonic_time();
+         if(!last_registry_scan_us ||
+            now_us-last_registry_scan_us>=30 * G_USEC_PER_SEC) {
+            modem_inventory_scan("saved worker missing / reinstall");
+            last_registry_scan_us=now_us;
+            worker_ok=rr_local_modem_worker_available(engine);
+         }
+      }
       const gboolean source_ok = !source || !*source || source_present(source);
       const unsigned reason = !valid ? 1u : !worker_ok ? 2u : !source_ok ? 3u : 0u;
       if (reason && reason != blocked_reason[slot - 1]) {
