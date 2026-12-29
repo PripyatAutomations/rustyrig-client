@@ -2351,6 +2351,10 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
 }
 static gboolean routing_compact_source_is_widget(const char *source);
 static gboolean routing_pcm_node_visible(const rr_ag_view_node_t *node) {
+   /* Logic gates paint their own faces. Their PCM port registrations remain
+    * available for hit testing, but never render a duplicate graph block. */
+   if(node && g_str_has_prefix(node->id,"gate.") && rr_logic_find(node->id))
+      return FALSE;
    unsigned slot = 0, output = 0;
    if (node && routing_switch_outlet(node->id, &slot, &output) &&
        !routing_switch_outlet_row(slot, output, NULL, NULL)) {
@@ -4583,12 +4587,18 @@ static void routing_rackbay_apply(gboolean enabled, gboolean persist) {
    }
 }
 static double routing_node_x(const rr_ag_view_node_t *node) {
+   gate_view_t *gate=node && g_str_has_prefix(node->id,"gate.") ?
+      rr_logic_find(node->id) : NULL;
+   if(gate)return gate->x;
    routing_position_t *pos = routing_position(node->id);
 
    return pos ? pos->x : GRAPH_LAYOUT_MARGIN;
 }
 
 static double routing_node_y(const rr_ag_view_node_t *node) {
+   gate_view_t *gate=node && g_str_has_prefix(node->id,"gate.") ?
+      rr_logic_find(node->id) : NULL;
+   if(gate)return gate->y;
    routing_position_t *pos = routing_position(node->id);
 
    return pos ? pos->y : GRAPH_LAYOUT_MARGIN;
@@ -20693,6 +20703,21 @@ static const rr_gtk_graph_port_t *routing_switch_outlet_port(
 }
 static const rr_gtk_graph_port_t *routing_face_ports(const rr_ag_view_node_t *node, guint *count) {
    *count = 0;
+   gate_view_t *gate=node && g_str_has_prefix(node->id,"gate.") ?
+      rr_logic_find(node->id) : NULL;
+   if(gate && !gate->constant && !gate->sign && !gate->timer && !gate->slew) {
+      static rr_gtk_graph_port_t data_ports[2];
+      const double y=MAX((double)RR_GTK_GRAPH_NODE_H,
+         64.+26.*gate->inputs)-9.;
+      data_ports[0]=(rr_gtk_graph_port_t){.name="DATA IN",
+         .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+         .x=4.,.y=y};
+      data_ports[1]=(rr_gtk_graph_port_t){.name="DATA OUT",
+         .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+         .x=RR_GTK_GRAPH_NODE_W-4.,.y=y};
+      *count=2;
+      return data_ports;
+   }
    if (routing_switch_outlet(node->id, NULL, NULL)) {
       return routing_switch_outlet_port(node->id, count);
    }
@@ -20718,6 +20743,9 @@ static const rr_gtk_graph_port_t *routing_face_ports(const rr_ag_view_node_t *no
    return !ports && routing_requires_typed_ports(node->id) ? routing_no_ports_sentinel : ports;
 }
 static gboolean routing_port_hit_visible(const rr_ag_view_node_t *node) {
+   if(node && routing_logic_visible && g_str_has_prefix(node->id,"gate.") &&
+      rr_logic_find(node->id) &&
+      rr_logic_page_of(node->id)==rr_logic_canvas_get_page())return TRUE;
    return routing_pcm_node_visible(node) ||
       (routing_trunk_resolving && routing_trunk_expected_target &&
        !strcmp(node->id, routing_trunk_expected_target));
