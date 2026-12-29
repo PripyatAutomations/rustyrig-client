@@ -1852,7 +1852,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
  * Positions are only taken from confirmed stream-to-receiver metadata or
  * from a matching live remote-rig locator; never from this client's grid. */
 typedef struct {
-   char id[64], name[96], profile[128], room[128];
+   char id[512], name[96], profile[128], room[128];
    double lat, lon;
    GdkRGBA color;
 } MapListeningSource;
@@ -3519,7 +3519,7 @@ static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
       gtk_widget_queue_draw(widget);
       return TRUE;
    }
-   if(!v->measure_active)return TRUE; /* Stopped: pan via drag, add on double-click. */
+   if(!v->measure_active)return FALSE; /* Stopped: pan normally; add only on double-click. */
    if(v->measure_points>=MAP_MEASURE_MAX_POINTS)return TRUE;
    double lat,lon;
    map_measure_pixel_to_geo(v,event->x,event->y,
@@ -5363,6 +5363,8 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.measure_toggle = NULL;
    map_view.measure_panel = NULL;
    map_view.measure_status = NULL;
+   map_view.measure_list = NULL;
+   map_view.measure_store = NULL;
    map_view.measure_active = FALSE;
    map_view.measure_points = 0;
    map_view.legend_settings_toggle = NULL;
