@@ -18,10 +18,13 @@
 #include <string.h>
 #include <rrpb/loader.h>
 #include <rrpb/handoff.h>
+#include <rrpb/slew.graph.h>
 /* This generation remains leased for the lifetime of the host process.
  * Reload will move the lease only under an explicit graph callback barrier;
  * never release a module while a published copy can call into it. */
 static rrpb_registry *logic_module_registry;
+static rrpb_slew_graph *logic_slew_graph;
+static guint logic_slew_tick_id;
 static rrpb_lease *logic_module_lease;
 static const rrpb_control_api_v1 *logic_module_api;
 static bool logic_module_scan_attempted;
@@ -446,6 +449,35 @@ void rr_logic_timer_set_notify(void (*notify)(void *), void *user) {
    timer_notify = notify;
    timer_notify_user = user;
 }
+/* The Local host owns scheduling, wiring, and state. The native module
+ * owns every numeric slew transition. This callback is core-owned and must
+ * never run on an audio processing thread or a GTK draw callback. */
+static bool logic_slew_read(const char *source,double *volts,void *user) {
+   (void)user;
+   bool valid=false;
+   return rr_control_graph_output_voltage(rr_logic_model,source,&valid,volts) &&
+          valid && isfinite(*volts);
+}
+static void logic_slew_publish(const char *name,bool valid,
+                               double volts,bool ramping,void *user) {
+   (void)user;(void)ramping;
+   rr_control_graph_source_set_voltage(rr_logic_model,name,valid,volts);
+   G_LOCK(logic_runtime);
+   if(logic_runtime_graph)
+      rr_control_graph_source_set_voltage(logic_runtime_graph,name,valid,volts);
+   G_UNLOCK(logic_runtime);
+}
+static gboolean logic_slew_tick(gpointer user) {
+   (void)user;
+   if(logic_slew_graph) {
+      rrpb_slew_graph_tick(logic_slew_graph,
+         g_get_monotonic_time()/1000,
+         logic_slew_read,logic_slew_publish,NULL);
+      if(timer_notify)timer_notify(timer_notify_user);
+   }
+   return G_SOURCE_CONTINUE;
+}
+
 static void logic_timer_signal(const char *id, bool level) {
    logic_timer_source_set(id, true, level);
    if (timer_notify) {
@@ -1729,6 +1761,11 @@ void rr_logic_model_init(void) {
       logic_pages = rr_pages_new();
    }
    register_baseline_sources(rr_logic_model);
+   /* Restore uses the same installed native provider as runtime, never
+    * a second built-in slew implementation. */
+   logic_module_bind(rr_logic_model);
+   if(logic_module_registry && !logic_slew_graph)
+      logic_slew_graph=rrpb_slew_graph_new(logic_module_registry);
    gchar *saved = rrclient_database_setting_get(LOGIC_STORE);
    if (saved && rr_control_graph_text_validate(saved, NULL)) {
       restore_model(saved);
@@ -1736,6 +1773,9 @@ void rr_logic_model_init(void) {
    }
    g_free(saved);
    migrate_legacy_onair();
+   if(logic_slew_graph && !logic_slew_tick_id)
+      logic_slew_tick_id=rrscript_timer_schedule(25,TRUE,logic_slew_tick,
+                                                NULL,NULL);
    /* A new graph has a real empty baseline even before the first edit is
     * persisted. Invalid old settings are not undo candidates. */
    g_free(logic_committed_snapshot);
