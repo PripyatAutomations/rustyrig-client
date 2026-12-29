@@ -1,3 +1,31 @@
+# Complex Blocks (IC): shared definitions and INSIDE connector
+
+## New IC contract — v1.2.1-pre
+
+ICs are a new feature; there are no deployed IC definitions requiring
+legacy migration. The target is one reusable `rr_compound_catalog` model
+for Routing, GStreamer, GNU Radio, and LV2.
+
+Each definition has one logical **INSIDE** master connector. Its exposed
+typed pins and their internal bindings determine the public interface.
+Outside placements mirror that interface but have independent stable IDs,
+runtime state, and user-editable labels. Changing the outside label does
+not change the definition, its socket IDs, or any other placement.
+
+The shared GTK compound workbench now paints a single INSIDE connector
+instead of separate virtual inputs/outputs. Local catalog placements and
+server document add-on placements both persist independent labels.
+The existing **Add → Special → Complex Block (IC)** menu is retained as
+the way to insert published definitions.
+
+**Integration boundary:** existing native Routing block instances must still
+be captured into reusable Graph definitions with their real graph wiring
+before retiring the old page-to-paired-trunk IC converter. Ordinary A/B
+trunks are not obsolete. The old implementation below describes that
+temporary path and should not be interpreted as the final IC runtime model.
+
+---
+
 # Page compounds: A/B hierarchical schematic interfaces
 
 Status: local Routing and SrvRouting staging adapters implemented on
