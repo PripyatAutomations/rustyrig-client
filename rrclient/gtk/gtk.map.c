@@ -161,6 +161,10 @@ typedef struct {
    gint64 iss_updated,iss_attempt;
    gboolean iss_fetching,iss_stopping;
    double iss_lat,iss_lon,iss_alt_km;
+   guint tle_timer, tle_count[2];
+   gint64 tle_updated[2],tle_attempt[2];
+   gboolean tle_fetching[2],tle_stopping;
+   GtkWidget *tle_status;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
    GtkWidget *iss_status;
@@ -1984,6 +1988,131 @@ static gboolean map_weather_icons_context(GtkWidget *widget,
 
 /* Live ISS-only overlay. This does NOT claim to provide multi-satellite SGP4
  * orbit prediction. Observed timestamp is checked before display. */
+
+/* CelesTrak GP TLE groups, cached independently of live ISS telemetry.
+ * No orbital position is inferred directly from mean elements: the eventual
+ * satellite renderer will require a native SGP4 propagator. */
+static const char *const map_tle_groups[]={"amateur","stations"};
+static gchar *map_tle_path(guint group) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+       group?"celestrak-stations.tle":"celestrak-amateur.tle",NULL);
+}
+static gboolean map_tle_valid_line(const char *line,char kind) {
+   if(!line || strlen(line)!=69 || line[0]!=kind || line[1]!=' ')return FALSE;
+   guint checksum=0;
+   for(guint i=0;i<68;i++) {
+      if(g_ascii_isdigit(line[i]))checksum+=line[i]-'0';
+      else if(line[i]=='-')checksum++;
+   }
+   return g_ascii_isdigit(line[68]) &&
+      checksum%10==(guint)(line[68]-'0');
+}
+static guint map_tle_validate(const char *body,gsize len) {
+   if(!body || len<138 || len>1024*1024 ||
+      !g_utf8_validate(body,len,NULL))return 0;
+   gchar **lines=g_strsplit(body,"\n",-1);
+   guint count=0;
+   for(guint i=0;lines[i] && lines[i+1];i++) {
+      g_strchomp(lines[i]);
+      if(!map_tle_valid_line(lines[i],'1'))continue;
+      g_strchomp(lines[i+1]);
+      if(!map_tle_valid_line(lines[i+1],'2'))continue;
+      if(strncmp(lines[i]+2,lines[i+1]+2,5))continue;
+      count++;
+      i++;
+   }
+   g_strfreev(lines);
+   return count;
+}
+static void map_tle_status_update(MapView *v) {
+   if(!v->tle_status)return;
+   const gint64 now=(gint64)time(NULL);
+   gchar *message=g_strdup_printf(
+      "CelesTrak cache: amateur %u (%s), stations %u (%s). "
+      "Orbital propagation not yet available.",
+      v->tle_count[0],v->tle_updated[0]?
+         (now-v->tle_updated[0]>7*86400?"stale":"cached"):"pending",
+      v->tle_count[1],v->tle_updated[1]?
+         (now-v->tle_updated[1]>7*86400?"stale":"cached"):"pending");
+   gtk_label_set_text(GTK_LABEL(v->tle_status),message);
+   g_free(message);
+}
+static void map_tle_accept(MapView *v,guint group,const char *body,
+                           gsize len,gint64 timestamp,gboolean save) {
+   guint count=map_tle_validate(body,len);
+   if(!count)return; /* Never replace a good cache with malformed output. */
+   v->tle_count[group]=count;
+   v->tle_updated[group]=timestamp;
+   if(save) {
+      gchar *path=map_tle_path(group);
+      gchar *dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,body,len,
+             G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+   }
+   map_tle_status_update(v);
+}
+static void map_tle_load_cache(MapView *v,guint group) {
+   gchar *path=map_tle_path(group),*body=NULL;
+   gsize len=0;
+   GStatBuf statbuf={0};
+   if(!g_stat(path,&statbuf) && statbuf.st_size>=138 &&
+      statbuf.st_size<=1024*1024 &&
+      g_file_get_contents(path,&body,&len,NULL))
+      map_tle_accept(v,group,body,len,statbuf.st_mtime,FALSE);
+   g_free(path);g_free(body);
+}
+static void map_tle_received(GObject *source,GAsyncResult *result,gpointer data) {
+   const guint group=GPOINTER_TO_UINT(data)-1u;
+   MapView *v=&map_view;
+   gchar *body=NULL,*errors=NULL;
+   GError *error=NULL;
+   const gboolean ok=g_subprocess_communicate_utf8_finish(
+      G_SUBPROCESS(source),result,&body,&errors,&error);
+   v->tle_fetching[group]=FALSE;
+   if(!v->tle_stopping && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(source)) && body)
+      map_tle_accept(v,group,body,strlen(body),(gint64)time(NULL),TRUE);
+   if(!ok || !g_subprocess_get_successful(G_SUBPROCESS(source)))
+      g_debug("map: CelesTrak %s unavailable: %s",map_tle_groups[group],
+              error?error->message:errors?errors:"HTTP failure");
+   g_free(body);g_free(errors);g_clear_error(&error);
+}
+static gboolean map_tle_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   map_tle_status_update(v);
+   if(v->tle_stopping || !v->layer_visible[MAP_SATELLITES] ||
+      !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const gint64 now=(gint64)time(NULL);
+   for(guint group=0;group<G_N_ELEMENTS(map_tle_groups);group++) {
+      if(v->tle_fetching[group] ||
+         (v->tle_attempt[group] && now-v->tle_attempt[group]<12*3600) ||
+         (v->tle_updated[group] && now-v->tle_updated[group]<12*3600))
+         continue;
+      gchar *url=g_strdup_printf(
+         "https://celestrak.org/NORAD/elements/gp.php?GROUP=%s&FORMAT=tle",
+         map_tle_groups[group]);
+      const char *const args[]={"curl","--fail","--silent","--show-error",
+         "--location","--proto","=https","--proto-redir","=https",
+         "--max-time","25","--max-filesize","1048576",url,NULL};
+      GError *error=NULL;
+      GSubprocess *proc=g_subprocess_newv(args,
+         G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+      v->tle_attempt[group]=now;
+      if(proc) {
+         v->tle_fetching[group]=TRUE;
+         g_subprocess_communicate_utf8_async(proc,NULL,NULL,
+             map_tle_received,GUINT_TO_POINTER(group+1));
+         g_object_unref(proc);
+      }
+      g_clear_error(&error);
+      g_free(url);
+   }
+   return G_SOURCE_CONTINUE;
+}
+
 static gboolean map_iss_number(const char *json,const char *key,double *out) {
    gchar *pattern=g_strdup_printf("\\\"%s\\\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)",key);
    GRegex *regex=g_regex_new(pattern,0,0,NULL);
@@ -7466,6 +7595,7 @@ static void map_layers_rebuild(MapView *v) {
    v->alerts_status=NULL;
    v->metar_status=NULL;
    v->iss_status=NULL;
+   v->tle_status=NULL;
    v->quakes_status=NULL;
    v->sea_points_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
@@ -7543,6 +7673,11 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_line_wrap(GTK_LABEL(v->iss_status),TRUE);
          gtk_box_pack_start(GTK_BOX(group),v->iss_status,FALSE,FALSE,1);
          map_iss_status_update(v);
+         v->tle_status=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(v->tle_status),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(v->tle_status),TRUE);
+         gtk_box_pack_start(GTK_BOX(group),v->tle_status,FALSE,FALSE,1);
+         map_tle_status_update(v);
       }
       if(id==MAP_NWS_ALERTS) {
          v->alerts_status=gtk_label_new(NULL);
@@ -7662,6 +7797,9 @@ void rr_gtk_map_init(void) {
    map_metar_load_cache();
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
+   for(guint group=0;group<2;group++)map_tle_load_cache(v,group);
+   v->tle_timer=g_timeout_add_seconds(300,map_tle_refresh,NULL);
+   (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
    (void)map_iss_refresh(NULL);
    map_sea_points_load_cache(v);
@@ -8752,6 +8890,8 @@ void rr_gtk_map_shutdown(void) {
    }
    g_free(v->receivers);
    v->iss_stopping=TRUE;
+   v->tle_stopping=TRUE;
+   if(v->tle_timer)g_source_remove(v->tle_timer);
    if(v->iss_refresh_tick)g_source_remove(v->iss_refresh_tick);
    if(v->follow_tick)g_source_remove(v->follow_tick);
    g_free(v->follow_choices);
