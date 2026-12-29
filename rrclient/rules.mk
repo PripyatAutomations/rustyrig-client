@@ -143,6 +143,7 @@ rrclient_objs += map.providers.o # Headless overlay provider catalog and source 
 rrclient_objs += map.alerts.o # NWS GeoJSON alert snapshot adapter
 rrclient_objs += map.metar.o # Aviation Weather Center observation parser
 rrclient_objs += map.wms.o # Validated OGC raster request construction
+rrclient_objs += map.quakes.o # Headless USGS earthquake GeoJSON points
 rrclient_objs += backup.o
 rrclient_objs += config.layers.o
 rrclient_objs += identity.store.o
