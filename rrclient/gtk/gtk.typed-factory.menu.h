@@ -70,7 +70,12 @@ static inline bool rr_gtk_typed_factory_collect(
    rr_gtk_typed_factory_scan_t *scan=user;
    if(!f || !f->factory || !*f->factory) return true;
    const bool lv2=!g_strcmp0(f->plugin,"lv2");
-   if((scan->type==RR_AUDIO_PAGE_LV2)!=lv2) return true;
+   /* Gst pages accept both normal elements and GStreamer-wrapped LV2
+    * factories. Native LV2 pages accept LV2 only; GNU Radio uses its own
+    * block registry. Keep the two Add categories visually separate. */
+   if(scan->type==RR_AUDIO_PAGE_LV2 && !lv2) return true;
+   if(scan->type!=RR_AUDIO_PAGE_LV2 &&
+      scan->type!=RR_AUDIO_PAGE_GSTREAMER) return true;
    if(scan->rows->len>=4096) return false;
    rr_gtk_typed_factory_row_t *r=g_new0(rr_gtk_typed_factory_row_t,1);
    r->factory=g_strdup(f->factory);
@@ -219,21 +224,24 @@ static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
    GtkWidget *root=rr_gtk_graph_menu_category(menu,title);
    if(!rows) return 0;
    g_ptr_array_sort(rows,rr_gtk_typed_factory_order);
-   if(type==RR_AUDIO_PAGE_LV2) {
-      guint count=0;
+   if(type==RR_AUDIO_PAGE_LV2 || type==RR_AUDIO_PAGE_GSTREAMER) {
+      guint lv2_count=0;
       for(guint i=0;i<rows->len;i++) {
          const rr_gtk_typed_factory_row_t *r=g_ptr_array_index(rows,i);
-         if(!g_strcmp0(r->plugin,"lv2")) count++;
+         if(!g_strcmp0(r->plugin,"lv2")) lv2_count++;
       }
-      GtkWidget *browse=gtk_menu_item_new_with_label(count?"Browse / Search Effects...":"No installed effects discovered");
-      gtk_widget_set_sensitive(browse,count>0);
+      GtkWidget *lv2_menu=type==RR_AUDIO_PAGE_LV2?root:
+         rr_gtk_graph_menu_category(menu,"LV2");
+      GtkWidget *browse=gtk_menu_item_new_with_label(lv2_count?
+         "Browse / Search Effects...":"No installed LV2 effects discovered");
+      gtk_widget_set_sensitive(browse,lv2_count>0);
       rr_gtk_lv2_browser_t *b=g_new0(rr_gtk_lv2_browser_t,1);
       b->rows=g_ptr_array_ref(rows);
       b->activate=activate;
       g_object_set_data_full(G_OBJECT(browse),"rr-lv2-browser",b,rr_gtk_lv2_browser_free);
       g_signal_connect(browse,"activate",G_CALLBACK(rr_gtk_lv2_browse),b);
-      gtk_menu_shell_append(GTK_MENU_SHELL(root),browse);
-      return count;
+      gtk_menu_shell_append(GTK_MENU_SHELL(lv2_menu),browse);
+      if(type==RR_AUDIO_PAGE_LV2) return lv2_count;
    }
    GHashTable *categories=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    guint count=0;
@@ -1024,7 +1032,8 @@ static inline char *rr_gtk_typed_page_factory_insert(
    if(!page || !factory || !*factory || !provider ||
       (type!=RR_AUDIO_PAGE_GSTREAMER && type!=RR_AUDIO_PAGE_LV2 &&
        type!=RR_AUDIO_PAGE_GNURADIO) ||
-      (type==RR_AUDIO_PAGE_GSTREAMER && strcmp(provider,"gst")) ||
+      (type==RR_AUDIO_PAGE_GSTREAMER &&
+       strcmp(provider,"gst") && strcmp(provider,"lv2")) ||
       (type==RR_AUDIO_PAGE_LV2 && strcmp(provider,"lv2")) ||
       (type==RR_AUDIO_PAGE_GNURADIO && strcmp(provider,"gr"))) {
       if(error && capacity) g_strlcpy(error,"Factory/page domain mismatch",capacity);
