@@ -1951,7 +1951,15 @@ static cairo_surface_t *map_wms_decode_png(GBytes *bytes) {
    gsize length=0;
    const guchar *p=g_bytes_get_data(bytes,&length);
    if(!p || length<32 || length>8u*1024u*1024u ||
-      memcmp(p,(const guint8[]){0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a},8))return NULL;
+      memcmp(p,(const guint8[]){0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a},8) ||
+      memcmp(p+12,"IHDR",4))return NULL;
+   /* Reject decompression bombs before any pixel allocation. The GetMap
+    * request requires exactly 1024 x 512; no arbitrary raster sizes. */
+   guint32 image_w=((guint32)p[16]<<24)|((guint32)p[17]<<16)|
+                   ((guint32)p[18]<<8)|p[19];
+   guint32 image_h=((guint32)p[20]<<24)|((guint32)p[21]<<16)|
+                   ((guint32)p[22]<<8)|p[23];
+   if(image_w!=1024 || image_h!=512)return NULL;
    GError *error=NULL;
    GdkPixbufLoader *loader=gdk_pixbuf_loader_new_with_type("png",&error);
    if(!loader){g_clear_error(&error);return NULL;}
@@ -6561,7 +6569,7 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    v->layer_list=NULL;
    v->alerts_status=NULL;
    v->metar_status=NULL;
-   v->wms_status[0]=v->wms_status[1]=NULL;
+   for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
 }
 static void map_layers_panel_resize(MapView *v) {
    if(!v->layers_window || !v->layers_scroll || !v->layer_list)return;
