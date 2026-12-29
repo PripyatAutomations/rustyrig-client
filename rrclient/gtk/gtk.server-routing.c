@@ -9562,6 +9562,14 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       gtk_widget_set_hexpand(help,FALSE);
       gtk_grid_attach(GTK_GRID(grid),help,0,6,2,1);
    }
+   GtkWidget *secure_messages=gtk_check_button_new_with_label(
+      "Secure messages (signed + end-to-end encrypted)");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(secure_messages),binding.secure);
+   gtk_widget_set_tooltip_text(secure_messages,
+      "Encrypt MESSAGE/RPC payloads to the selected server's verified "
+      "X25519 key. If encryption cannot be established, refuse delivery; "
+      "this does not encrypt the separate PCM transport.");
+   gtk_grid_attach(GTK_GRID(grid),secure_messages,0,paired?7:3,2,1);
    GtkWidget *note=gtk_label_new(
       "Pairing requires an authorized editor on BOTH hosts. "
       "On the other rrserver, open Remote Routing, acquire its graph edit "
@@ -9576,7 +9584,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    gtk_label_set_max_width_chars(GTK_LABEL(note),48);
    gtk_widget_set_halign(note,GTK_ALIGN_START);
    gtk_widget_set_hexpand(note,FALSE);
-   gtk_grid_attach(GTK_GRID(grid),note,0,paired?7:3,2,1);
+   gtk_grid_attach(GTK_GRID(grid),note,0,paired?8:4,2,1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
                       grid,TRUE,TRUE,0);
    gtk_widget_show_all(grid);
@@ -9640,6 +9648,13 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
             "Invalid audio profile or PCM bandwidth not accepted. "
             "LQ uses 16 kHz mono; HQ uses 44.1/48 kHz mono or stereo.");
       }
+      if(valid && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(secure_messages))) {
+         const size_t len=strlen(next.state);
+         const char marker[]="|secure";
+         if(len+sizeof(marker)>sizeof(next.state))valid=FALSE;
+         else memcpy(next.state+len,marker,sizeof(marker));
+      }
+      if(valid)valid=rr_audio_route_message_trunk_config(&next,NULL,NULL);
       if(valid) {
          *node=next;success=TRUE;
          break;
