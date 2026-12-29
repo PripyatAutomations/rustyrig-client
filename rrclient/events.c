@@ -16,6 +16,7 @@
 #include <glib.h>
 #include <gio/gio.h>
 #include <rrclient/satellite.events.h>
+#include <rrclient/notification.events.h>
 #include <librustyaxe/core.h>
 #include <librustyui/tui.h>
 #include <librrprotocol/rrprotocol.h>
@@ -2664,6 +2665,59 @@ static void rrclient_handle_roomvoice(const char *event, const char *data,
 }
 
 
+
+/* Core-owned desktop notification presenter: GTK and TUI both use it.
+ * No script strings are passed through a shell. Rate limiting limits
+ * accidental notification storms without affecting bus event delivery. */
+static gboolean rrclient_desktop_notify(const char *title,const char *body,
+                                        const char *identity) {
+   static gint64 window_start_us=0;
+   static guint sent_in_window=0;
+   const gint64 now=g_get_monotonic_time();
+   if(now-window_start_us>60*G_TIME_SPAN_SECOND) {
+      window_start_us=now;sent_in_window=0;
+   }
+   if(sent_in_window>=12)return FALSE;
+   sent_in_window++;
+   GApplication *app=g_application_get_default();
+   if(app && g_application_get_is_registered(app) &&
+      g_application_get_application_id(app)) {
+      GNotification *notification=g_notification_new(title);
+      g_notification_set_body(notification,body);
+      g_application_send_notification(app,identity && *identity?identity:NULL,
+                                      notification);
+      g_object_unref(notification);
+      return TRUE;
+   }
+   if(g_find_program_in_path("notify-send")) {
+      const gchar *argv[]={"notify-send","--app-name=RustyRig",
+                           "--icon=dialog-information",title,body,NULL};
+      GError *error=NULL;
+      GSubprocess *proc=g_subprocess_newv(argv,G_SUBPROCESS_FLAGS_NONE,&error);
+      if(proc)g_object_unref(proc);
+      g_clear_error(&error);
+      return proc!=NULL;
+   }
+   return FALSE;
+}
+static void rrclient_desktop_notification_request(const char *event,
+            const char *data,rrconn_t *connection,void *unused) {
+   (void)event;(void)connection;(void)unused;
+   if(!data || strlen(data)>4096)return;
+   dict *d=json2dict(data);
+   if(!d)return;
+   const char *title=dict_get(d,"title","");
+   const char *body=dict_get(d,"body","");
+   const char *id=dict_get(d,"id","");
+   if(*title && *body && g_utf8_validate(title,-1,NULL) &&
+      g_utf8_validate(body,-1,NULL) &&
+      strlen(title)<=160 && strlen(body)<=1024 &&
+      strlen(id)<=80) {
+      (void)rrclient_desktop_notify(title,body,id);
+   }
+   dict_free(d);
+}
+
 /* Builtin subscriber to satellite.pass.alert. The producer is headless as
  * far as presentation is concerned; scripts receive the same bus event.
  * No radio CAT, PTT or rig selection happens here. */
@@ -2693,23 +2747,9 @@ static void rrclient_satellite_pass_alert_builtin(const char *event,
    ui_print(NULL,"Satellite pass: %s — %s",title,body);
    const rr_frontend_ops_t *ops=frontend_ops();
    if(ops && ops->bell)ops->bell();
-   GApplication *app=g_application_get_default();
-   if(app && g_application_get_is_registered(app) &&
-      g_application_get_application_id(app)) {
-      GNotification *notification=g_notification_new(title);
-      g_notification_set_body(notification,body);
-      gchar *key=g_strdup_printf("rustyrig-satellite-%s",norad);
-      g_application_send_notification(app,key,notification);
-      g_free(key);g_object_unref(notification);
-   } else if(g_find_program_in_path("notify-send")) {
-      /* Detached and non-blocking. No shell invocation or popup dialog. */
-      const gchar *argv[]={"notify-send","--app-name=RustyRig",
-                            "--icon=satellite",title,body,NULL};
-      GError *error=NULL;
-      GSubprocess *proc=g_subprocess_newv(argv,G_SUBPROCESS_FLAGS_NONE,&error);
-      if(proc)g_object_unref(proc);
-      g_clear_error(&error);
-   }
+   gchar *key=g_strdup_printf("rustyrig-satellite-%s",norad);
+   (void)rrclient_desktop_notify(title,body,key);
+   g_free(key);
    g_free(title);g_free(body);g_free(time);
    if(dt)g_date_time_unref(dt);
    dict_free(d);
@@ -2721,6 +2761,8 @@ void rrclient_register_events(void) {
    event_on_domain_token(RRCLIENT_LOCATOR_REQUEST_EVENT, locator_snapshot_core, NULL, "core");
    event_on_domain_token(RRCLIENT_SATELLITE_PASS_ALERT_EVENT,
                          rrclient_satellite_pass_alert_builtin,NULL,"core");
+   event_on_domain_token(RRCLIENT_DESKTOP_NOTIFICATION_EVENT,
+                         rrclient_desktop_notification_request,NULL,"core");
    event_on_domain_token("client.estop.send-request", rrclient_estop_core, NULL, "core");
    rr_event_token_t link_token = event_on_message_domain_token(RRCLIENT_UI_CHAT_LINK_EVENT, rrclient_ui_chat_link_join, NULL, "core");
 
