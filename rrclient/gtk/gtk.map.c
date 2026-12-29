@@ -118,7 +118,13 @@ typedef struct {
    gboolean legend_visible;
    gboolean spots_use_utc; /* Display preference only; SQLite timestamps stay UTC. */
    GtkWidget *legend_quick_toggle, *legend_settings_toggle;
-   GtkWidget *measure_toggle, *measure_panel, *measure_status;
+   GtkWidget *measure_toggle, *measure_panel, *measure_status, *measure_list;
+   GtkListStore *measure_store;
+   gboolean measure_list_updating;
+   double measure_context_lat, measure_context_lon;
+   gint measure_context_segment, measure_context_point;
+   gint measure_last_added; /* undo the second single-click preceding a double-click */
+   double measure_last_x, measure_last_y;
    guint measure_mode; /* 0: rhumb/straight, 1: short great-circle, 2: long */
    gboolean measure_metric; /* Global distance preference: miles by default. */
    guint measure_points;
