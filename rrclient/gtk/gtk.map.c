@@ -1544,9 +1544,11 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
           h * v->zoom * lat_step / 180. >= 18. * v->label_scale) {
          map_source(cr, v->palette.grid_text, .66);
          cairo_set_font_size(cr, map_label_font(v, 9.));
-         unsigned labels = 0;
-         for (unsigned row = 0; row < (unsigned)(180. / lat_step) && labels < 180; row++) {
-            for (unsigned col = 0; col < (unsigned)(360. / lon_step) && labels < 180; col++) {
+         /* Pixel spacing and viewport clipping bound visible labels.
+          * A global 180-label cap exhausted southern rows first and
+          * incorrectly left northern map regions unlabeled. */
+         for (unsigned row = 0; row < (unsigned)(180. / lat_step); row++) {
+            for (unsigned col = 0; col < (unsigned)(360. / lon_step); col++) {
                double lon = -180. + (col + .5) * lon_step;
                double lat = -90. + (row + .5) * lat_step, x, y;
                project(v, lon, lat, w, h, &x, &y);
@@ -1562,7 +1564,6 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                }
                cairo_move_to(cr, x - 10, y);
                cairo_show_text(cr, grid_name);
-               labels++;
             }
          }
       }
