@@ -5326,9 +5326,14 @@ void rr_gtk_map_show(void) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(mode),0);
    g_signal_connect(mode,"changed",G_CALLBACK(map_measure_mode_changed),v);
    gtk_box_pack_start(GTK_BOX(measure_panel),mode,FALSE,FALSE,0);
-   GtkWidget *status=gtk_label_new("Click map to select start point");
+   GtkWidget *status=gtk_label_new("Click map to add points");
    v->measure_status=status;
    gtk_label_set_xalign(GTK_LABEL(status),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(status),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(status),42);
+   gtk_widget_set_tooltip_text(status,
+      "Click to append a waypoint. Drag a waypoint to reposition it; "
+      "right-click a waypoint to remove it. Stop keeps the line on the map.");
    gtk_box_pack_start(GTK_BOX(measure_panel),status,FALSE,FALSE,0);
    GtkWidget *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
    GtkWidget *clear=gtk_button_new_with_label("Clear");
