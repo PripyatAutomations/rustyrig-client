@@ -3881,6 +3881,169 @@ static gchar *map_quakes_cache_path(void) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
                            "usgs-quakes-day.geojson",NULL);
 }
+
+/* POTA activator positions are approximate PARK locations, not operator GPS.
+ * The source is keyless but unofficial: respect a 5-minute request floor. */
+static gchar *map_pota_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                           "pota-activators.json",NULL);
+}
+typedef struct {
+   gchar *body;
+   gboolean cached;
+   gint64 timestamp;
+} MapPotaJob;
+static void map_pota_job_free(gpointer data) {
+   MapPotaJob *job=data;
+   g_free(job->body);g_free(job);
+}
+static void map_pota_worker(GTask *task,gpointer object,gpointer user,
+                            GCancellable *cancel) {
+   (void)object;(void)cancel;
+   MapPotaJob *job=user;
+   if(job->cached) {
+      gchar *path=map_pota_cache_path();
+      GStatBuf info={0};
+      if(g_stat(path,&info)==0 && info.st_size>=2 &&
+         info.st_size<=2*1024*1024 &&
+         g_file_get_contents(path,&job->body,NULL,NULL))
+         job->timestamp=info.st_mtime;
+      g_free(path);
+   }
+   rr_map_pota_t *result=job->body?
+      rr_map_pota_parse(job->body,strlen(job->body),(gint64)time(NULL)):NULL;
+   if(result && !job->cached) {
+      gchar *path=map_pota_cache_path();
+      gchar *directory=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(directory,0700)==0)
+         (void)g_file_set_contents_full(path,job->body,-1,
+                G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(directory);g_free(path);
+   }
+   g_task_return_pointer(task,result,(GDestroyNotify)rr_map_pota_free);
+}
+static void map_pota_parsed(GObject *object,GAsyncResult *result,gpointer user) {
+   (void)object;(void)user;
+   MapPotaJob *job=g_task_get_task_data(G_TASK(result));
+   rr_map_pota_t *snapshot=g_task_propagate_pointer(G_TASK(result),NULL);
+   if(!job->cached)map_view.pota_fetching=FALSE;
+   if(map_view.pota_stopping ||
+      (job->cached && map_view.pota_updated>=job->timestamp)) {
+      rr_map_pota_free(snapshot);
+      return;
+   }
+   if(snapshot) {
+      rr_map_pota_free(map_view.pota_snapshot);
+      map_view.pota_snapshot=snapshot;
+      map_view.pota_updated=job->cached?job->timestamp:(gint64)time(NULL);
+      if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+   }
+}
+static void map_pota_received(GObject *source,GAsyncResult *result,gpointer user) {
+   (void)user;
+   gchar *body=NULL,*errors=NULL;
+   GError *error=NULL;
+   const gboolean ok=g_subprocess_communicate_utf8_finish(
+       G_SUBPROCESS(source),result,&body,&errors,&error);
+   if(!map_view.pota_stopping && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(source)) &&
+      body && strlen(body)<=2*1024*1024) {
+      MapPotaJob *job=g_new0(MapPotaJob,1);
+      job->body=g_steal_pointer(&body);
+      GTask *task=g_task_new(NULL,NULL,map_pota_parsed,NULL);
+      g_task_set_task_data(task,job,map_pota_job_free);
+      g_task_run_in_thread(task,map_pota_worker);
+      g_object_unref(task);
+   } else {
+      map_view.pota_fetching=FALSE;
+      g_debug("map: POTA spots unavailable: %s",
+              error?error->message:errors?errors:"empty response");
+   }
+   g_free(body);g_free(errors);g_clear_error(&error);
+}
+static gboolean map_pota_refresh(gpointer user) {
+   (void)user;
+   MapView *v=&map_view;
+   if(!v->layer_visible[MAP_POTA] || v->pota_stopping ||
+      v->pota_fetching)return G_SOURCE_CONTINUE;
+   const gint64 now=(gint64)time(NULL);
+   const gint64 interval=MAX((gint64)300,
+                           (gint64)v->layer_refresh_min[MAP_POTA]*60);
+   if((v->pota_attempt && now-v->pota_attempt<interval) ||
+      (v->pota_updated && now-v->pota_updated<interval))
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const gchar *const argv[]={"curl","--fail","--silent","--show-error",
+       "--location","--proto","=https","--proto-redir","=https",
+       "--max-time","20","--max-filesize","2097152",
+       "--header","Accept: application/json",
+       "--header","User-Agent: RustyRig/1.2.1",
+       "https://api.pota.app/spot/activator",NULL};
+   GError *error=NULL;
+   GSubprocess *process=g_subprocess_newv(argv,
+       G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   if(process) {
+      v->pota_attempt=now;v->pota_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(process,NULL,NULL,map_pota_received,NULL);
+      g_object_unref(process);
+   } else {
+      v->pota_attempt=now;
+      g_debug("map: POTA request failed: %s",
+              error?error->message:"unknown");
+      g_clear_error(&error);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void map_pota_load_cache(void) {
+   MapPotaJob *job=g_new0(MapPotaJob,1);
+   job->cached=TRUE;
+   GTask *task=g_task_new(NULL,NULL,map_pota_parsed,NULL);
+   g_task_set_task_data(task,job,map_pota_job_free);
+   g_task_run_in_thread(task,map_pota_worker);
+   g_object_unref(task);
+}
+static void map_pota_draw(MapView *v,cairo_t *cr,int width,int height) {
+   const gint64 now=(gint64)time(NULL);
+   if(!v->pota_snapshot || !v->pota_updated ||
+      now-v->pota_updated>900)return;
+   cairo_save(cr);
+   guint drawn=0;
+   GHashTable *occupied=g_hash_table_new(g_direct_hash,g_direct_equal);
+   const guint spacing=v->zoom<3.?58:38;
+   for(guint i=0;i<v->pota_snapshot->spots->len && drawn<320;i++) {
+      const rr_map_pota_spot_t *spot=&g_array_index(
+          v->pota_snapshot->spots,rr_map_pota_spot_t,i);
+      if(now>spot->expires_at || now-spot->observed_at>3600)continue;
+      double x,y;
+      project(v,spot->longitude,spot->latitude,width,height,&x,&y);
+      const double period=width*v->zoom;
+      if(period>0.)x+=round((width*.5-x)/period)*period;
+      if(x< -24. || x>width+24. || y< -24. || y>height+24.)continue;
+      guint col=(guint)MAX(0.,floor((x+24.)/spacing));
+      guint row=(guint)MAX(0.,floor((y+24.)/spacing));
+      guint key=row*65536u+col+1u;
+      if(g_hash_table_contains(occupied,GUINT_TO_POINTER(key)))continue;
+      g_hash_table_add(occupied,GUINT_TO_POINTER(key));
+      double radius=6.*map_marker_draw_scale(v);
+      cairo_rectangle(cr,x-radius,y-radius,radius*2.,radius*2.);
+      cairo_set_source_rgba(cr,.11,.52,.29,.96);
+      cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,.95,.91,.54,.95);
+      cairo_set_line_width(cr,1.2);cairo_stroke(cr);
+      cairo_set_source_rgba(cr,1.,1.,.92,.97);
+      cairo_set_font_size(cr,map_label_font(v,9.));
+      cairo_move_to(cr,x-radius*.48,y+radius*.45);
+      cairo_show_text(cr,"P");
+      if(v->zoom>=2.5) {
+         cairo_move_to(cr,x+radius+4.,y-radius*.2);
+         cairo_show_text(cr,spot->call);
+      }
+      drawn++;
+   }
+   g_hash_table_unref(occupied);
+   cairo_restore(cr);
+}
+
 static void map_quakes_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->quakes_snapshot || !v->quakes_updated ||
       (gint64)time(NULL)-v->quakes_updated>7200)return;
@@ -4305,6 +4468,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_SEA_TEMP_POINTS) map_sea_points_draw(v,cr,w,h);
    if (v->active_layer == MAP_LAND_TEMP) map_land_temperature_draw(v,cr,w,h);
    if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
+   if (v->active_layer == MAP_POTA) map_pota_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
@@ -8236,6 +8400,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_sea_points_refresh(NULL);
    if(id==MAP_USGS_QUAKES && !previous && map_view.layer_visible[id])
       (void)map_quakes_refresh(NULL);
+   if(id==MAP_POTA && !previous && map_view.layer_visible[id])
+      (void)map_pota_refresh(NULL);
    if(id==MAP_SATELLITES && !previous && map_view.layer_visible[id]) {
       (void)map_tle_refresh(NULL);
       (void)map_iss_refresh(NULL);
@@ -8817,6 +8983,9 @@ void rr_gtk_map_init(void) {
    map_sea_points_load_cache(v);
    v->sea_points_tick=g_timeout_add_seconds(60,map_sea_points_refresh,NULL);
    (void)map_sea_points_refresh(NULL);
+   map_pota_load_cache();
+   v->pota_timer=g_timeout_add_seconds(60,map_pota_refresh,NULL);
+   (void)map_pota_refresh(NULL);
    map_quakes_load_cache();
    v->quakes_timer=g_timeout_add_seconds(60,map_quakes_refresh,NULL);
    (void)map_quakes_refresh(NULL);
@@ -9852,6 +10021,9 @@ void rr_gtk_map_shutdown(void) {
    v->sea_points_stopping=TRUE;
    if(v->sea_points_tick){g_source_remove(v->sea_points_tick);v->sea_points_tick=0;}
    if(v->sea_points){g_array_unref(v->sea_points);v->sea_points=NULL;}
+   v->pota_stopping=TRUE;
+   if(v->pota_timer){g_source_remove(v->pota_timer);v->pota_timer=0;}
+   rr_map_pota_free(v->pota_snapshot);v->pota_snapshot=NULL;
    v->quakes_stopping=TRUE;
    if(v->quakes_timer){g_source_remove(v->quakes_timer);v->quakes_timer=0;}
    rr_map_quakes_free(v->quakes_snapshot);
