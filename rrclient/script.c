@@ -2894,6 +2894,8 @@ static rrs_value_t *native_routing_logic(rrs_vm_t *vm, int argc, const rrs_value
       gate_view_t *b = NULL;
       if (!strcmp(kind, "TRUE") || !strcmp(kind, "FALSE")) {
          b = rr_logic_add(RR_GATE_AND, 0, true, !strcmp(kind, "TRUE"));
+      } else if(!strcmp(kind,"SLEW")) {
+         b = rr_logic_add_slew();
       } else {
          rr_gate_kind_t gate;
          if (!rr_gate_kind_parse(kind, &gate)) {
@@ -2907,6 +2909,19 @@ static rrs_value_t *native_routing_logic(rrs_vm_t *vm, int argc, const rrs_value
          return NULL;
       }
       return rrs_string(b->id);
+   }
+   if(op==13) {
+      /* routing.logic.slew(id, rise_ms, fall_ms) updates the SAME
+       * persisted node that the GTK Properties dialog edits. */
+      double rise=0.,fall=0.;
+      if(argc!=3 || rrs_value_type(args[0])!=RRS_STRING ||
+         !native_routing_number(args[1],&rise) ||
+         !native_routing_number(args[2],&fall)) {
+         rrs_vm_raise(vm,"routing.logic.slew(id, rise_ms, fall_ms)");
+         return NULL;
+      }
+      return rrs_boolean(rr_logic_slew_timings(rrs_value_string(args[0]),
+                                                rise,fall));
    }
    if (op == 2 || op == 3) {
       /* routing.logic.connect(from, to, input_pin_number) */
@@ -2951,6 +2966,7 @@ static rrs_value_t *native_routing_logic(rrs_vm_t *vm, int argc, const rrs_value
             rrs_value_free(v);
             const char *kind = b->note       ? "NOTE"
                                : b->sign     ? "SIGN"
+                               : b->slew     ? "SLEW"
                                : b->timer    ? "TIMER"
                                : b->constant ? (b->level ? "TRUE" : "FALSE")
                                              : rr_gate_kind_name(b->kind);
@@ -3686,6 +3702,7 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "routing.logic.connect_ports", native_routing_logic, GINT_TO_POINTER(10)) &&
           rrs_vm_register_native(vm, "routing.logic.disconnect_ports", native_routing_logic, GINT_TO_POINTER(11)) &&
           rrs_vm_register_native(vm, "routing.logic.configure", native_routing_logic, GINT_TO_POINTER(12)) &&
+          rrs_vm_register_native(vm, "routing.logic.slew", native_routing_logic, GINT_TO_POINTER(13)) &&
           rrs_vm_register_native(vm, "routing.annotation.list", native_routing_annotation, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.annotation.get", native_routing_annotation, GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm, "routing.annotation.create", native_routing_annotation, GINT_TO_POINTER(3)) &&
