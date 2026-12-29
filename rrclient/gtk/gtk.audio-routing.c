@@ -25880,7 +25880,8 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
  * before the regular logic/PCM handler can treat a click as blank canvas. */
 static char routing_typed_selected[RR_COMPOUND_NAME_MAX];
 static char routing_typed_drag[RR_COMPOUND_NAME_MAX];
-static double routing_typed_drag_dx,routing_typed_drag_dy;
+static double routing_typed_pointer_x,routing_typed_pointer_y;
+static double routing_typed_origin_x,routing_typed_origin_y;
 static gboolean routing_typed_drag_moved;
 static gboolean routing_typed_block_press(GdkEventButton *event) {
    if(!event || event->type!=GDK_BUTTON_PRESS ||
@@ -25903,8 +25904,10 @@ static gboolean routing_typed_block_press(GdkEventButton *event) {
    }
    g_strlcpy(routing_typed_selected,hit,sizeof(routing_typed_selected));
    g_strlcpy(routing_typed_drag,hit,sizeof(routing_typed_drag));
-   routing_typed_drag_dx=x-nx;
-   routing_typed_drag_dy=y-ny;
+   routing_typed_pointer_x=x;
+   routing_typed_pointer_y=y;
+   routing_typed_origin_x=nx;
+   routing_typed_origin_y=ny;
    routing_typed_drag_moved=FALSE;
    if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
    return TRUE;
@@ -25923,11 +25926,14 @@ static gboolean routing_typed_block_motion(GdkEventMotion *event) {
       routing_typed_drag[0]=0;
       return TRUE;
    }
+   if(hypot(x-routing_typed_pointer_x,y-routing_typed_pointer_y)<2. &&
+      !routing_typed_drag_moved) return TRUE;
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
    char reason[256]={0};
    char *updated=rr_gtk_typed_page_block_position(
       saved,page,type,routing_typed_drag,
-      x-routing_typed_drag_dx,y-routing_typed_drag_dy,
+      routing_typed_origin_x+x-routing_typed_pointer_x,
+      routing_typed_origin_y+y-routing_typed_pointer_y,
       reason,sizeof(reason));
    g_free(saved);
    if(updated) {
