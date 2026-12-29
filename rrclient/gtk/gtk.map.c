@@ -1438,7 +1438,6 @@ static void map_drap_load_cache(MapView *v) {
 /* Public active alerts are GeoJSON FeatureCollections. The headless parser
  * is shared with future server/TUI views; GTK only owns Cairo rendering. */
 #define MAP_NWS_URL "https://api.weather.gov/alerts/active"
-#define MAP_NWS_MAX_BYTES (8u * 1024u * 1024u)
 static gchar *map_alerts_cache_path(void) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
                            "nws-active-alerts.geojson",NULL);
