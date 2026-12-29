@@ -2028,6 +2028,8 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             guint k=0;
             for(;k<count;k++)
                if(!strcmp(sources[k].id,origin->id) ||
+                  (origin->receiver_url[0] &&
+                   !strcmp(sources[k].id,origin->receiver_url)) ||
                   (origin->stream_profile[0] && origin->stream_room[0] &&
                    !strcmp(sources[k].profile,origin->stream_profile) &&
                    !strcmp(sources[k].room,origin->stream_room)))break;
