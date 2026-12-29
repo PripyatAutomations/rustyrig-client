@@ -158,6 +158,7 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM observations") == 0);
    rr_map_store_close(&map);
    /* A separate spots DB survives close/reopen, including protected records. */
+   assert(rr_map_store_open(&map, argv[1]));
    assert(rr_map_spot_add(&map, "restored", "ft8", "K3SAVE", "FN31",
                           14074000, "CQ K3SAVE FN31", 1733000400));
    assert(rr_map_observation_add(&map, "restored", "ft8", 14074000,
@@ -198,7 +199,7 @@ int main(int argc, char **argv) {
    assert(rr_map_callsign_note_set(&map, "K3SAVE", ""));
    assert(!rr_map_callsign_note_get(&map, "K3SAVE"));
    rr_map_store_close(&map);
-   /* Retention caps still bound each session. */
+   /* Retention caps still bound persistent history. */
    assert(rr_map_store_open(&map, argv[1]));
    /* Count cap keeps the most recent rows, not the first inserted ones. */
    assert(sqlite3_exec(map.spots,
