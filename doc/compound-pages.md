@@ -19,9 +19,11 @@ rather than retain alternate legacy execution paths indefinitely.
 The native LV2 editor currently accepts a canonical URI and requires an
 explicit 16/44.1/48 kHz PCM rate. Installed URIs can be listed with
 `rrlv2dsp --list` (normally installed alongside `fwdsp`). This initial
-native worker runs **one mono effect per IC** and scalar control ports
-only. Multi-effect chains, LV2 Atom/MIDI features, stereo, native plugin
-discovery in the UI, and remote/server worker activation are unfinished.
+native worker runs up to **16 serial mono effects per IC**, and each
+effect can expose scalar control ports. The compiler follows graph wires,
+not placement order, and rejects cycles, branches and disconnected effects.
+LV2 Atom/MIDI features, stereo, native plugin discovery in the UI, and
+remote/server worker activation remain unfinished.
 Unsupported plugins fail before READY; no hidden GStreamer fallback occurs.
 
 The exact shared DSP subprocess framing, modem fd contract and server
@@ -35,10 +37,10 @@ The local client already has an IC PCM runtime in `rrclient/ic.runtime.c`.
 For *linear mono* S16LE definitions with exactly one public input and output,
 it compiles the saved definition to a native-clock fwdsp worker. GStreamer
 pages can contain both `gst:` elements and LV2 elements identified by their
-**GStreamer factory names** (`lv2:`); existing LV2-only pages follow the
-same worker recipe. GNU Radio, multi-output/tap pipelines, and arbitrary
-branched GStreamer pages are not executable through this conservative
-worker recipe yet. Only explicitly saved Routing cables become audio routes.
+**GStreamer factory names** (`lv2:`). Native LV2 pages compile
+independently to `rrlv2dsp` using canonical LV2 URIs. GNU Radio,
+multi-output/tap pipelines, and branched GStreamer pages are not executable
+through this conservative fwdsp recipe yet. Only explicitly saved Routing cables become audio routes.
 
 The worker receives one bounded silent 20 ms frame after startup, before
 the READY check, to let a live appsrc complete asynchronous PLAYING.
