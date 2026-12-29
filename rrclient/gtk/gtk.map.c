@@ -2348,7 +2348,7 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
    cairo_move_to(cr, x + 11., y + 21.);
    cairo_show_text(cr, "Map legend");
    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-   cairo_set_font_size(cr, 11.);
+   cairo_set_font_size(cr, 12.);
    for (guint i = 0; i < G_N_ELEMENTS(map_band_colors); i++) {
       double px = x + 12. + (i / 9) * 82., py = y + 41. + (i % 9) * 17.;
       GdkRGBA color;
@@ -2371,7 +2371,7 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
       MAP_SHAPE_CIRCLE,MAP_SHAPE_SQUARE,MAP_SHAPE_STAR,
       MAP_SHAPE_TRIANGLE,MAP_SHAPE_DIAMOND,MAP_SHAPE_HEXAGON
    };
-   cairo_set_font_size(cr,10.);
+   cairo_set_font_size(cr,11.);
    for(unsigned i=0;i<G_N_ELEMENTS(mode_shapes);i++) {
       const double px=x+17.+(i/3)*119., py=y+199.+(i%3)*16.;
       cairo_set_source_rgb(cr,.90,.92,.96);
@@ -2379,7 +2379,7 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
       cairo_move_to(cr,px+10.,py);
       cairo_show_text(cr,mode_labels[i]);
    }
-   cairo_set_font_size(cr,10.);
+   cairo_set_font_size(cr,11.);
    const double marks_y=y+257.;
    GdkRGBA watch=map_rgb(1.,.43,.12),own=map_rgb(1.,.87,.13);
    for(unsigned i=0;i<2;i++) {
@@ -4441,14 +4441,17 @@ static void map_filters_popup_size(GtkWidget *popover,gpointer scroll_widget) {
       gdk_display_get_primary_monitor(display);
    GdkRectangle work={0,0,800,700};
    if(monitor)gdk_monitor_get_workarea(monitor,&work);
-   const gint width=MIN(MAX(240,work.width-48),root?280:440);
-   const gint desired_height=root?230:
-      !strcmp(page,"layers")?510:
-      !strcmp(page,"appearance")?270:
-      !strcmp(page,"data")?240:230;
-   const gint height=MIN(MAX(170,work.height-120),desired_height);
-   /* Fixed logical popup width prevents GTK from making its scroller as
-    * wide as all the layer controls' minimum requisitions. */
+   const gint width=MIN(MAX(240,work.width-48),root?300:440);
+   const gint available_height=MAX(170,work.height-120);
+   const gint ceiling=MIN(available_height,root?420:520);
+   gint minimum=0,natural=0;
+   /* A GtkStack does not keep all pages mapped; ask the selected child for
+    * its natural height instead of allocating a fixed-height popover to
+    * every settings submenu. Only long lists should need vertical scroll. */
+   GtkWidget *visible=stack?gtk_stack_get_visible_child(stack):NULL;
+   if(visible)gtk_widget_get_preferred_height(visible,&minimum,&natural);
+   const gint desired=MAX(minimum,natural)+12;
+   const gint height=MIN(ceiling,MAX(1,desired));
    gtk_widget_set_size_request(scroll,width,height);
 }
 static void map_settings_visible_changed(GObject *stack,GParamSpec *pspec,
@@ -4704,9 +4707,13 @@ void rr_gtk_map_show(void) {
    GtkWidget *filters_scroll=gtk_scrolled_window_new(NULL,NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(filters_scroll),
       GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_overlay_scrolling(
+      GTK_SCROLLED_WINDOW(filters_scroll),TRUE);
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(filters_scroll),FALSE);
    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(filters_scroll),1);
    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(filters_scroll),FALSE);
+   /* The scroller itself owns the maximum extent; no horizontal adjustments
+    * can become visible even when themes increase control minimum widths. */
    gtk_container_add(GTK_CONTAINER(filters_scroll),settings_stack);
    gtk_container_add(GTK_CONTAINER(filters_popover),filters_scroll);
    g_object_set_data(G_OBJECT(filters_scroll),"map-settings-stack",settings_stack);
