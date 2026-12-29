@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <glib.h>
 #include <rrclient/control.graph.h>
+#include <rrpb/logic.signal.h>
 #include <librustyaxe/patchbay.pages.h>
 #include <librustyui/action.h>
 #define MAX_UI_GATES RR_CONTROL_MAX_GATES
@@ -59,6 +60,11 @@ void rr_logic_model_init(void);
 bool rr_logic_module_reload(char **error);
 /* Thread-safe UI entry: queue reload on core, then retry after TX release. */
 bool rr_logic_module_reload_request(void);
+/* Generation-pinned typed execution for the existing gate.N instances.
+ * The caller owns per-instance fade state; missing modules fail closed. */
+bool rr_logic_signal_process(const char *gate_id,
+    const rrpb_logic_signal_input *in, rrpb_logic_signal_output *out,
+    rrpb_logic_signal_ramp *ramp, uint32_t fade_frames);
 /* Borrowed owner-thread-only action registry. GTK uses macro events instead. */
 rrui_actions_t *rr_logic_actions(void);
 void rr_logic_macro_register_events(void);
