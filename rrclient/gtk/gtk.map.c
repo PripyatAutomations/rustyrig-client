@@ -1780,7 +1780,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
  * Positions are only taken from confirmed stream-to-receiver metadata or
  * from a matching live remote-rig locator; never from this client's grid. */
 typedef struct {
-   char id[64], name[96];
+   char id[64], name[96], profile[128], room[128];
    double lat, lon;
    GdkRGBA color;
 } MapListeningSource;
@@ -1866,13 +1866,14 @@ static guint map_listening_sources(MapView *v,
       /* Multiple codec/transport nodes may refer to one receiver. */
       gboolean repeated=FALSE;
       for(guint k=0;k<count;k++)
-         if(fabs(items[k].lat-place.lat)<1.e-8 &&
-            fabs(items[k].lon-place.lon)<1.e-8 &&
-            node->rig[0] && !strcmp(items[k].name,node->rig))
+         if(!strcmp(items[k].profile,node->stream_profile) &&
+            !strcmp(items[k].room,node->stream_room))
             repeated=TRUE;
       if(repeated)continue;
       MapListeningSource *item=&items[count];
       g_strlcpy(item->id,node->id,sizeof(item->id));
+      g_strlcpy(item->profile,node->stream_profile,sizeof(item->profile));
+      g_strlcpy(item->room,node->stream_room,sizeof(item->room));
       g_strlcpy(item->name,name && *name?name:node->stream_room,
                 sizeof(item->name));
       item->lat=place.lat;
@@ -1905,7 +1906,11 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                map_listening_origin(graph,source);
             if(!origin)continue;
             guint k=0;
-            for(;k<count;k++)if(!strcmp(sources[k].id,origin->id))break;
+            for(;k<count;k++)
+               if(!strcmp(sources[k].id,origin->id) ||
+                  (origin->stream_profile[0] && origin->stream_room[0] &&
+                   !strcmp(sources[k].profile,origin->stream_profile) &&
+                   !strcmp(sources[k].room,origin->stream_room)))break;
             if(k==count)continue;
             const double lat=sqlite3_column_double(q,1);
             const double lon=sqlite3_column_double(q,2);
