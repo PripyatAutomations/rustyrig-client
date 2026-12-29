@@ -18,6 +18,7 @@
 #include <rrclient/modem.callsign.h>
 #include <rrclient/watch.h>
 #include <rrclient/database.h>
+#include <rrclient/cmd.h>
 #include <rrclient/vfo.snapshot.h>
 #include "gtk.audio-routing.h"
 #include <librustyaxe/core.h>
@@ -2746,8 +2747,11 @@ static void map_measure_units_changed(GtkComboBox *combo,gpointer user) {
    const gint index=gtk_combo_box_get_active(combo);
    if(index<0 || index>1)return;
    v->measure_metric=index==1;
-   (void)rrclient_database_setting_set("units.distance",
-                                       v->measure_metric?"metric":"miles");
+   const char *choice=v->measure_metric?"metric":"miles";
+   /* Update both the live global config and its persisted preference.
+    * Other clients of units.distance should see the change immediately. */
+   (void)cfg_set_value("units.distance",choice);
+   (void)rrclient_database_setting_set("units.distance",choice);
    map_measure_refresh(v);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
