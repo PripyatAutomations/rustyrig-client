@@ -785,6 +785,49 @@ gate_view_t *rr_logic_add_timer(unsigned mode, guint milliseconds, unsigned seco
    rr_logic_timer_start(id);
    return b;
 }
+gate_view_t *rr_logic_add_slew(void) {
+   rr_logic_model_init();
+   if(!rr_logic_model || !logic_slew_graph ||
+      rr_logic_block_count>=MAX_UI_GATES)return NULL;
+   char id[RR_CONTROL_NAME_LEN];
+   do {
+      g_snprintf(id,sizeof(id),"slew.%u",++rr_logic_serial);
+   } while(rr_logic_find(id));
+   if(!rrpb_slew_graph_add(logic_slew_graph,id,NULL))return NULL;
+   if(!rr_control_graph_source_add(rr_logic_model,id)) {
+      rrpb_slew_graph_remove(logic_slew_graph,id);
+      return NULL;
+   }
+   rr_control_graph_source_set_voltage(rr_logic_model,id,false,0.);
+   gate_view_t *b=&rr_logic_blocks[rr_logic_block_count++];
+   *b=(gate_view_t){.slew=TRUE,.inputs=1,
+       .slew_rise_ms=500.,.slew_fall_ms=500.,
+       .x=100.+(rr_logic_block_count%3)*240.,
+       .y=600.+(rr_logic_block_count/3)*165.};
+   g_strlcpy(b->id,id,sizeof(b->id));
+   rr_logic_save();
+   return b;
+}
+gboolean rr_logic_slew_timings(const char *id,double rise_ms,double fall_ms) {
+   gate_view_t *b=rr_logic_find(id);
+   if(!b || !b->slew || !logic_slew_graph ||
+      !isfinite(rise_ms) || !isfinite(fall_ms) ||
+      rise_ms<0. || fall_ms<0. ||
+      rise_ms>86400000. || fall_ms>86400000.)return FALSE;
+   rrpb_slew_view old={0};
+   if(!rrpb_slew_graph_get(logic_slew_graph,id,&old))return FALSE;
+   if(!rrpb_slew_graph_property(logic_slew_graph,id,"rise_ms",rise_ms))
+      return FALSE;
+   if(!rrpb_slew_graph_property(logic_slew_graph,id,"fall_ms",fall_ms)) {
+      rrpb_slew_graph_property(logic_slew_graph,id,"rise_ms",
+                               old.config.rise_ms);
+      return FALSE;
+   }
+   b->slew_rise_ms=rise_ms;
+   b->slew_fall_ms=fall_ms;
+   rr_logic_save();
+   return TRUE;
+}
 static gchar *logic_serialize(void) {
    GKeyFile *k = g_key_file_new();
    g_key_file_set_integer(k, "control", "version", 2);
@@ -804,10 +847,17 @@ static gchar *logic_serialize(void) {
       g_key_file_set_string(k, group, "id", rr_logic_blocks[i].id);
       g_key_file_set_string(k, group, "kind",
                             rr_logic_blocks[i].sign       ? "SIGN"
+                            : rr_logic_blocks[i].slew     ? "SLEW"
                             : rr_logic_blocks[i].timer    ? "TIMER"
                             : rr_logic_blocks[i].constant ? (rr_logic_blocks[i].level ? "TRUE" : "FALSE")
                                                           : rr_gate_kind_name(rr_logic_blocks[i].kind));
       g_key_file_set_integer(k, group, "inputs", (int)rr_logic_blocks[i].inputs);
+      if (rr_logic_blocks[i].slew) {
+         g_key_file_set_double(k,group,"slew_rise_ms",
+                                rr_logic_blocks[i].slew_rise_ms);
+         g_key_file_set_double(k,group,"slew_fall_ms",
+                                rr_logic_blocks[i].slew_fall_ms);
+      }
       if (rr_logic_blocks[i].timer) {
          g_key_file_set_integer(k, group, "timer_mode", (int)rr_logic_blocks[i].timer_mode);
          g_key_file_set_boolean(k, group, "timer_solar_dawn", rr_logic_blocks[i].timer_solar_dawn);
