@@ -11785,6 +11785,45 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       cairo_restore(cr);
    }
+   /* An outgoing gate-to-RX mixer wire is a real executable stream
+    * route. Draw it from the same DATA OUT socket as all other consumers. */
+   if(routing_logic_visible && graph_snapshot) {
+      cairo_save(cr);
+      cairo_set_line_width(cr,2.);
+      for(unsigned i=0;i<rr_logic_block_count;i++) {
+         const gate_view_t *gate=&rr_logic_blocks[i];
+         if(gate->constant || gate->sign || gate->timer || gate->slew ||
+            rr_logic_page_of(gate->id)!=rr_logic_canvas_get_page())continue;
+         const rr_ag_view_node_t *node=NULL,*mixer=NULL;
+         for(guint n=0;n<graph_snapshot->node_count;n++) {
+            const rr_ag_view_node_t *entry=&graph_snapshot->nodes[n];
+            if(!strcmp(entry->id,gate->id))node=entry;
+         }
+         if(!node || !strchr("LRS",node->route) || node->route=='\0' ||
+            !node->pcm_output)continue;
+         const char *mix=node->rate_hz==16000 ?
+            "local.mix.rx.lq" : "local.mix.rx.hq";
+         for(guint n=0;n<graph_snapshot->node_count;n++)
+            if(!strcmp(graph_snapshot->nodes[n].id,mix)) {
+               mixer=&graph_snapshot->nodes[n];break;
+            }
+         if(!mixer || !routing_block_on_page(mixer->id))continue;
+         const double x0=gate->x+RR_GTK_GRAPH_NODE_W-4.;
+         const double y0=gate->y+
+            MAX((double)RR_GTK_GRAPH_NODE_H,64.+26.*gate->inputs)-9.;
+         const double x1=routing_node_x(mixer)+4.;
+         const double y1=routing_node_y(mixer)+
+            (node->route=='R' ? RR_GTK_GRAPH_PIN_R_Y :
+             node->route=='S' ? RR_GTK_GRAPH_PIN_MONO_Y :
+             RR_GTK_GRAPH_PIN_L_Y);
+         cairo_set_source_rgb(cr,.20,.70,.94);
+         cairo_move_to(cr,x0,y0);
+         const double bend=MAX(32.,fabs(x1-x0)*.35);
+         cairo_curve_to(cr,x0+bend,y0,x1-bend,y1,x1,y1);
+         cairo_stroke(cr);
+      }
+      cairo_restore(cr);
+   }
    /* Draw control wires first, then the LV2 pins and backed labels. The text must remain readable when a wire crosses behind it. */
    routing_cv_property_draw(cr);
    routing_compact_draw(cr);
