@@ -234,8 +234,8 @@ static inline gboolean rr_gtk_typed_page_create(GtkWidget *owner,
    return accepted;
 }
 #define RR_GTK_COMPOUND_MAX_PINS 64u
-#define RR_GTK_COMPOUND_GLUE_IN "@compound.inputs"
-#define RR_GTK_COMPOUND_GLUE_OUT "@compound.outputs"
+#define RR_GTK_COMPOUND_GLUE_IN "@compound.inside"
+#define RR_GTK_COMPOUND_GLUE_OUT "@compound.inside"
 
 static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w);
 static void rr_gtk_compound_refresh(rr_gtk_compound_workbench_t *w) {
@@ -342,19 +342,19 @@ static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w) {
    rr_gtk_compound_clear_view(w);
    if(!w->draft) return;
    guint children=(guint)rr_compound_graph_node_count(w->draft);
-   w->node_count=children+2;
+   w->node_count=children+1;
    w->nodes=g_new0(rr_gtk_graph_node_t,w->node_count);
    w->blocks=g_new0(rrui_patch_block_t,w->node_count);
    w->ports=g_new0(rr_gtk_graph_port_t,w->node_count*RR_GTK_COMPOUND_MAX_PINS);
    w->edges=g_new0(rr_gtk_graph_edge_t,1024);
-   const char *special[]={RR_GTK_COMPOUND_GLUE_IN,RR_GTK_COMPOUND_GLUE_OUT};
-   const char *titles[]={"Complex Inputs","Complex Outputs"};
-   for(guint j=0;j<2;j++) {
+   const char *special[]={RR_GTK_COMPOUND_GLUE_IN};
+   const char *titles[]={"INSIDE"};
+   for(guint j=0;j<1;j++) {
       rr_gtk_graph_node_t *n=&w->nodes[j];
       n->title=titles[j];
-      n->detail="Virtual interface — no DSP process";
+      n->detail="Master IC connector — public pins only";
       n->shape=RR_GTK_GRAPH_SHAPE_UTILITY;
-      n->x=j?MAX(1080.,(double)(children/3+1)*290.):24.;
+      n->x=24.;
       n->y=90.;
       n->ports=&w->ports[j*RR_GTK_COMPOUND_MAX_PINS];
       w->blocks[j]=(rrui_patch_block_t){.id=special[j],
@@ -363,9 +363,9 @@ static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w) {
    for(guint i=0;i<children;i++) {
       rr_compound_node_view_t item={0};
       if(!rr_compound_graph_node_at(w->draft,i,&item)) continue;
-      guint index=i+2;
+      guint index=i+1;
       rr_gtk_graph_node_t *n=&w->nodes[index];
-      n->title=item.instance_id;
+      n->title=item.label && *item.label?item.label:item.instance_id;
       n->detail=item.compound?item.definition_id:item.plugin_id;
       n->compound_symbol=item.compound;
       n->shape=RR_GTK_GRAPH_SHAPE_UTILITY;
@@ -391,7 +391,7 @@ static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w) {
    for(size_t i=0;i<rr_compound_graph_interface_count(w->draft);i++) {
       rr_compound_interface_view_t info;
       if(!rr_compound_graph_interface_at(w->draft,i,&info)) continue;
-      rr_gtk_compound_port(w,info.output?1:0,info.id,info.signal_type,!info.output);
+      rr_gtk_compound_port(w,0,info.id,info.signal_type,!info.output);
    }
    for(guint i=0;i<w->node_count;i++) {
       rr_gtk_graph_node_t *n=&w->nodes[i];
@@ -431,7 +431,7 @@ static rrui_patch_target_t rr_gtk_compound_hit(double x,double y,const char **id
    rr_gtk_compound_rebuild(w);
    rr_gtk_graph_hit_t hit={0};
    if(!rr_gtk_graph_hit(w->nodes,w->node_count,x,y,8.,&hit) ||
-      hit.node>=w->node_count || hit.node<2) return RRUI_PATCH_EMPTY;
+      hit.node>=w->node_count || hit.node<1) return RRUI_PATCH_EMPTY;
    if(id) *id=w->blocks[hit.node].id;
    return RRUI_PATCH_BLOCK;
 }
