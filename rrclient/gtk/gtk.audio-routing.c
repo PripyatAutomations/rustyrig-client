@@ -29835,8 +29835,27 @@ static gboolean routing_watchdog(gpointer unused) {
          }
       }
    }
+   /* Floating CV switch selectors need the graph's outlet destinations
+    * even when the Routing tab has never been opened. Keep the normal
+    * topology poll active while one is visible; merely opening Routing
+    * must not be what makes its dropdown labels become connected. */
+   gboolean visible_cv_selector = FALSE;
+   for (guint i = 0; routing_compact_controls &&
+                     i < routing_compact_controls->len; i++) {
+      const routing_compact_control_t *control =
+         g_ptr_array_index(routing_compact_controls, i);
+      GtkWidget *panel = control->panel ?
+         rr_floating_panel_widget(control->panel) : NULL;
+      if (!strcmp(control->kind, "cvselect") && panel &&
+          gtk_widget_get_mapped(panel)) {
+         visible_cv_selector = TRUE;
+         break;
+      }
+   }
    const gint64 interval = speech_active ? 250000 : 1500000;
-   if (now - last_request >= interval && ((graph_page && gtk_widget_get_mapped(graph_page)) || snapshot_waiting)) {
+   if (now - last_request >= interval &&
+       ((graph_page && gtk_widget_get_mapped(graph_page)) ||
+        visible_cv_selector || snapshot_waiting)) {
       last_request = now;
       routing_queue();
    }
