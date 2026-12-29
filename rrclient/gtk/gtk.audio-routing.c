@@ -28087,34 +28087,36 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
          }
       }
    }
-   /* A modem's red PTT output may fan out to any number of gate inputs
-    * without changing its existing hardware PTT destination. */
-   if (graph_drag_moved && !graph_drag_mixer && graph_drag_channel == 1 && graph_snapshot && graph_drag_source >= 0 &&
-       (guint)graph_drag_source < graph_snapshot->node_count) {
+   /* A typed Boolean output (DETECT/COS/PTT) may fan out to logic
+    * inputs. Resolve the actual output descriptor: pin ordinals are not
+    * fixed when a block gains another signal or changes its layout.
+    * Only runtime-published Boolean sources are eligible; PCM, numeric,
+    * and arbitrary plugin outputs must use an explicit conversion block. */
+   if (graph_drag_moved && !graph_drag_mixer && graph_snapshot &&
+       graph_drag_source >= 0 &&
+       (guint)graph_drag_source < graph_snapshot->node_count &&
+       routing_trunk_port_signal(graph_drag_source, graph_drag_channel,
+                                 FALSE, NULL) == RR_SIGNAL_BOOL) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[graph_drag_source];
       unsigned slot = 0;
-      char extra = 0;
+      char extra = 0, source[64] = {0};
       double gx, gy;
-      if (sscanf(n->id, "proc.utility.%u%c", &slot, &extra) == 1 && slot > 0 && slot <= RR_AUDIO_UTILITY_MAX &&
-          graph_pointer(event->x, event->y, &gx, &gy)) {
-         rr_audio_utility_info_t info;
-         if (rr_audio_utility_get(slot, &info) && info.kind == 'Y' &&
-             rr_logic_canvas_connect_source(n->id, gx, gy)) {
-            graph_drag_source = graph_drag_channel = -1;
-            graph_drag_mixer = graph_drag_moved = FALSE;
-            graph_canvas_update_size();
-            return TRUE;
-         }
+      rr_audio_utility_info_t info = {0};
+      if (sscanf(n->id, "proc.utility.%u%c", &slot, &extra) == 1 &&
+          slot > 0 && slot <= RR_AUDIO_UTILITY_MAX &&
+          rr_audio_utility_get(slot, &info) &&
+          (info.kind == 'Y' || info.kind == 'V')) {
+         g_strlcpy(source, n->id, sizeof(source));
+      } else if (sscanf(n->id, "modem%u.tx%c", &slot, &extra) == 1 &&
+                 slot > 0 && slot <= RR_LOCAL_MODEM_MAX) {
+         g_snprintf(source, sizeof(source), "modem%u.ptt", slot);
       }
-      if (sscanf(n->id, "modem%u.tx%c", &slot, &extra) == 1 && slot > 0 && slot <= RR_LOCAL_MODEM_MAX && graph_pointer(event->x, event->y, &gx, &gy)) {
-         char id[64];
-         g_snprintf(id, sizeof(id), "modem%u.ptt", slot);
-         if (rr_logic_canvas_connect_source(id, gx, gy)) {
-            graph_drag_source = graph_drag_channel = -1;
-            graph_drag_mixer = graph_drag_moved = FALSE;
-            graph_canvas_update_size();
-            return TRUE;
-         }
+      if (source[0] && graph_pointer(event->x, event->y, &gx, &gy) &&
+          rr_logic_canvas_connect_source(source, gx, gy)) {
+         graph_drag_source = graph_drag_channel = -1;
+         graph_drag_mixer = graph_drag_moved = FALSE;
+         graph_canvas_update_size();
+         return TRUE;
       }
    }
    double gx, gy, snap_x = 0., snap_y = 0.;
