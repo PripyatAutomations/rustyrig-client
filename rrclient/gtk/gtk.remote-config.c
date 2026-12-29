@@ -41,6 +41,12 @@ static void remote_cfg_clear(void) {
    g_list_free(children);
    view.count=0;
 }
+static void remote_cfg_selected(GtkComboBox *selector,gpointer unused) {
+   (void)selector;(void)unused;
+   view.profile[0]=0;
+   remote_cfg_clear();
+   remote_cfg_status("Refresh to load configuration from the selected server.");
+}
 static void remote_cfg_refresh(GtkButton *button,gpointer unused) {
    (void)button;(void)unused;
    if(!GTK_IS_COMBO_BOX(view.server))return;
@@ -121,7 +127,7 @@ static void remote_cfg_add(dict *item) {
    gtk_widget_set_size_request(name,175,-1);
    gtk_box_pack_start(GTK_BOX(line),name,FALSE,FALSE,0);
    GtkWidget *entry=gtk_entry_new();
-   gtk_entry_set_max_length(GTK_ENTRY(entry),2048);
+   gtk_entry_set_max_length(GTK_ENTRY(entry),4096);
    gtk_entry_set_text(GTK_ENTRY(entry),saved);
    gtk_widget_set_sensitive(entry,writable);
    gtk_widget_set_hexpand(entry,TRUE);
@@ -183,6 +189,7 @@ GtkWidget *gtk_remote_config_page(void) {
    GtkWidget *toolbar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
    gtk_container_set_border_width(GTK_CONTAINER(toolbar),6);
    view.server=gtk_combo_box_text_new();
+   g_signal_connect(view.server,"changed",G_CALLBACK(remote_cfg_selected),NULL);
    gtk_widget_set_hexpand(view.server,TRUE);
    gtk_box_pack_start(GTK_BOX(toolbar),view.server,TRUE,TRUE,0);
    GtkWidget *servers=gtk_button_new_with_label("Servers");
