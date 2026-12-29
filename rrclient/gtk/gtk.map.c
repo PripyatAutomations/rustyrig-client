@@ -162,6 +162,9 @@ typedef struct {
    gboolean iss_fetching,iss_stopping;
    double iss_lat,iss_lon,iss_alt_km;
    guint tle_timer, tle_count[2];
+   GArray *omm_elements[2];
+   guint omm_count[2];
+   gint64 omm_updated[2];
    gint64 tle_updated[2],tle_attempt[2];
    gboolean tle_fetching[2],tle_stopping;
    GtkWidget *tle_status;
@@ -1989,13 +1992,24 @@ static gboolean map_weather_icons_context(GtkWidget *widget,
 /* Live ISS-only overlay. This does NOT claim to provide multi-satellite SGP4
  * orbit prediction. Observed timestamp is checked before display. */
 
-/* CelesTrak GP TLE groups, cached independently of live ISS telemetry.
- * No orbital position is inferred directly from mean elements: the eventual
- * satellite renderer will require a native SGP4 propagator. */
+
+/* CelesTrak OMM/CSV (CCSDS GP fields). Mean elements are NOT propagated as
+ * two-body orbits. A native SGP4 consumer will use the validated records. */
+typedef struct {
+   guint64 norad_id; /* supports 6+ digit catalog IDs */
+   char name[128], epoch[64];
+   double mean_motion, eccentricity, inclination, raan, arg_perigee;
+   double mean_anomaly, bstar, mean_motion_dot, mean_motion_ddot;
+   gint64 epoch_unix;
+} MapOmmElement;
 static const char *const map_tle_groups[]={"amateur","stations"};
 static gchar *map_tle_path(guint group) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
        group?"celestrak-stations.tle":"celestrak-amateur.tle",NULL);
+}
+static gchar *map_omm_path(guint group) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+       group?"celestrak-stations.omm.csv":"celestrak-amateur.omm.csv",NULL);
 }
 static gboolean map_tle_valid_line(const char *line,char kind) {
    if(!line || strlen(line)!=69 || line[0]!=kind || line[1]!=' ')return FALSE;
@@ -2018,52 +2032,194 @@ static guint map_tle_validate(const char *body,gsize len) {
       g_strchomp(lines[i+1]);
       if(!map_tle_valid_line(lines[i+1],'2'))continue;
       if(strncmp(lines[i]+2,lines[i+1]+2,5))continue;
-      count++;
-      i++;
+      count++;i++;
    }
    g_strfreev(lines);
    return count;
+}
+/* Strict RFC4180-like single-row parser: comma in names and "" escaping.
+ * CelesTrak CSV fields are one record per line. Reject broken quoting. */
+static GPtrArray *map_omm_csv_row(const char *line) {
+   if(!line || strlen(line)>4096)return NULL;
+   GPtrArray *fields=g_ptr_array_new_with_free_func(g_free);
+   GString *field=g_string_new(NULL);
+   gboolean quoted=FALSE,closed=FALSE,started=FALSE,valid=TRUE;
+   for(const char *p=line; ;p++) {
+      const char c=*p;
+      if(!c || c=='\r' && !p[1]) {
+         if(quoted)valid=FALSE;
+         g_ptr_array_add(fields,g_string_free(field,FALSE));
+         break;
+      }
+      if(c=='"') {
+         if(quoted && p[1]=='"') {g_string_append_c(field,'"');p++;continue;}
+         if(quoted) {quoted=FALSE;closed=TRUE;continue;}
+         if(!started) {quoted=TRUE;started=TRUE;continue;}
+         valid=FALSE;break;
+      }
+      if(c==',' && !quoted) {
+         g_ptr_array_add(fields,g_string_free(field,FALSE));
+         field=g_string_new(NULL);
+         quoted=closed=started=FALSE;
+         if(fields->len>64){valid=FALSE;break;}
+         continue;
+      }
+      if(closed || c=='\n' || c=='\r'){valid=FALSE;break;}
+      g_string_append_c(field,c);started=TRUE;
+   }
+   if(!valid){g_string_free(field,TRUE);g_ptr_array_unref(fields);return NULL;}
+   return fields;
+}
+static gint map_omm_column(GPtrArray *columns,const char *name) {
+   for(guint i=0;i<columns->len;i++)
+      if(!g_strcmp0(g_ptr_array_index(columns,i),name))return (gint)i;
+   return -1;
+}
+static gboolean map_omm_double(GPtrArray *fields,gint index,double *out) {
+   if(index<0 || (guint)index>=fields->len)return FALSE;
+   const char *value=g_ptr_array_index(fields,index);
+   if(!value || !*value)return FALSE;
+   gchar *end=NULL;
+   const double d=g_ascii_strtod(value,&end);
+   if(end==value || *end || !isfinite(d))return FALSE;
+   *out=d;return TRUE;
+}
+static GArray *map_omm_parse(const char *data,gsize len) {
+   if(!data || len<80 || len>2*1024*1024 ||
+      !g_utf8_validate(data,len,NULL))return NULL;
+   gchar **lines=g_strsplit(data,"\n",-1);
+   GPtrArray *header=map_omm_csv_row(lines[0]);
+   if(!header){g_strfreev(lines);return NULL;}
+   const char *const names[]={"NORAD_CAT_ID","OBJECT_NAME","EPOCH",
+       "MEAN_MOTION","ECCENTRICITY","INCLINATION","RA_OF_ASC_NODE",
+       "ARG_OF_PERICENTER","MEAN_ANOMALY","BSTAR",
+       "MEAN_MOTION_DOT","MEAN_MOTION_DDOT"};
+   gint col[G_N_ELEMENTS(names)];
+   gboolean valid=TRUE;
+   for(guint i=0;i<G_N_ELEMENTS(names);i++) {
+      col[i]=map_omm_column(header,names[i]);
+      /* BSTAR and derivatives may legitimately be absent in GP records. */
+      if(i<9 && col[i]<0)valid=FALSE;
+   }
+   GArray *elements=valid?g_array_new(FALSE,FALSE,sizeof(MapOmmElement)):NULL;
+   for(guint i=1;elements && lines[i];i++) {
+      if(!lines[i][0] || !strcmp(lines[i],"\r"))continue;
+      if(elements->len>=20000){valid=FALSE;break;}
+      GPtrArray *fields=map_omm_csv_row(lines[i]);
+      if(!fields){valid=FALSE;break;}
+      MapOmmElement e={0};
+      const char *id=(guint)col[0]<fields->len?
+         g_ptr_array_index(fields,col[0]):"";
+      gchar *end=NULL;
+      e.norad_id=g_ascii_strtoull(id,&end,10);
+      const char *epoch=(guint)col[2]<fields->len?
+         g_ptr_array_index(fields,col[2]):"";
+      const char *name=(guint)col[1]<fields->len?
+         g_ptr_array_index(fields,col[1]):"";
+      GTimeZone *utc=g_time_zone_new_utc();
+      GDateTime *date=g_date_time_new_from_iso8601(epoch,utc);
+      g_time_zone_unref(utc);
+      gboolean row_ok=id && *id && end && !*end &&
+         e.norad_id>0 && e.norad_id<=999999999u &&
+         name && *name && epoch && *epoch && date &&
+         map_omm_double(fields,col[3],&e.mean_motion) &&
+         map_omm_double(fields,col[4],&e.eccentricity) &&
+         map_omm_double(fields,col[5],&e.inclination) &&
+         map_omm_double(fields,col[6],&e.raan) &&
+         map_omm_double(fields,col[7],&e.arg_perigee) &&
+         map_omm_double(fields,col[8],&e.mean_anomaly);
+      if(row_ok) {
+         e.epoch_unix=g_date_time_to_unix(date);
+         row_ok=e.mean_motion>0. && e.mean_motion<20. &&
+            e.eccentricity>=0. && e.eccentricity<1. &&
+            e.inclination>=0. && e.inclination<=180. &&
+            e.raan>=0. && e.raan<360. &&
+            e.arg_perigee>=0. && e.arg_perigee<360. &&
+            e.mean_anomaly>=0. && e.mean_anomaly<360.;
+      }
+      if(date)g_date_time_unref(date);
+      if(row_ok) {
+         /* The optional fields are required by SGP4 when present. */
+         if(col[9]>=0 && !map_omm_double(fields,col[9],&e.bstar))
+            row_ok=FALSE;
+         if(col[10]>=0 && !map_omm_double(fields,col[10],&e.mean_motion_dot))
+            row_ok=FALSE;
+         if(col[11]>=0 && !map_omm_double(fields,col[11],&e.mean_motion_ddot))
+            row_ok=FALSE;
+      }
+      if(row_ok) {
+         g_strlcpy(e.name,name,sizeof(e.name));
+         g_strlcpy(e.epoch,epoch,sizeof(e.epoch));
+         g_array_append_val(elements,e);
+      } else valid=FALSE;
+      g_ptr_array_unref(fields);
+      if(!valid)break; /* Never replace good catalog with a partial response. */
+   }
+   g_ptr_array_unref(header);
+   g_strfreev(lines);
+   if(!valid || !elements || elements->len==0) {
+      if(elements)g_array_unref(elements);
+      return NULL;
+   }
+   return elements;
 }
 static void map_tle_status_update(MapView *v) {
    if(!v->tle_status)return;
    const gint64 now=(gint64)time(NULL);
    gchar *message=g_strdup_printf(
-      "CelesTrak cache: amateur %u (%s), stations %u (%s). "
-      "Orbital propagation not yet available.",
-      v->tle_count[0],v->tle_updated[0]?
-         (now-v->tle_updated[0]>7*86400?"stale":"cached"):"pending",
-      v->tle_count[1],v->tle_updated[1]?
-         (now-v->tle_updated[1]>7*86400?"stale":"cached"):"pending");
+      "CelesTrak OMM: amateur %u (%s), stations %u (%s). "
+      "Legacy TLE: %u / %u. SGP4 integration pending.",
+      v->omm_count[0],v->omm_updated[0]?
+         (now-v->omm_updated[0]>7*86400?"stale":"cached"):"pending",
+      v->omm_count[1],v->omm_updated[1]?
+         (now-v->omm_updated[1]>7*86400?"stale":"cached"):"pending",
+      v->tle_count[0],v->tle_count[1]);
    gtk_label_set_text(GTK_LABEL(v->tle_status),message);
    g_free(message);
 }
-static void map_tle_accept(MapView *v,guint group,const char *body,
+static void map_omm_accept(MapView *v,guint group,const char *body,
                            gsize len,gint64 timestamp,gboolean save) {
-   guint count=map_tle_validate(body,len);
-   if(!count)return; /* Never replace a good cache with malformed output. */
-   v->tle_count[group]=count;
-   v->tle_updated[group]=timestamp;
+   GArray *elements=map_omm_parse(body,len);
+   if(!elements)return; /* Keep existing catalog on malformed HTTP response. */
    if(save) {
-      gchar *path=map_tle_path(group);
+      gchar *path=map_omm_path(group);
       gchar *dir=g_path_get_dirname(path);
       if(g_mkdir_with_parents(dir,0700)==0)
          (void)g_file_set_contents_full(path,body,len,
              G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
       g_free(dir);g_free(path);
    }
+   if(v->omm_elements[group])g_array_unref(v->omm_elements[group]);
+   v->omm_elements[group]=elements;
+   v->omm_count[group]=elements->len;
+   v->omm_updated[group]=timestamp;
    map_tle_status_update(v);
 }
+static void map_omm_load_cache(MapView *v,guint group) {
+   gchar *path=map_omm_path(group),*body=NULL;
+   gsize len=0;
+   GStatBuf statbuf={0};
+   if(!g_stat(path,&statbuf) && statbuf.st_size>=80 &&
+      statbuf.st_size<=2*1024*1024 &&
+      g_file_get_contents(path,&body,&len,NULL))
+      map_omm_accept(v,group,body,len,statbuf.st_mtime,FALSE);
+   g_free(body);g_free(path);
+}
+/* Retain offline compatibility with the former .tle caches. */
 static void map_tle_load_cache(MapView *v,guint group) {
    gchar *path=map_tle_path(group),*body=NULL;
    gsize len=0;
    GStatBuf statbuf={0};
    if(!g_stat(path,&statbuf) && statbuf.st_size>=138 &&
       statbuf.st_size<=1024*1024 &&
-      g_file_get_contents(path,&body,&len,NULL))
-      map_tle_accept(v,group,body,len,statbuf.st_mtime,FALSE);
-   g_free(path);g_free(body);
+      g_file_get_contents(path,&body,&len,NULL)) {
+      v->tle_count[group]=map_tle_validate(body,len);
+      v->tle_updated[group]=statbuf.st_mtime;
+   }
+   g_free(body);g_free(path);
+   map_tle_status_update(v);
 }
-static void map_tle_received(GObject *source,GAsyncResult *result,gpointer data) {
+static void map_omm_received(GObject *source,GAsyncResult *result,gpointer data) {
    const guint group=GPOINTER_TO_UINT(data)-1u;
    MapView *v=&map_view;
    gchar *body=NULL,*errors=NULL;
@@ -2073,9 +2229,9 @@ static void map_tle_received(GObject *source,GAsyncResult *result,gpointer data)
    v->tle_fetching[group]=FALSE;
    if(!v->tle_stopping && ok &&
       g_subprocess_get_successful(G_SUBPROCESS(source)) && body)
-      map_tle_accept(v,group,body,strlen(body),(gint64)time(NULL),TRUE);
+      map_omm_accept(v,group,body,strlen(body),(gint64)time(NULL),TRUE);
    if(!ok || !g_subprocess_get_successful(G_SUBPROCESS(source)))
-      g_debug("map: CelesTrak %s unavailable: %s",map_tle_groups[group],
+      g_debug("map: CelesTrak OMM %s unavailable: %s",map_tle_groups[group],
               error?error->message:errors?errors:"HTTP failure");
    g_free(body);g_free(errors);g_clear_error(&error);
 }
@@ -2089,14 +2245,14 @@ static gboolean map_tle_refresh(gpointer unused) {
    for(guint group=0;group<G_N_ELEMENTS(map_tle_groups);group++) {
       if(v->tle_fetching[group] ||
          (v->tle_attempt[group] && now-v->tle_attempt[group]<12*3600) ||
-         (v->tle_updated[group] && now-v->tle_updated[group]<12*3600))
+         (v->omm_updated[group] && now-v->omm_updated[group]<12*3600))
          continue;
       gchar *url=g_strdup_printf(
-         "https://celestrak.org/NORAD/elements/gp.php?GROUP=%s&FORMAT=tle",
+         "https://celestrak.org/NORAD/elements/gp.php?GROUP=%s&FORMAT=csv",
          map_tle_groups[group]);
       const char *const args[]={"curl","--fail","--silent","--show-error",
          "--location","--proto","=https","--proto-redir","=https",
-         "--max-time","25","--max-filesize","1048576",url,NULL};
+         "--max-time","25","--max-filesize","2097152",url,NULL};
       GError *error=NULL;
       GSubprocess *proc=g_subprocess_newv(args,
          G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
@@ -2104,7 +2260,7 @@ static gboolean map_tle_refresh(gpointer unused) {
       if(proc) {
          v->tle_fetching[group]=TRUE;
          g_subprocess_communicate_utf8_async(proc,NULL,NULL,
-             map_tle_received,GUINT_TO_POINTER(group+1));
+             map_omm_received,GUINT_TO_POINTER(group+1));
          g_object_unref(proc);
       }
       g_clear_error(&error);
@@ -7797,7 +7953,10 @@ void rr_gtk_map_init(void) {
    map_metar_load_cache();
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
-   for(guint group=0;group<2;group++)map_tle_load_cache(v,group);
+   for(guint group=0;group<2;group++) {
+      map_tle_load_cache(v,group);
+      map_omm_load_cache(v,group);
+   }
    v->tle_timer=g_timeout_add_seconds(300,map_tle_refresh,NULL);
    (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
@@ -8892,6 +9051,10 @@ void rr_gtk_map_shutdown(void) {
    v->iss_stopping=TRUE;
    v->tle_stopping=TRUE;
    if(v->tle_timer)g_source_remove(v->tle_timer);
+   for(guint group=0;group<2;group++) {
+      if(v->omm_elements[group])g_array_unref(v->omm_elements[group]);
+      v->omm_elements[group]=NULL;
+   }
    if(v->iss_refresh_tick)g_source_remove(v->iss_refresh_tick);
    if(v->follow_tick)g_source_remove(v->follow_tick);
    g_free(v->follow_choices);
