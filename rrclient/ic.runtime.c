@@ -8,6 +8,7 @@
 #include <libfwdspmgr/fwdsp-mgr.h>
 #include <libfwdspmgr/compound.recipe.h>
 #include <libfwdspmgr/lv2.recipe.h>
+#include <libfwdspmgr/lv2-midi-short.h>
 #include <librustyrig/compound.graph.h>
 #include <rustyscript/signal.gate.h>
 #include <librustyaxe/core.h>
@@ -745,7 +746,7 @@ bool rrclient_ic_runtime_cv(const char *instance,unsigned page,
 bool rrclient_ic_runtime_midi(const char *instance,unsigned page,
                               const char *public_pin,
                               const uint8_t *bytes,size_t count) {
-   return bytes && count>=1 && count<=3 &&
+   return rr_lv2_midi_short_valid(bytes,count) &&
       ic_native_aux_dispatch(instance,page,public_pin,RR_SIGNAL_MIDI,
                              bytes,count,0);
 }
