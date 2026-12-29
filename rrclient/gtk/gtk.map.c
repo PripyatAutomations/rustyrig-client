@@ -2587,21 +2587,27 @@ static gboolean scroll_event(GtkWidget *widget, GdkEventScroll *event, gpointer 
    }
    return map_zoom_at(widget, event->x, event->y, factor);
 }
+static gboolean map_legend_press(GtkWidget *widget,GdkEventButton *event,
+                                 gpointer unused) {
+   (void)unused;
+   if(event->button!=1 ||
+      !map_legend_hit(&map_view,gtk_widget_get_allocated_width(widget),
+                            gtk_widget_get_allocated_height(widget),
+                            event->x,event->y))return FALSE;
+   double x,y;
+   map_legend_rect(&map_view,gtk_widget_get_allocated_width(widget),
+                             gtk_widget_get_allocated_height(widget),&x,&y);
+   map_view.legend_dragging=TRUE;
+   map_view.dragging=FALSE;
+   map_view.legend_drag_offset_x=event->x-x;
+   map_view.legend_drag_offset_y=event->y-y;
+   return TRUE;
+}
 static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)widget;
    (void)unused;
    if (event->button != 1) {
       return FALSE;
-   }
-   int w=gtk_widget_get_allocated_width(widget);
-   int h=gtk_widget_get_allocated_height(widget);
-   if(map_legend_hit(&map_view,w,h,event->x,event->y)) {
-      double x,y;
-      map_legend_rect(&map_view,w,h,&x,&y);
-      map_view.legend_dragging=TRUE;
-      map_view.legend_drag_offset_x=event->x-x;
-      map_view.legend_drag_offset_y=event->y-y;
-      return TRUE;
    }
    map_view.dragging = TRUE;
    map_view.manual_pan = TRUE;
@@ -4710,11 +4716,12 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "scroll-event", G_CALLBACK(scroll_event), NULL);
    gtk_widget_set_has_tooltip(v->canvas, TRUE);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
-   /* Handle legend dragging before map context actions: an ordinary
-    * click on the legend must never connect to a receiver or pan the map. */
-   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
+   /* Legend hit-testing precedes map actions, but normal clicks still
+    * reach receiver/marker handlers and the original pan handler. */
+   g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas, "button-release-event", G_CALLBACK(release), NULL);
    g_signal_connect(v->canvas, "motion-notify-event", G_CALLBACK(motion), NULL);
