@@ -76,3 +76,21 @@ uses the frontend notification operation, which already targets optional
 notifications, a registered GApplication may handle the request instead.
 There is no shell execution, and notifications are capped at 12 per minute.
 Return value means request accepted, not guaranteed OS delivery.
+
+## Actionable GTK pass alert dialog
+
+On `satellite.pass.alert`, the GTK frontend now presents a nonblocking
+pass alert dialog with **Dismiss** and **Tune Rig**. The alert includes the
+satellite, arrival time, peak elevation and observer. Dismiss leaves the rig
+untouched. Tune Rig requires a user-entered **receive frequency** in MHz
+(1 Hz precision), because the cached OMM orbit catalog contains **no
+verified transponder/downlink frequency**. It uses the same CAT/SDR tuning
+requests as the normal frequency entry, and never keys PTT. For an explicit
+rig observer, the current control room must match the observer's room;
+otherwise the dialog refuses tuning and asks the user to select that room.
+The tuning command is sent only after the user clicks Tune Rig. The dialog
+keeps open if the rig rejects the request.
+
+Future SatNOGS transponder metadata can supply suggested verified receive
+frequencies, with their sources and freshness; it must never silently tune
+a rig based only on orbital elements.
