@@ -1292,9 +1292,6 @@ static gboolean logic_edit_apply(GVariant *args, char **inverse_id, GVariant **i
       g_set_error_literal(error, g_quark_from_static_string("rrclient-action"), 2,
                           "Control edit rejected: invalid topology, properties or persistence failure");
    }
-   if(!ok && old_slew && logic_slew_graph)
-      rrpb_slew_graph_import(logic_slew_graph,old_slew);
-   g_free(old_slew);
    g_free(old_blocks);
    g_free(old_wires);
    return ok;
@@ -2432,6 +2429,9 @@ gboolean rr_logic_import(const char *serialized) {
       rr_logic_wire_count = previous_wires;
       rr_logic_serial = previous_serial;
    }
+   if(!ok && old_slew && logic_slew_graph)
+      rrpb_slew_graph_import(logic_slew_graph,old_slew);
+   g_free(old_slew);
    g_free(old_blocks);
    g_free(old_wires);
    return ok;
