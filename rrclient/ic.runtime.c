@@ -326,6 +326,41 @@ static gboolean ic_aux_native_source(const rr_compound_graph_t *root,
    }
    return FALSE;
 }
+/* A deleted saved control cable must not leave a live LV2 gate/note
+ * latched. This is teardown of a PREVIOUSLY authorized wire, not a
+ * permission to create a new route after the graph has changed. */
+static void ic_aux_release_removed(const rr_compound_catalog_t *cat,
+                                    const ic_aux_route_t *old) {
+   char qualified[128];
+   if(g_snprintf(qualified,sizeof(qualified),"page.%u/%s",
+                 old->page,old->instance)>=(int)sizeof(qualified))return;
+   const ic_worker_t *worker=ic_workers?
+      g_hash_table_lookup(ic_workers,qualified):NULL;
+   if(!worker || !worker->wanted || !worker->ready)return;
+   const rr_compound_graph_t *g=
+      rr_compound_catalog_graph(cat,worker->definition);
+   if(!g || rr_compound_graph_page_type(g)!=RR_COMPOUND_PAGE_LV2 ||
+      rr_compound_catalog_revision(cat,worker->definition)!=worker->revision)
+      return;
+   for(size_t i=0;i<rr_compound_graph_binding_count(g);i++) {
+      rr_compound_binding_view_t b={0};
+      if(!rr_compound_graph_binding_at(g,i,&b) || b.output ||
+         b.signal_type!=old->signal ||
+         strcmp(b.external_id,old->pin))continue;
+      if(old->signal==RR_SIGNAL_NUMBER && old->sent &&
+         g_str_has_prefix(b.port_id,"cv:"))
+         (void)fwdsp_lv2_processor_cv(worker->process,b.node_id,
+                                       b.port_id+3,0.);
+      else if(old->signal==RR_SIGNAL_MIDI &&
+              !strcmp(b.port_id,"midi")) {
+         for(unsigned channel=0;channel<16;channel++) {
+            const uint8_t release[]={0xB0|(uint8_t)channel,123,0};
+            (void)fwdsp_lv2_processor_midi(worker->process,
+                                            b.node_id,release,sizeof(release));
+         }
+      }
+   }
+}
 static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
                            gboolean workers_changed) {
    ic_aux_route_t next[IC_MAX_ROUTES]={0};
@@ -391,6 +426,18 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
             break;
          }
       }
+   }
+   for(unsigned i=0;i<ic_aux_count;i++) {
+      const ic_aux_route_t *old=&ic_aux_routes[i];
+      gboolean retained=FALSE;
+      for(unsigned j=0;j<count;j++) {
+         const ic_aux_route_t *now=&next[j];
+         if(old->page==now->page && old->signal==now->signal &&
+            !strcmp(old->source,now->source) &&
+            !strcmp(old->instance,now->instance) &&
+            !strcmp(old->pin,now->pin)) {retained=TRUE;break;}
+      }
+      if(!retained)ic_aux_release_removed(cat,old);
    }
    if(count)memcpy(ic_aux_routes,next,count*sizeof(next[0]));
    ic_aux_count=count;
