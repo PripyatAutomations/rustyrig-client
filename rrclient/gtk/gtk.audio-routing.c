@@ -8349,6 +8349,10 @@ static double routing_stereo_drop_y(gint channel) {
 static gboolean graph_port_at(double x, double y, gint *source, gint *channel, gboolean *mixer);
 static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input, guint *role);
 static gint routing_mute_target = -1; /* Explicit Boolean MUTE sink. */
+/* The same gate.N face owns both the Boolean and PCM lanes. */
+static gint routing_gate_pcm_input_target=-1;
+static gint routing_gate_pcm_route_target=-1;
+static char routing_gate_pcm_route='M';
 static gint routing_voltage_pcm_target = -1;
 static char routing_voltage_pcm_channel = 'L';
 static char routing_mute_controller[64];
@@ -8745,6 +8749,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
    routing_mute_controller[0] = 0;
+   routing_gate_pcm_input_target = routing_gate_pcm_route_target = -1;
    routing_voltage_pcm_target = -1;
    routing_voltage_pcm_channel = 'L';
    graph_drag_modem_target = -1;
@@ -8769,6 +8774,51 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
 
    if (routing_offline_pin_target(x, y, origin, source_index, snap_x, snap_y))
       return TRUE;
+   /* Typed PCM on an existing logic gate is independent of its Boolean
+    * control pins. Resolve in either drag direction without converting
+    * PCM into a truth value or silently resampling the input. */
+   {
+      gint hit=-1,pin=-1;
+      gboolean input=FALSE;
+      if(graph_port_at(x,y,&hit,&pin,&input) &&
+         input==!graph_drag_mixer && pin>=0) {
+         const gint peer=hit<0 ? -hit-1 : hit;
+         if(peer>=0 && (guint)peer<graph_snapshot->node_count && peer!=origin) {
+            const gint src=graph_drag_mixer ? peer : origin;
+            const gint dst=graph_drag_mixer ? origin : peer;
+            const gint src_pin=graph_drag_mixer ? pin : graph_drag_channel;
+            const gint dst_pin=graph_drag_mixer ? graph_drag_channel : pin;
+            const rr_ag_view_node_t *producer=&graph_snapshot->nodes[src];
+            const rr_ag_view_node_t *consumer=&graph_snapshot->nodes[dst];
+            const guint type_out=routing_trunk_port_signal(src,src_pin,FALSE,NULL);
+            const guint type_in=routing_trunk_port_signal(dst,dst_pin,TRUE,NULL);
+            if(type_out==RR_SIGNAL_PCM && type_in==RR_SIGNAL_PCM &&
+               g_str_has_prefix(consumer->id,"gate.") &&
+               rr_logic_find(consumer->id) && dst_pin==0) {
+               routing_gate_pcm_input_target=dst;
+               *source_index=src;
+               *snap_x=x; *snap_y=y;
+               return TRUE;
+            }
+            if(type_out==RR_SIGNAL_PCM && type_in==RR_SIGNAL_PCM &&
+               g_str_has_prefix(producer->id,"gate.") &&
+               rr_logic_find(producer->id) &&
+               (!strcmp(consumer->id,"local.mix.rx.lq") ||
+                !strcmp(consumer->id,"local.mix.rx.hq")) &&
+               dst_pin>=0 && dst_pin<=2) {
+               const guint rate=producer->downstream_rate_hz ?
+                  producer->downstream_rate_hz : producer->rate_hz;
+               if(rate && rate==consumer->rate_hz) {
+                  routing_gate_pcm_route_target=src;
+                  routing_gate_pcm_route=dst_pin==2 ? 'S' : dst_pin==1 ? 'R' : 'L';
+                  *source_index=src;
+                  *snap_x=x; *snap_y=y;
+                  return TRUE;
+               }
+            }
+         }
+      }
+   }
    /* The meter does not impose a sample rate or a conversion on its source. */
    if (graph_drag_channel >= 0 && graph_drag_channel <= 1) {
       gint hit = -1, pin = -1;
@@ -26351,6 +26401,30 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          return TRUE;
       }
    }
+   /* Claim the PCM sockets on a logic face before the Boolean canvas
+    * tries to turn the press into a gate movement gesture. */
+   if(event->type==GDK_BUTTON_PRESS &&
+      event->button==GDK_BUTTON_PRIMARY &&
+      !(event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK))) {
+      gint hit=-1,ordinal=-1;
+      gboolean input=FALSE;
+      if(graph_port_at(gx,gy,&hit,&ordinal,&input)) {
+         const gint index=hit<0 ? -hit-1 : hit;
+         if(index>=0 && graph_snapshot &&
+            (guint)index<graph_snapshot->node_count &&
+            g_str_has_prefix(graph_snapshot->nodes[index].id,"gate.") &&
+            rr_logic_find(graph_snapshot->nodes[index].id) &&
+            routing_trunk_port_signal(index,ordinal,input,NULL)==RR_SIGNAL_PCM) {
+            graph_drag_source=input ? -index-1 : index;
+            graph_drag_channel=ordinal;
+            graph_drag_mixer=input;
+            graph_drag_start_x=graph_drag_x=gx;
+            graph_drag_start_y=graph_drag_y=gy;
+            graph_drag_moved=FALSE;
+            return TRUE;
+         }
+      }
+   }
    /* Corner grips resize notes rather than starting a generic group
     * move. This must precede group_begin(). */
    if (event->type == GDK_BUTTON_PRESS && routing_logic_visible && rr_logic_canvas_note_grip_at(gx, gy) && rr_logic_canvas_press(gx, gy, event)) {
@@ -26918,6 +26992,25 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
+   if(routing_gate_pcm_input_target>=0 || routing_gate_pcm_route_target>=0) {
+      const gint gate_input=routing_gate_pcm_input_target;
+      const gint gate_output=routing_gate_pcm_route_target;
+      routing_gate_pcm_input_target=routing_gate_pcm_route_target=-1;
+      if(!graph_snapshot || source_index<0 ||
+         (guint)source_index>=graph_snapshot->node_count)return;
+      if(gate_input>=0 &&
+         (guint)gate_input<graph_snapshot->node_count) {
+         audio_request_logic_gate_pcm_binding(
+            graph_snapshot->nodes[gate_input].id,
+            graph_snapshot->nodes[source_index].id);
+      } else if(gate_output>=0 &&
+                (guint)gate_output<graph_snapshot->node_count) {
+         audio_request_rx_stream_route(
+            graph_snapshot->nodes[gate_output].id,routing_gate_pcm_route);
+      }
+      routing_queue();
+      return;
+   }
    if (routing_offline_target >= 0) {
       guint dst = (guint)routing_offline_target;
       routing_offline_target = -1;
