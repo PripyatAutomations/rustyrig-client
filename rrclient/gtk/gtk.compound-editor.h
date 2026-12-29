@@ -576,7 +576,7 @@ static bool rr_gtk_compound_command(rrui_gtk_patch_command_t command,
 }
 static bool rr_gtk_compound_collapse(const char *const *ids,size_t count,void *user) {
    rr_gtk_compound_workbench_t *w=user;
-   if(!w->writable || !w->draft || count<2 ||
+   if(!w->writable || !w->draft || count<1 ||
       rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GRAPH) return false;
    gchar *definition=rr_gtk_compound_ask(w,"Collapse Selection",
       "New reusable definition ID","user.radio.module");
