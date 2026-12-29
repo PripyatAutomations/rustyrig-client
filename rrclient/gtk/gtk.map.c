@@ -112,6 +112,7 @@ typedef struct {
    gint64 aurora_updated;
    gboolean sdr_receivers, modem_decodes, saved_markers;
    gboolean legend_visible;
+   GtkWidget *legend_quick_toggle, *legend_settings_toggle;
    gint64 hf_checked_at;
    gboolean hf_cached;
    double hf_sfi,hf_k,hf_a;
@@ -4045,6 +4046,8 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.decodes_paned = NULL;
    map_view.decodes_panel = NULL;
    map_view.decodes_toggle = NULL;
+   map_view.legend_quick_toggle = NULL;
+   map_view.legend_settings_toggle = NULL;
    map_view.decodes_positioned = FALSE;
    map_view.layer_list = NULL;
    map_view.aurora_status = NULL;
@@ -4122,14 +4125,22 @@ static void map_legend_save(MapView *v) {
 }
 static void map_legend_toggled(GtkToggleButton *toggle, gpointer user) {
    MapView *v = user;
-   v->legend_visible = gtk_toggle_button_get_active(toggle);
+   gboolean visible = gtk_toggle_button_get_active(toggle);
+   /* Both controls change the same persisted preference. Keep them in sync
+    * without dispatching a duplicate update from the mirrored toggle. */
+   if(v->legend_quick_toggle && GTK_WIDGET(toggle)!=v->legend_quick_toggle &&
+      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(v->legend_quick_toggle))!=visible)
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->legend_quick_toggle),visible);
+   if(v->legend_settings_toggle && GTK_WIDGET(toggle)!=v->legend_settings_toggle &&
+      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(v->legend_settings_toggle))!=visible)
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->legend_settings_toggle),visible);
+   if(v->legend_visible==visible)return;
+   v->legend_visible=visible;
    map_legend_save(v);
-   if(v->legend_visible)
+   if(visible)
       rr_space_weather_refresh(v->layer_refresh_min[MAP_KP],
                                v->layer_refresh_min[MAP_XRAY]);
-   if (v->canvas) {
-      gtk_widget_queue_draw(v->canvas);
-   }
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
 static void map_legend_corner_changed(GtkComboBox *combo, gpointer user) {
    MapView *v = user;
@@ -4437,6 +4448,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(log, "toggled", G_CALLBACK(log_toggled), NULL);
    gtk_box_pack_start(GTK_BOX(decodes_page), log, FALSE, FALSE, 0);
    GtkWidget *legend_toggle = gtk_check_button_new_with_label("Show map legend");
+   v->legend_settings_toggle=legend_toggle;
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(legend_toggle), v->legend_visible);
    gtk_widget_set_tooltip_text(legend_toggle, "Draw the RF-band color and decode-shape legend over the map");
    g_signal_connect(legend_toggle, "toggled", G_CALLBACK(map_legend_toggled), v);
@@ -4533,11 +4545,39 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas, "button-release-event", G_CALLBACK(release), NULL);
    g_signal_connect(v->canvas, "motion-notify-event", G_CALLBACK(motion), NULL);
+   /* A persistent, small toggle in the map's lower-right corner.
+    * GtkOverlay preserves Cairo's logical canvas coordinates and keeps the
+    * control accessible even after the legend itself is hidden. */
+   GtkWidget *map_overlay=gtk_overlay_new();
+   gtk_container_add(GTK_CONTAINER(map_overlay),v->canvas);
+   GtkWidget *legend_quick=gtk_toggle_button_new();
+   v->legend_quick_toggle=legend_quick;
+   GtkWidget *legend_icon=gtk_image_new_from_icon_name(
+      "view-list-symbolic",GTK_ICON_SIZE_MENU);
+   gtk_container_add(GTK_CONTAINER(legend_quick),legend_icon);
+   gtk_widget_set_tooltip_text(legend_quick,"Show or hide map legend");
+   gtk_widget_set_halign(legend_quick,GTK_ALIGN_END);
+   gtk_widget_set_valign(legend_quick,GTK_ALIGN_END);
+   gtk_widget_set_margin_end(legend_quick,9);
+   gtk_widget_set_margin_bottom(legend_quick,9);
+   gtk_widget_set_size_request(legend_quick,28,28);
+   gtk_widget_set_name(legend_quick,"map-legend-quick-toggle");
+   GtkCssProvider *legend_css=gtk_css_provider_new();
+   gtk_css_provider_load_from_data(legend_css,
+      "#map-legend-quick-toggle { min-height: 24px; min-width: 24px; "
+      "padding: 3px; opacity: 0.88; }",-1,NULL);
+   gtk_style_context_add_provider(gtk_widget_get_style_context(legend_quick),
+      GTK_STYLE_PROVIDER(legend_css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(legend_css);
+   gtk_overlay_add_overlay(GTK_OVERLAY(map_overlay),legend_quick);
+   gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(map_overlay),legend_quick,FALSE);
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(legend_quick),v->legend_visible);
+   g_signal_connect(legend_quick,"toggled",G_CALLBACK(map_legend_toggled),v);
    v->decodes_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
    v->decodes_positioned = FALSE;
    gtk_widget_set_hexpand(v->decodes_paned, TRUE);
    gtk_widget_set_vexpand(v->decodes_paned, TRUE);
-   gtk_paned_pack1(GTK_PANED(v->decodes_paned), v->canvas, TRUE, FALSE);
+   gtk_paned_pack1(GTK_PANED(v->decodes_paned), map_overlay, TRUE, FALSE);
    GtkWidget *feed = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
    v->decodes_panel = feed;
    gtk_widget_set_size_request(feed, 120, -1);
