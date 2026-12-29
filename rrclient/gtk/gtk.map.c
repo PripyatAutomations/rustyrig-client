@@ -2532,7 +2532,7 @@ static gchar *map_sgp4_pass_summary(MapView *v) {
    GDateTime *l=next_los>=0.?
       g_date_time_new_from_unix_utc((gint64)next_los):NULL;
    gchar *a_text=a?g_date_time_format(a,"%b %d %H:%M UTC"):g_strdup("?");
-   gchar *l_text=l?g_date_time_format(l,"%b %d %H:%M UTC"):g_strdup("?");
+   gchar *l_text=l?g_date_time_format(l,"%b %d %H:%M UTC"):g_strdup("not within 24h");
    gchar *summary=above?
       g_strdup_printf("%s: visible now (az %.0f°, el %.0f°). LOS %s",
          sat->name,sgp4_rad_to_deg(current.azimuth_rad),
