@@ -3804,6 +3804,100 @@ static char *map_decode_source_name(const char *stream) {
 /* Right-click a decoded marker for its provenance and precision.
  * Grid positions remain approximate; packet coordinates are reported fixes.
  * No external geolocation or callsign database is consulted. */
+/* Country right-click uses the actual Natural Earth polygon, not its
+ * label anchor or the nearest populated place. DXCC and political country
+ * boundaries can differ; the dialog explains this explicitly. */
+static void map_prefix_country_open(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *country=g_object_get_data(G_OBJECT(item),"map-prefix-country");
+   if(!country)return;
+   const char *query=country;
+   if(!g_ascii_strcasecmp(country,"United States of America"))query="United States";
+   char report[8192];
+   gboolean found=rrclient_prefix_report(query,report,sizeof(report));
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("Amateur callsign prefixes",
+      GTK_IS_WINDOW(gtk_widget_get_toplevel(map_view.page)) ?
+      GTK_WINDOW(gtk_widget_get_toplevel(map_view.page)):NULL,
+      GTK_DIALOG_DESTROY_WITH_PARENT,"_Close",GTK_RESPONSE_CLOSE,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dlg),540,370);
+   GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+   gtk_container_set_border_width(GTK_CONTAINER(body),10);
+   GtkWidget *heading=gtk_label_new(NULL);
+   gchar *markup=g_markup_printf_escaped("<b>%s</b>",country);
+   gtk_label_set_markup(GTK_LABEL(heading),markup);
+   g_free(markup);
+   gtk_label_set_xalign(GTK_LABEL(heading),0.);
+   gtk_box_pack_start(GTK_BOX(body),heading,FALSE,FALSE,3);
+   GtkWidget *note=gtk_label_new(
+      "Prefix rules are CTY.DAT DXCC entities, not necessarily political "
+      "country allocations. Exact callsign exceptions and portable suffixes "
+      "may affect a station's actual DXCC classification.");
+   gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(note),0.);
+   gtk_box_pack_start(GTK_BOX(body),note,FALSE,FALSE,4);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                   GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   GtkWidget *view=gtk_text_view_new();
+   gtk_text_view_set_editable(GTK_TEXT_VIEW(view),FALSE);
+   gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(view),FALSE);
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view),GTK_WRAP_WORD_CHAR);
+   gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view),8);
+   gtk_text_view_set_right_margin(GTK_TEXT_VIEW(view),8);
+   GtkTextBuffer *buffer=gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+   gtk_text_buffer_set_text(buffer,found?report:
+      "No matching CTY.DAT entity found for this country. "
+      "This can be a political-country/DXCC naming mismatch, or the "
+      "hamradio-files package may not be installed. "
+      "Try /prefix CALLSIGN to look up a particular prefix.",-1);
+   gtk_container_add(GTK_CONTAINER(scroll),view);
+   gtk_box_pack_start(GTK_BOX(body),scroll,TRUE,TRUE,5);
+   gtk_widget_show_all(dlg);
+   gtk_dialog_run(GTK_DIALOG(dlg));
+   gtk_widget_destroy(dlg);
+}
+static gboolean map_prefix_country_context(GtkWidget *widget,
+   GdkEventButton *event,gpointer unused) {
+   (void)unused;
+   if(event->button!=3 || map_view.measure_active)return FALSE;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   if(w<=0||h<=0)return FALSE;
+   double lat,lon;
+   map_measure_pixel_to_geo(&map_view,event->x,event->y,w,h,&lat,&lon);
+   gchar *country=NULL;
+   for(int index=1;index>=0 && !country;index--) {
+      if(!map_view.data[index])continue;
+      char sql[256];
+      g_snprintf(sql,sizeof(sql),
+         "SELECT name FROM ne%d_countries "
+         "WHERE ST_Contains(geometry,MakePoint(?1,?2,4326)) LIMIT 1",
+         index?50:110);
+      sqlite3_stmt *stmt=NULL;
+      if(sqlite3_prepare_v2(map_view.data[index],sql,-1,&stmt,NULL)!=SQLITE_OK)
+         continue;
+      sqlite3_bind_double(stmt,1,lon);
+      sqlite3_bind_double(stmt,2,lat);
+      if(sqlite3_step(stmt)==SQLITE_ROW) {
+         const char *value=(const char *)sqlite3_column_text(stmt,0);
+         if(value && *value)country=g_strdup(value);
+      }
+      sqlite3_finalize(stmt);
+   }
+   if(!country)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *label=g_strdup_printf("Callsign prefixes: %s…",country);
+   GtkWidget *item=gtk_menu_item_new_with_label(label);
+   g_free(label);
+   g_object_set_data_full(G_OBJECT(item),"map-prefix-country",country,g_free);
+   g_signal_connect(item,"activate",G_CALLBACK(map_prefix_country_open),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
 static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
    if (event->button != 3 || !map_view.store.spots) {
@@ -5705,6 +5799,8 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
+   g_signal_connect(v->canvas,"button-press-event",
+                    G_CALLBACK(map_prefix_country_context),NULL);
    g_signal_connect(v->canvas, "button-release-event", G_CALLBACK(release), NULL);
    g_signal_connect(v->canvas, "motion-notify-event", G_CALLBACK(motion), NULL);
    /* A persistent, small toggle in the map's lower-right corner.
