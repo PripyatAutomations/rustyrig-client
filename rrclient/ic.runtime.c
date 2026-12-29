@@ -351,9 +351,25 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                   now-w->last_attempt>=15*G_TIME_SPAN_SECOND) {
                   w->last_attempt=now;
                   if(fwdsp_audio_native_processor_start(w->process,pipeline,
-                                                        ic_output,NULL))
+                                                        ic_output,NULL)) {
                      w->launched=now;
-                  else Log(LOG_WARN,"ic.local",
+                     /* A live appsrc may need a buffer to complete the
+                      * asynchronous PLAYING transition. Do not wait for
+                      * READY to send the single silent 20 ms preflight
+                      * frame, or no input cable can ever become active.
+                      * This does not create a graph route or grant TX. */
+                     int16_t silence[960]={0};
+                     const size_t warm_frames=rate/50u;
+                     if(!warm_frames || warm_frames>G_N_ELEMENTS(silence) ||
+                        !fwdsp_processor_write(w->process,silence,
+                                              warm_frames*sizeof(silence[0]))) {
+                        Log(LOG_WARN,"ic.local",
+                            "IC worker %s could not accept initial PLAYING preroll; "
+                            "will retry after cooldown",qualified);
+                        (void)fwdsp_processor_stop(w->process);
+                        w->ready=FALSE;
+                     }
+                  } else Log(LOG_WARN,"ic.local",
                            "IC worker start failed: instance=%s definition=%s rate=%u Hz; "
                            "check GStreamer stderr and plugin availability (retry after 15s)",
                            qualified,node.definition_id,rate);
