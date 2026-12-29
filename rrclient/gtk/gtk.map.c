@@ -2046,9 +2046,11 @@ static GPtrArray *map_omm_csv_row(const char *line) {
    gboolean quoted=FALSE,closed=FALSE,started=FALSE,valid=TRUE;
    for(const char *p=line; ;p++) {
       const char c=*p;
-      if(!c || c=='\r' && !p[1]) {
+      if(!c || (c=='\r' && !p[1])) {
          if(quoted)valid=FALSE;
-         g_ptr_array_add(fields,g_string_free(field,FALSE));
+         if(valid)g_ptr_array_add(fields,g_string_free(field,FALSE));
+         else g_string_free(field,TRUE);
+         field=NULL;
          break;
       }
       if(c=='"') {
@@ -2067,7 +2069,7 @@ static GPtrArray *map_omm_csv_row(const char *line) {
       if(closed || c=='\n' || c=='\r'){valid=FALSE;break;}
       g_string_append_c(field,c);started=TRUE;
    }
-   if(!valid){g_string_free(field,TRUE);g_ptr_array_unref(fields);return NULL;}
+   if(!valid){if(field)g_string_free(field,TRUE);g_ptr_array_unref(fields);return NULL;}
    return fields;
 }
 static gint map_omm_column(GPtrArray *columns,const char *name) {
@@ -2116,6 +2118,7 @@ static GArray *map_omm_parse(const char *data,gsize len) {
          g_ptr_array_index(fields,col[2]):"";
       const char *name=(guint)col[1]<fields->len?
          g_ptr_array_index(fields,col[1]):"";
+      /* CelesTrak GP timestamps are UTC without an explicit suffix. */
       GTimeZone *utc=g_time_zone_new_utc();
       GDateTime *date=g_date_time_new_from_iso8601(epoch,utc);
       g_time_zone_unref(utc);
