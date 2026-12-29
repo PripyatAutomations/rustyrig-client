@@ -113,6 +113,7 @@ typedef struct {
    gint64 aurora_updated;
    gboolean sdr_receivers, modem_decodes, saved_markers;
    gboolean legend_visible;
+   gboolean spots_use_utc; /* Display preference only; SQLite timestamps stay UTC. */
    GtkWidget *legend_quick_toggle, *legend_settings_toggle;
    GtkWidget *measure_toggle, *measure_panel, *measure_status;
    guint measure_mode; /* 0: rhumb/straight, 1: short great-circle, 2: long */
@@ -274,6 +275,7 @@ static void map_watch_event(const char *event,const char *data,
 #define MAP_LEGEND_SETTINGS_KEY "map.legend.v1"
 #define MAP_LABEL_SIZE_KEY "map.labels.size-percent"
 #define MAP_SPOT_LINE_WIDTH_KEY "map.spots.line-width"
+#define MAP_SPOT_USE_UTC_KEY "map.spots.use-utc-time"
 #define MAP_MARKER_SCALE_KEY "map.spots.marker-scale-percent"
 #define MAP_LABEL_MIN 75
 #define MAP_LABEL_MAX 250
@@ -2705,6 +2707,12 @@ static void hide_unlocated_toggled(GtkToggleButton *button, gpointer unused) {
    map_view.hide_unlocated = gtk_toggle_button_get_active(button);
    map_decodes_refresh(&map_view);
 }
+static void map_spot_time_toggled(GtkToggleButton *button, gpointer unused) {
+   (void)unused;
+   map_view.spots_use_utc=gtk_toggle_button_get_active(button);
+   rrclient_database_setting_set(MAP_SPOT_USE_UTC_KEY,
+                                 map_view.spots_use_utc?"1":"0");
+}
 static void log_toggled(GtkToggleButton *button, gpointer unused) {
    (void)unused;
    rr_map_set_log_all_decodes(&map_view.store, gtk_toggle_button_get_active(button));
@@ -3366,8 +3374,12 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       }
       nearest = dist;
       int64_t received = sqlite3_column_int64(q, 6);
-      GDateTime *dt = g_date_time_new_from_unix_utc(received);
-      char *when = dt ? g_date_time_format(dt, "%Y-%m-%d %H:%M UTC") : g_strdup("Unknown time");
+      GDateTime *utc=g_date_time_new_from_unix_utc(received);
+      GDateTime *dt=utc && !map_view.spots_use_utc ?
+         g_date_time_to_local(utc) : utc;
+      char *when=dt ? g_date_time_format(dt,"%Y-%m-%d %H:%M %Z") :
+                      g_strdup("Unknown time");
+      if (utc && dt!=utc) g_date_time_unref(utc);
       char *heard_age=map_decode_heard_age(received);
       const char *msg = (const char *)sqlite3_column_text(q, 5);
       char *excerpt = g_strndup(msg ? msg : "", 300);
@@ -4406,6 +4418,9 @@ void rr_gtk_map_init(void) {
    v->aprs_trails = TRUE;
    v->sdr_receivers = TRUE;
    v->modem_decodes = TRUE;
+   char *utc_setting=rrclient_database_setting_get(MAP_SPOT_USE_UTC_KEY);
+   v->spots_use_utc=utc_setting && !strcmp(utc_setting,"1");
+   g_free(utc_setting);
    v->saved_markers=TRUE;
    char *layer=rrclient_database_setting_get(MAP_SAVED_MARKERS_LAYER_KEY);
    if(layer){v->saved_markers=strcmp(layer,"0")!=0;g_free(layer);}
@@ -5061,6 +5076,12 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_tooltip_text(log, "Full decode log for this session only (not persisted)");
    g_signal_connect(log, "toggled", G_CALLBACK(log_toggled), NULL);
    gtk_box_pack_start(GTK_BOX(decodes_page), log, FALSE, FALSE, 0);
+   GtkWidget *utc_time=gtk_check_button_new_with_label("Use UTC time");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(utc_time),v->spots_use_utc);
+   gtk_widget_set_tooltip_text(utc_time,
+      "Show UTC instead of local time in decoded station spot details. Relative ages are unchanged.");
+   g_signal_connect(utc_time,"toggled",G_CALLBACK(map_spot_time_toggled),NULL);
+   gtk_box_pack_start(GTK_BOX(decodes_page),utc_time,FALSE,FALSE,0);
    GtkWidget *legend_toggle = gtk_check_button_new_with_label("Show map legend");
    v->legend_settings_toggle=legend_toggle;
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(legend_toggle), v->legend_visible);
