@@ -13,6 +13,8 @@
 #include <rrclient/receiver.connect.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/local.modem.h>
+#include <rrclient/audio.blocks.h>
+#include <rrclient/audio.h>
 #include <rrclient/modem.callsign.h>
 #include <rrclient/watch.h>
 #include <rrclient/database.h>
@@ -1772,6 +1774,188 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    }
 }
 
+
+/* Active listening sources are independent of the directory's visibility.
+ * Positions are only taken from confirmed stream-to-receiver metadata or
+ * from a matching live remote-rig locator; never from this client's grid. */
+typedef struct {
+   char id[64], name[96];
+   double lat, lon;
+   GdkRGBA color;
+} MapListeningSource;
+static GdkRGBA map_listening_color(unsigned index) {
+   static const char *const hex[] = {
+      "#ffbe4b","#56dbed","#f38bcb","#a5e66f",
+      "#b3a2ff","#ff8871","#76d5ab","#efdb69",
+      "#78aafa","#f6a45a","#e09bfa","#a0e3dd"
+   };
+   GdkRGBA color={0};
+   gdk_rgba_parse(&color,hex[index%G_N_ELEMENTS(hex)]);
+   return color;
+}
+/* The switch lane is its own graph SOURCE. Re-enter the native parent
+ * utility's input so origins() reaches the real RX room/VFO source. */
+static const rr_ag_view_node_t *map_listening_origin(
+   const rr_audio_graph_snapshot_t *graph,const char *source) {
+   if(!graph || !source || !*source)return NULL;
+   char current[64];
+   g_strlcpy(current,source,sizeof(current));
+   for(unsigned depth=0;depth<12;depth++) {
+      unsigned slot=0,out=0;
+      char tail=0;
+      rr_audio_utility_info_t info={0};
+      if(sscanf(current,"proc.utility.%u.N%u%c",&slot,&out,&tail)==2 &&
+         slot && out && rr_audio_utility_get(slot,&info) &&
+         info.kind=='Z' && info.source_a[0]) {
+         if(!strcmp(current,info.source_a))return NULL;
+         g_strlcpy(current,info.source_a,sizeof(current));
+         continue;
+      }
+      if(sscanf(current,"proc.utility.%u%c",&slot,&tail)==1 &&
+         slot && rr_audio_utility_get(slot,&info) &&
+         !strchr("MTEP",info.kind) && info.source_a[0]) {
+         if(!strcmp(current,info.source_a))return NULL;
+         g_strlcpy(current,info.source_a,sizeof(current));
+         continue;
+      }
+      break;
+   }
+   rr_ag_origins_t origins={0};
+   if(!rr_audio_graph_snapshot_origins(graph,current,
+         RR_AG_CHANNEL_STEREO,&origins) ||
+      origins.status!=RR_AG_ORIGIN_SINGLE_CANDIDATE ||
+      origins.candidate_count!=1 ||
+      origins.nodes[0]>=graph->node_count)return NULL;
+   return &graph->nodes[origins.nodes[0]];
+}
+static guint map_listening_sources(MapView *v,
+   const rr_audio_graph_snapshot_t *graph,
+   MapListeningSource *items,guint capacity) {
+   guint count=0;
+   if(!graph)return 0;
+   for(guint i=0;i<graph->node_count && count<capacity;i++) {
+      const rr_ag_view_node_t *node=&graph->nodes[i];
+      if(node->type!=RR_AG_SOURCE ||
+         node->health==RR_AG_FAILED || node->health==RR_AG_STOPPED ||
+         !node->stream_room[0])continue;
+      const char *grid=NULL,*name=NULL;
+      const rr_receiver_directory_snapshot_row_t *receiver=NULL;
+      if(node->receiver_room_confirmed && node->receiver_url[0]) {
+         for(size_t k=0;k<v->receiver_count;k++)
+            if(!strcmp(v->receivers[k].url,node->receiver_url)) {
+               receiver=&v->receivers[k];break;
+            }
+         grid=receiver && receiver->grid[0] ?
+              receiver->grid : node->receiver_grid;
+         name=receiver && receiver->name[0] ?
+              receiver->name : node->rig;
+      } else if(node->stream_profile[0]) {
+         for(guint k=0;k<v->rig_locator_count;k++) {
+            const rrclient_locator_snapshot_t *rig=&v->rig_locators[k];
+            if(!strcmp(rig->profile,node->stream_profile) &&
+               !strcmp(rig->room,node->stream_room) && rig->online) {
+               grid=rig->grid;
+               name=node->rig[0]?node->rig:rig->room;
+               break;
+            }
+         }
+      }
+      rr_map_bounds_t place;
+      if(!grid || !rr_map_grid_bounds(grid,&place))continue;
+      /* Multiple codec/transport nodes may refer to one receiver. */
+      gboolean repeated=FALSE;
+      for(guint k=0;k<count;k++)
+         if(fabs(items[k].lat-place.lat)<1.e-8 &&
+            fabs(items[k].lon-place.lon)<1.e-8 &&
+            node->rig[0] && !strcmp(items[k].name,node->rig))
+            repeated=TRUE;
+      if(repeated)continue;
+      MapListeningSource *item=&items[count];
+      g_strlcpy(item->id,node->id,sizeof(item->id));
+      g_strlcpy(item->name,name && *name?name:node->stream_room,
+                sizeof(item->name));
+      item->lat=place.lat;
+      item->lon=place.lon;
+      item->color=map_listening_color(count++);
+   }
+   return count;
+}
+static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
+   const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
+   MapListeningSource sources[32]={0};
+   const guint count=map_listening_sources(v,graph,sources,
+                                           G_N_ELEMENTS(sources));
+   if(!count)return;
+   const double period=w*v->zoom;
+   /* One color belongs to each receiver, from its map pin to all
+    * currently attributable recent spots. No proxy through the client. */
+   if(v->store.spots && v->layer_visible[MAP_DECODES]) {
+      sqlite3_stmt *q=NULL;
+      if(sqlite3_prepare_v2(v->store.spots,
+         "SELECT source,lat,lon,received_at FROM spots "
+         "WHERE received_at>=?1 ORDER BY received_at DESC LIMIT 180",
+         -1,&q,NULL)==SQLITE_OK) {
+         const gint64 now=(gint64)time(NULL);
+         sqlite3_bind_int64(q,1,now-24*3600);
+         guint drawn=0;
+         while(sqlite3_step(q)==SQLITE_ROW && drawn<120) {
+            const char *source=(const char *)sqlite3_column_text(q,0);
+            const rr_ag_view_node_t *origin=
+               map_listening_origin(graph,source);
+            if(!origin)continue;
+            guint k=0;
+            for(;k<count;k++)if(!strcmp(sources[k].id,origin->id))break;
+            if(k==count)continue;
+            const double lat=sqlite3_column_double(q,1);
+            const double lon=sqlite3_column_double(q,2);
+            if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
+               continue;
+            double x0,y0,x1,y1;
+            project(v,sources[k].lon,sources[k].lat,w,h,&x0,&y0);
+            project(v,lon,lat,w,h,&x1,&y1);
+            if(period>0.)x1+=round((x0-x1)/period)*period;
+            const gint64 received=sqlite3_column_int64(q,3);
+            const double age=MAX((gint64)0,now-received);
+            const double alpha=.12+.66*exp(-age/(8.*3600.));
+            cairo_save(cr);
+            map_source(cr,sources[k].color,alpha);
+            cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
+            for(int tile=-2;tile<=2;tile++) {
+               const double shift=tile*period;
+               if(MAX(x0+shift,x1+shift)<0. ||
+                  MIN(x0+shift,x1+shift)>w)continue;
+               cairo_move_to(cr,x0+shift,y0);
+               cairo_line_to(cr,x1+shift,y1);
+            }
+            cairo_stroke(cr);
+            cairo_restore(cr);
+            drawn++;
+         }
+      }
+      sqlite3_finalize(q);
+   }
+   /* Draw last, so active listening pins remain visible over the map even
+    * with the SDR directory layer disabled. */
+   for(guint i=0;i<count;i++) {
+      double x,y;
+      project(v,sources[i].lon,sources[i].lat,w,h,&x,&y);
+      for(int tile=-2;tile<=2;tile++) {
+         const double px=x+tile*period;
+         if(px< -18.||px>w+18.||y< -18.||y>h+18.)continue;
+         cairo_save(cr);
+         cairo_set_source_rgba(cr,.05,.08,.12,.94);
+         cairo_arc(cr,px,y,10.*v->marker_scale,0.,2.*M_PI);
+         cairo_fill(cr);
+         map_source(cr,sources[i].color,.98);
+         cairo_set_line_width(cr,2.5);
+         cairo_arc(cr,px,y,8.*v->marker_scale,0.,2.*M_PI);
+         cairo_stroke(cr);
+         cairo_arc(cr,px,y,3.5*v->marker_scale,0.,2.*M_PI);
+         cairo_fill(cr);
+         cairo_restore(cr);
+      }
+   }
+}
 /* Never read the core-owned receiver directory from the GTK thread.
  * Reuse the same immutable event snapshot as the directory browser. */
 static void map_receiver_request(void) {
@@ -2631,6 +2815,7 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
    cairo_show_text(cr,global);
    cairo_restore(cr);
 }
+static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h);
 static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
    (void)unused;
    MapView *v = &map_view;
@@ -2682,6 +2867,7 @@ static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
       cairo_paint_with_alpha(cr, v->layer_opacity[id] / 100.);
    }
    cairo_restore(cr);
+   map_listening_overlay_draw(v,cr,w,h);
    map_draw_scale(v, cr, w, h);
    map_measure_draw(v, cr, w, h);
    map_draw_legend(v, cr, w, h);
