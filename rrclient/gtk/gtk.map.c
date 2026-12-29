@@ -3196,6 +3196,21 @@ static void map_decode_context_free(gpointer data) {
    MapDecodedContext *ctx=data;
    if(ctx){g_free(ctx->details);g_free(ctx);}
 }
+/* Match the spot's absolute UTC timestamp with a readable relative age. */
+static char *map_decode_heard_age(gint64 heard) {
+   if (heard <= 0) return g_strdup("unknown");
+   const gint64 now=(gint64)time(NULL);
+   if (heard > now + 60) return g_strdup("timestamp in future");
+   const gint64 elapsed=MAX((gint64)0,now-heard);
+   if (elapsed < 60) return g_strdup("just now");
+   if (elapsed < 3600)
+      return g_strdup_printf("%" G_GINT64_FORMAT " min ago",elapsed/60);
+   if (elapsed < 86400)
+      return g_strdup_printf("%" G_GINT64_FORMAT " hr %" G_GINT64_FORMAT " min ago",
+                             elapsed/3600,(elapsed%3600)/60);
+   return g_strdup_printf("%" G_GINT64_FORMAT " days %" G_GINT64_FORMAT " hr ago",
+                          elapsed/86400,(elapsed%86400)/3600);
+}
 static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
    (void)item;
    MapDecodedContext *ctx=user;
@@ -3353,6 +3368,7 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       int64_t received = sqlite3_column_int64(q, 6);
       GDateTime *dt = g_date_time_new_from_unix_utc(received);
       char *when = dt ? g_date_time_format(dt, "%Y-%m-%d %H:%M UTC") : g_strdup("Unknown time");
+      char *heard_age=map_decode_heard_age(received);
       const char *msg = (const char *)sqlite3_column_text(q, 5);
       char *excerpt = g_strndup(msg ? msg : "", 300);
       gint64 frequency = sqlite3_column_int64(q, 7);
@@ -3376,13 +3392,14 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       char *source_label=map_decode_source_name(picked->marker.source);
       picked->details = g_strdup_printf("%s (%s)\n%s\n"
                                 "Latitude %.5f, longitude %.5f\n"
-                                "%s\nFrequency: %s\nHeard: %s\nSource: %s\n\n%s",
+                                "%s\nFrequency: %s\nHeard: %s (%s)\nSource: %s\n\n%s",
                                 call, mode, aprs ? "APRS reported packet coordinates" : "Approximate Maidenhead grid center", lat, lon,
                                 aprs            ? "Packet position (not independently verified)"
                                 : grid && *grid ? grid
                                                 : "Grid unavailable",
-                                frequency_label, when, source_label, excerpt);
+                                frequency_label, when, heard_age, source_label, excerpt);
       g_free(source_label);
+      g_free(heard_age);
       g_free(excerpt);
       g_free(when);
       if (dt) {
