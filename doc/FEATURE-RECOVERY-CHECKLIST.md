@@ -1,4 +1,6 @@
 # RustyRig feature recovery — execution checklist
+
+**Cross-repository master tracker:** [rrpk/PROGRESS.md](https://github.com/PripyatAutomations/rrpk/blob/master/PROGRESS.md) (historical retrospective, backlog IDs, verification gates, and bundled-work priorities). Keep this file for detailed client-specific recovery notes.
 Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyrig-client/v1.2.1-pre.
 
 ## Working rules
