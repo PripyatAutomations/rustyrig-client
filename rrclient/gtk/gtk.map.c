@@ -74,7 +74,7 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_GLOBAL_IR: return 60;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
-   case MAP_WSPR: case MAP_PSKREPORTER: return 5;
+   case MAP_PSKREPORTER: return 5;
    case MAP_MUF: return 30;
    case MAP_REPEATERS: return 1440;
    case MAP_SATELLITES: return 60;
@@ -91,7 +91,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_REPEATERS: return 60;
    case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
-   case MAP_WSPR: case MAP_PSKREPORTER: return 5;
+   case MAP_PSKREPORTER: return 5;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: case MAP_MUF: return 15;
    default: return 0;
    }
