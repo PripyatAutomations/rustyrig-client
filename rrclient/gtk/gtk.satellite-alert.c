@@ -5,6 +5,8 @@
  */
 #include <gtk/gtk.h>
 #include <math.h>
+#include <string.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librustyaxe/core.h>
