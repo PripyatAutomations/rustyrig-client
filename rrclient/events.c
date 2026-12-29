@@ -14,6 +14,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <glib.h>
+#include <gio/gio.h>
+#include <rrclient/satellite.events.h>
 #include <librustyaxe/core.h>
 #include <librustyui/tui.h>
 #include <librrprotocol/rrprotocol.h>
@@ -2661,10 +2663,64 @@ static void rrclient_handle_roomvoice(const char *event, const char *data,
    dict_free(d);
 }
 
+
+/* Builtin subscriber to satellite.pass.alert. The producer is headless as
+ * far as presentation is concerned; scripts receive the same bus event.
+ * No radio CAT, PTT or rig selection happens here. */
+static void rrclient_satellite_pass_alert_builtin(const char *event,
+                   const char *data,rrconn_t *connection,void *unused) {
+   (void)event;(void)connection;(void)unused;
+   if(!data || !*data)return;
+   dict *d=json2dict(data);
+   if(!d)return;
+   const char *kind=dict_get(d,"kind","");
+   if(strcmp(kind,"aos_warning")){dict_free(d);return;}
+   const char *name=dict_get(d,"name","Satellite");
+   const char *norad=dict_get(d,"norad_id","0");
+   const char *aos=dict_get(d,"aos_unix","0");
+   const char *maximum=dict_get(d,"maximum_elevation_deg","?");
+   const char *source=dict_get(d,"source","");
+   if(strcmp(source,"sgp4_omm")){dict_free(d);return;}
+   char *end=NULL;
+   const gint64 when=g_ascii_strtoll(aos,&end,10);
+   if(end==aos || *end || when<=0){dict_free(d);return;}
+   GDateTime *dt=g_date_time_new_from_unix_local(when);
+   gchar *time=dt?g_date_time_format(dt,"%H:%M"):g_strdup("soon");
+   gchar *title=g_strdup_printf("%s passing your station",name);
+   gchar *body=g_strdup_printf("AOS %s local · max elevation %s° · NORAD %s",
+                               time,maximum,norad);
+   /* Always show in the client's normal status/console, including TUI. */
+   ui_print(NULL,"Satellite pass: %s — %s",title,body);
+   const rr_frontend_ops_t *ops=frontend_ops();
+   if(ops && ops->bell)ops->bell();
+   GApplication *app=g_application_get_default();
+   if(app && g_application_get_is_registered(app) &&
+      g_application_get_application_id(app)) {
+      GNotification *notification=g_notification_new(title);
+      g_notification_set_body(notification,body);
+      gchar *key=g_strdup_printf("rustyrig-satellite-%s",norad);
+      g_application_send_notification(app,key,notification);
+      g_free(key);g_object_unref(notification);
+   } else if(g_find_program_in_path("notify-send")) {
+      /* Detached and non-blocking. No shell invocation or popup dialog. */
+      const gchar *argv[]={"notify-send","--app-name=RustyRig",
+                            "--icon=satellite",title,body,NULL};
+      GError *error=NULL;
+      GSubprocess *proc=g_subprocess_newv(argv,G_SUBPROCESS_FLAGS_NONE,&error);
+      if(proc)g_object_unref(proc);
+      g_clear_error(&error);
+   }
+   g_free(title);g_free(body);g_free(time);
+   if(dt)g_date_time_unref(dt);
+   dict_free(d);
+}
+
 void rrclient_register_events(void) {
    event_on_domain_token(RRCLIENT_VFO_PANELS_REQUEST, panel_vfo_snapshot_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_VFO_PANEL_CONTROL, panel_vfo_control_core, NULL, "core");
    event_on_domain_token(RRCLIENT_LOCATOR_REQUEST_EVENT, locator_snapshot_core, NULL, "core");
+   event_on_domain_token(RRCLIENT_SATELLITE_PASS_ALERT_EVENT,
+                         rrclient_satellite_pass_alert_builtin,NULL,"core");
    event_on_domain_token("client.estop.send-request", rrclient_estop_core, NULL, "core");
    rr_event_token_t link_token = event_on_message_domain_token(RRCLIENT_UI_CHAT_LINK_EVENT, rrclient_ui_chat_link_join, NULL, "core");
 
