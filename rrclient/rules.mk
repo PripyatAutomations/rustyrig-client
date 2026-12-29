@@ -460,6 +460,11 @@ endif
 ${rrclient}: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
 	@echo "[link] $@ from $(words ${rrclient_real_objs}) objects"
 	@${CC} $(CLIENT_EXPORT_FLAGS) $(WIN64_HOST_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_directory_libs} $(recording_codec_core_libs) $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
+ifeq ($(filter DARWIN WIN64,$(OS)),)
+ifneq ($(USE_GTK),false)
+	@nm -D --defined-only $@ | grep -Eq '[[:space:]]rr_map_psk_free$' || { echo 'ERROR: rrclient does not export rr_map_psk_free required by GTK map' >&2; exit 2; }
+endif
+endif
 	@ls -a1ls $@
 	@file $@
 	@size $@
