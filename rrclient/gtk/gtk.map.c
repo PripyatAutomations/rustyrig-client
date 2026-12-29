@@ -6103,7 +6103,7 @@ static void map_layers_save(MapView *v) {
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
       v->layer_order[i]=i;
-      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_LOCAL_FT_PATHS && i!=MAP_SOLAR_SUBPOINT &&
+      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_SOLAR_SUBPOINT &&
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
@@ -6557,14 +6557,14 @@ void rr_gtk_map_init(void) {
       char *end=NULL;
       double value=g_ascii_strtod(spot_line_setting,&end);
       if(end!=spot_line_setting && !*end && isfinite(value) &&
-         value>=.5 && value<=5.)v->spot_line_width=value;
+         value>=.25 && value<=16.)v->spot_line_width=value;
       g_free(spot_line_setting);
    }
    char *marker_setting=rrclient_database_setting_get(MAP_MARKER_SCALE_KEY);
    if(marker_setting) {
       char *end=NULL;
       long percent=strtol(marker_setting,&end,10);
-      if(end!=marker_setting && !*end && percent>=50 && percent<=200)
+      if(end!=marker_setting && !*end && percent>=15 && percent<=200)
          v->marker_scale=percent/100.;
       g_free(marker_setting);
    }
@@ -7002,8 +7002,8 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    gtk_label_set_xalign(GTK_LABEL(line_label),0.);
    gtk_box_pack_start(GTK_BOX(panel),line_label,FALSE,FALSE,0);
    GtkWidget *line_slider=gtk_scale_new_with_range(
-      GTK_ORIENTATION_HORIZONTAL,.5,5.,.5);
-   gtk_scale_set_digits(GTK_SCALE(line_slider),1);
+      GTK_ORIENTATION_HORIZONTAL,.25,16.,.25);
+   gtk_scale_set_digits(GTK_SCALE(line_slider),2);
    gtk_scale_set_value_pos(GTK_SCALE(line_slider),GTK_POS_RIGHT);
    gtk_range_set_value(GTK_RANGE(line_slider),v->spot_line_width);
    g_signal_connect(line_slider,"scroll-event",
@@ -7017,14 +7017,14 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    gtk_label_set_xalign(GTK_LABEL(marker_label),0.);
    gtk_box_pack_start(GTK_BOX(panel),marker_label,FALSE,FALSE,0);
    GtkWidget *marker_slider=gtk_scale_new_with_range(
-      GTK_ORIENTATION_HORIZONTAL,50,200,10);
+      GTK_ORIENTATION_HORIZONTAL,15,200,5);
    gtk_scale_set_digits(GTK_SCALE(marker_slider),0);
    gtk_scale_set_value_pos(GTK_SCALE(marker_slider),GTK_POS_RIGHT);
    gtk_range_set_value(GTK_RANGE(marker_slider),round(v->marker_scale*100.));
    g_signal_connect(marker_slider,"scroll-event",
       G_CALLBACK(map_layer_scale_scroll),NULL);
    gtk_widget_set_tooltip_text(marker_slider,
-      "Scale decoder, APRS, saved-marker and SDR receiver symbols (50–200%).");
+      "Scale decoder, APRS, saved-marker and SDR receiver symbols (15–200%).");
    g_signal_connect(marker_slider,"value-changed",
       G_CALLBACK(map_marker_scale_changed),v);
    gtk_box_pack_start(GTK_BOX(panel),marker_slider,FALSE,FALSE,0);
