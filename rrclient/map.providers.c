@@ -16,7 +16,7 @@ static const rr_map_provider_desc_t providers[] = {
    {RR_MAP_LAYER_GREYLINE,   "space.greyline",  "Greyline terminator",   "Calculated locally",   RR_MAP_PROVIDER_LOCAL,        60,  60, false, true},
    {RR_MAP_LAYER_GOES,       "weather.goes",    "GOES satellite",        "NOAA nowCOAST",        RR_MAP_PROVIDER_HTTP_RASTER, 600, 300, false, false},
    {RR_MAP_LAYER_WIND_TEMP,  "weather.wind",    "Wind and temperature",  "Open-Meteo",           RR_MAP_PROVIDER_HTTP_JSON,  3600,1800,false, false},
-   {RR_MAP_LAYER_METAR,      "weather.metar",   "METAR observations",    "Aviation Weather Ctr", RR_MAP_PROVIDER_HTTP_JSON,   300, 300, false, false},
+   {RR_MAP_LAYER_METAR,      "weather.metar",   "METAR observations",    "Aviation Weather Ctr", RR_MAP_PROVIDER_HTTP_JSON,  1800, 300, false, true},
    {RR_MAP_LAYER_DRAP,       "space.drap",      "HF absorption (D-RAP)","NOAA/SWPC",            RR_MAP_PROVIDER_HTTP_RASTER, 300, 300, false, true},
    {RR_MAP_LAYER_SOLAR,      "space.solar",     "Solar indices",         "NOAA/SWPC",            RR_MAP_PROVIDER_STATUS,      300, 300, false, true},
    {RR_MAP_LAYER_DX_RBN,     "ham.dxrbn",       "DX spots / RBN",        "DX cluster / RBN",     RR_MAP_PROVIDER_STREAM,        0,   0, false, false},
