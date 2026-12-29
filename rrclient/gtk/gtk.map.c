@@ -4088,9 +4088,11 @@ void rr_gtk_map_init(void) {
    (void)map_drap_refresh(NULL);
    v->aurora_refresh=g_timeout_add_seconds(60,map_aurora_refresh,NULL);
    (void)map_aurora_refresh(NULL);
-   v->legend_visible = FALSE;
+   /* First use: visible in the bottom-right. After that, keep both the
+    * user's free-drag position and their open/closed preference. */
+   v->legend_visible = TRUE;
    v->legend_x = 1.;
-   v->legend_y = 0.;
+   v->legend_y = 1.;
    v->label_scale = 1.;
    v->spot_line_width = 1.5;
    v->marker_scale = 1.;
@@ -4130,10 +4132,12 @@ void rr_gtk_map_init(void) {
          v->legend_y=y;
       } else if(sscanf(legend_settings,"%u %u",&shown,&corner)==2 &&
                 corner<4) {
-         /* Import legacy corner preference once; next save uses position. */
+         /* The retired corner selector no longer controls placement.
+          * Preserve its visibility choice, but start the draggable legend
+          * bottom-right until the user puts it somewhere else. */
          v->legend_visible=shown!=0;
-         v->legend_x=(corner&1)?1.:0.;
-         v->legend_y=(corner&2)?1.:0.;
+         v->legend_x=1.;
+         v->legend_y=1.;
       }
       g_free(legend_settings);
    }
