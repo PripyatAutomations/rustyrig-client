@@ -9,6 +9,7 @@
 #include "script.internal.h"
 #include "script.rackbay.h"
 #include <librustyrig/script.gui.h>
+#include <rrclient/notification.events.h>
 #include <rrclient/database.h>
 #include <rrclient/hotkeys.h>
 #include <rrclient/channel.presets.h>
@@ -796,9 +797,60 @@ static rrs_value_t *native_ui_sound(rrs_vm_t *vm, int argc,
    }
    return rrs_boolean(true); /* accepted, not a claim of audible playback */
 }
+
+/* Send a structured local request; the client core owns presentation.
+ * Never invoke notify-send or the shell from a RustyScript builtin. */
+static gchar *rrclient_script_json_quote(const char *value) {
+   GString *json=g_string_new("\"");
+   for(const unsigned char *p=(const unsigned char *)value;*p;p++) {
+      if(*p=='"' || *p=='\\') {
+         g_string_append_c(json,'\\');g_string_append_c(json,(char)*p);
+      } else if(*p<32)g_string_append_printf(json,"\\u%04x",(unsigned)*p);
+      else g_string_append_c(json,(char)*p);
+   }
+   g_string_append_c(json,'"');
+   return g_string_free(json,FALSE);
+}
+static rrs_value_t *native_ui_notify(rrs_vm_t *vm,int argc,
+                         const rrs_value_t *const argv[],void *unused) {
+   (void)unused;
+   if(argc<2 || argc>3 || rrs_value_type(argv[0])!=RRS_STRING ||
+      rrs_value_type(argv[1])!=RRS_STRING ||
+      (argc==3 && rrs_value_type(argv[2])!=RRS_STRING)) {
+      rrs_vm_raise(vm,"ui.notify(title,body[,id]): expected strings");
+      return NULL;
+   }
+   const char *title=rrs_value_string(argv[0]);
+   const char *body=rrs_value_string(argv[1]);
+   const char *id=argc==3?rrs_value_string(argv[2]):"";
+   if(!*title || !*body || strlen(title)>160 || strlen(body)>1024 ||
+      strlen(id)>80 || !g_utf8_validate(title,-1,NULL) ||
+      !g_utf8_validate(body,-1,NULL) || !g_utf8_validate(id,-1,NULL)) {
+      rrs_vm_raise(vm,"ui.notify: invalid UTF-8 or title/body/id exceeds 160/1024/80 bytes");
+      return NULL;
+   }
+   /* Namespaced so one script's replacement ID cannot hide another's. */
+   char owner[32]={0};
+   if(!rrscript_host_vm_owner(vm,owner)) {
+      rrs_vm_raise(vm,"ui.notify: script unavailable");
+      return NULL;
+   }
+   gchar *full_id=g_strdup_printf("script-%.30s-%.40s",owner,id);
+   gchar *t=rrclient_script_json_quote(title);
+   gchar *b=rrclient_script_json_quote(body);
+   gchar *key=rrclient_script_json_quote(full_id);
+   gchar *payload=g_strdup_printf(
+      "{\"title\":%s,\"body\":%s,\"id\":%s,\"source\":\"script\"}",
+      t,b,key);
+   event_emit(RRCLIENT_DESKTOP_NOTIFICATION_EVENT,NULL,payload);
+   g_free(payload);g_free(key);g_free(t);g_free(b);g_free(full_id);
+   return rrs_boolean(true); /* Request accepted; delivery is best effort. */
+}
+
 static bool register_gui_api(rrs_vm_t *vm) {
    /* ui.* is toolkit-neutral; gui.* is retained as a descriptive alias. */
    return rrs_vm_register_native(vm, "ui.sound", native_ui_sound, NULL) &&
+          rrs_vm_register_native(vm, "ui.notify", native_ui_notify, NULL) &&
           rrs_vm_register_native(vm, "ui.edit", script_gui_native, GINT_TO_POINTER(RR_GUI_EDIT)) &&
           rrs_vm_register_native(vm, "ui.panel", script_gui_native, GINT_TO_POINTER(RR_GUI_PANEL)) &&
           rrs_vm_register_native(vm, "ui.utility", script_gui_native, GINT_TO_POINTER(RR_GUI_UTILITY)) &&
