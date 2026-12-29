@@ -1943,7 +1943,7 @@ static cairo_surface_t *map_wms_decode_png(GBytes *bytes) {
    gsize length=0;
    const guchar *p=g_bytes_get_data(bytes,&length);
    if(!p || length<32 || length>8u*1024u*1024u ||
-      memcmp(p,"\\x89PNG\\r\\n\\x1a\\n",8))return NULL;
+      memcmp(p,(const guint8[]){0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a},8))return NULL;
    GError *error=NULL;
    GdkPixbufLoader *loader=gdk_pixbuf_loader_new_with_type("png",&error);
    if(!loader){g_clear_error(&error);return NULL;}
