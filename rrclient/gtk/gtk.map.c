@@ -3388,28 +3388,59 @@ static gint map_measure_point_hit(MapView *v,GtkWidget *widget,double mx,double 
 /* Distance in screen-space to the nearest measurement span. The
  * underlying geodesic is rendered by map_measure_route; subdividing
  * the span allows context insertion on short or long great arcs. */
+/* Hit-test the actual rendered path (including long great-circle arc),
+ * not its straight endpoint chord. Account for map longitude wrapping. */
 static gint map_measure_segment_hit(MapView *v,GtkWidget *widget,
                                    double mx,double my) {
    const int w=gtk_widget_get_allocated_width(widget);
    const int h=gtk_widget_get_allocated_height(widget);
    const double period=w*v->zoom;
+   if(period<=0.)return -1;
    double best=13.*13.;
    gint hit=-1;
    for(guint i=1;i<v->measure_points;i++) {
-      double x0,y0,x1,y1;
-      map_measure_project(v,v->measure_lat[i-1],v->measure_lon[i-1],
-                          w,h,&x0,&y0);
-      map_measure_project(v,v->measure_lat[i],v->measure_lon[i],w,h,&x1,&y1);
-      if(period>0.)x1+=round((x0-x1)/period)*period;
-      double dx=x1-x0,dy=y1-y0;
-      const double length=dx*dx+dy*dy;
-      for(int copy=-2;copy<=2;copy++) {
-         const double xx=x0+copy*period;
-         const double t=length>0.?
-            CLAMP(((mx-xx)*dx+(my-y0)*dy)/length,0.,1.):0.;
-         double delta_x=mx-(xx+t*dx),delta_y=my-(y0+t*dy);
-         double distance=delta_x*delta_x+delta_y*delta_y;
-         if(distance<best){best=distance;hit=(gint)i-1;}
+      const double lat1=v->measure_lat[i-1],lon1=v->measure_lon[i-1];
+      const double lat2=v->measure_lat[i],lon2=v->measure_lon[i];
+      double a[3],b[3],axis[3];
+      map_measure_vector(lat1,lon1,a);
+      map_measure_vector(lat2,lon2,b);
+      const double angle=map_measure_angle(a,b,axis);
+      const double full=v->measure_mode==2?angle-2.*M_PI:angle;
+      const double cross[3]={
+         axis[1]*a[2]-axis[2]*a[1],
+         axis[2]*a[0]-axis[0]*a[2],
+         axis[0]*a[1]-axis[1]*a[0]};
+      const int steps=v->measure_mode==0?1:128;
+      double px=0.,py=0.;
+      for(int n=0;n<=steps;n++) {
+         double t=(double)n/steps,lat,lon;
+         if(v->measure_mode==0) {
+            lat=lat1+(lat2-lat1)*t;
+            lon=lon1+map_measure_lon_delta(lon1,lon2)*180./M_PI*t;
+         } else {
+            double z=full*t,c=cos(z),ss=sin(z);
+            const double xyz[3]={
+               a[0]*c+cross[0]*ss,
+               a[1]*c+cross[1]*ss,
+               a[2]*c+cross[2]*ss};
+            lat=atan2(xyz[2],hypot(xyz[0],xyz[1]))*180./M_PI;
+            lon=atan2(xyz[1],xyz[0])*180./M_PI;
+         }
+         double x,y;
+         map_measure_project(v,lat,lon,w,h,&x,&y);
+         if(n)x+=round((px-x)/period)*period;
+         if(n) {
+            double dx=x-px,dy=y-py,dd=dx*dx+dy*dy;
+            for(int copy=-2;copy<=2;copy++) {
+               double start=px+copy*period;
+               double k=dd>0.?
+                  CLAMP(((mx-start)*dx+(my-py)*dy)/dd,0.,1.):0.;
+               double ex=mx-(start+k*dx),ey=my-(py+k*dy);
+               double score=ex*ex+ey*ey;
+               if(score<best){best=score;hit=(gint)i-1;}
+            }
+         }
+         px=x;py=y;
       }
    }
    return hit;
