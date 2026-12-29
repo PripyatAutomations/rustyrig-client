@@ -50,7 +50,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -61,7 +61,8 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
    "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS earthquakes M2.5+",
    "Sea surface temperature (NOAA CoastWatch)", "Sea temperature stations (NOAA NDBC)",
-   "Land air temperature (GFS field + METAR stations)", "Weather condition icons (METAR)"
+   "Land air temperature (GFS field + METAR stations)", "Weather condition icons (METAR)",
+   "METAR wind directions", "METAR station temperatures"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
@@ -69,12 +70,14 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_WSPR || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
           id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
-          id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS;
+          id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
+          id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
    case MAP_NWS_ALERTS: return 2;
-   case MAP_METAR_OBS: case MAP_WEATHER_ICONS: return 30;
+   case MAP_METAR_OBS: case MAP_WEATHER_ICONS:
+   case MAP_METAR_WIND: case MAP_METAR_TEMP_LABELS: return 30;
    case MAP_NEXRAD: return 5;
    case MAP_GOES_IR: return 10;
    case MAP_GLOBAL_IR: return 60;
@@ -94,7 +97,8 @@ static guint map_layer_refresh_default(guint id) {
 static guint map_layer_refresh_floor(guint id) {
    switch(id) {
    case MAP_NWS_ALERTS: return 2;
-   case MAP_METAR_OBS: case MAP_WEATHER_ICONS: return 5;
+   case MAP_METAR_OBS: case MAP_WEATHER_ICONS:
+   case MAP_METAR_WIND: case MAP_METAR_TEMP_LABELS: return 5;
    case MAP_NEXRAD: return 5;
    case MAP_GOES_IR: return 5;
    case MAP_GLOBAL_IR: return 30;
@@ -1972,6 +1976,8 @@ static gboolean map_weather_icons_context(GtkWidget *widget,
    return TRUE;
 }
 static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
+   const gboolean wind_only=v->active_layer==MAP_METAR_WIND;
+   const gboolean temp_only=v->active_layer==MAP_METAR_TEMP_LABELS;
    if(!v->metar_snapshot || !v->metar_updated ||
       (gint64)time(NULL)-v->metar_updated>10800)return;
    cairo_save(cr);
@@ -1981,7 +1987,7 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
       double x,y;
       project(v,station.longitude,station.latitude,width,height,&x,&y);
       if(x< -25. || x>width+25. || y< -25. || y>height+25.)continue;
-      if(!v->layer_visible[MAP_LAND_TEMP]) {
+      if(!wind_only && !temp_only && !v->layer_visible[MAP_LAND_TEMP]) {
          cairo_new_path(cr);
          cairo_arc(cr,x,y,3.8*map_marker_draw_scale(v),0.,2.*M_PI);
          cairo_set_source_rgba(cr,.09,.68,.86,.87);
@@ -1993,7 +1999,8 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
       /* METAR wind direction indicates where the wind comes FROM.
        * Draw a small arrow pointed downwind; missing direction (VRB)
        * remains a dot rather than an invented bearing. */
-      if(v->zoom>=1.5 && station.has_wind &&
+      if((wind_only || v->active_layer==MAP_METAR_OBS) &&
+         v->zoom>=1.5 && station.has_wind &&
          isfinite(station.wind_degrees) && station.wind_knots>=2.) {
          const double angle=(station.wind_degrees+180.)*M_PI/180.;
          const double dx=sin(angle),dy=-cos(angle);
@@ -2010,11 +2017,14 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
          cairo_close_path(cr);
          cairo_fill(cr);
       }
-      if(v->zoom<2.5 || v->layer_visible[MAP_LAND_TEMP])continue;
+      if(wind_only || v->zoom<2.5 ||
+         (!temp_only && v->layer_visible[MAP_LAND_TEMP]))continue;
       cairo_set_source_rgba(cr,.94,.97,.99,.95);
       cairo_set_font_size(cr,map_label_font(v,9.));
-      cairo_move_to(cr,x+6,y-4);
-      cairo_show_text(cr,station.icao);
+      if(!temp_only) {
+         cairo_move_to(cr,x+6,y-4);
+         cairo_show_text(cr,station.icao);
+      }
       if(station.has_temperature) {
          char temperature[24];
          g_snprintf(temperature,sizeof(temperature),"%.0f C",
@@ -2166,11 +2176,14 @@ static gboolean map_metar_refresh(gpointer unused) {
    map_metar_status_update(v);
    if(!(v->layer_visible[MAP_METAR_OBS] ||
         v->layer_visible[MAP_WEATHER_ICONS] ||
-        v->layer_visible[MAP_LAND_TEMP]) || v->metar_fetching ||
+        v->layer_visible[MAP_LAND_TEMP] ||
+        v->layer_visible[MAP_METAR_WIND] ||
+        v->layer_visible[MAP_METAR_TEMP_LABELS]) || v->metar_fetching ||
       v->metar_stopping)return G_SOURCE_CONTINUE;
    gint64 now=(gint64)time(NULL);
    guint refresh=MAP_AURORA_MAX_REFRESH;
-   const guint layers[]={MAP_METAR_OBS,MAP_WEATHER_ICONS,MAP_LAND_TEMP};
+   const guint layers[]={MAP_METAR_OBS,MAP_WEATHER_ICONS,MAP_LAND_TEMP,
+                          MAP_METAR_WIND,MAP_METAR_TEMP_LABELS};
    for(guint i=0;i<G_N_ELEMENTS(layers);i++)
       if(v->layer_visible[layers[i]])
          refresh=MIN(refresh,v->layer_refresh_min[layers[i]]);
@@ -3224,7 +3237,10 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
-   if (v->active_layer == MAP_METAR_OBS) map_metar_draw(v, cr, w, h);
+   if (v->active_layer == MAP_METAR_OBS ||
+       v->active_layer == MAP_METAR_WIND ||
+       v->active_layer == MAP_METAR_TEMP_LABELS)
+      map_metar_draw(v, cr, w, h);
    if (v->active_layer == MAP_WEATHER_ICONS)
       map_weather_icons_draw(v,cr,w,h);
    if (v->active_layer == MAP_NEXRAD) map_wms_draw(v,cr,w,h,0);
@@ -7027,7 +7043,8 @@ static void map_layers_load(MapView *v) {
              * markers even for existing saved stacks. Preserve every
              * operator-defined relative order among older layers. */
             if(id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS ||
-               id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS) {
+               id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
+               id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS) {
                guint where=0;
                while(where<count && order[where]!=MAP_APRS_TRAILS)where++;
                if(where<count) {
@@ -7060,7 +7077,8 @@ static void map_layers_load(MapView *v) {
       guint n=0;
       const guint backgrounds[]={MAP_NWS_ALERTS,MAP_METAR_OBS,
                                   MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR,
-                                  MAP_SEA_TEMP_GRADIENT,MAP_LAND_TEMP,MAP_WEATHER_ICONS};
+                                  MAP_SEA_TEMP_GRADIENT,MAP_LAND_TEMP,MAP_WEATHER_ICONS,
+                                  MAP_METAR_WIND,MAP_METAR_TEMP_LABELS};
       for(guint i=0;i<MAP_LAYER_COUNT;i++) {
          const guint id=v->layer_order[i];
          if(id==MAP_APRS_TRAILS) {
