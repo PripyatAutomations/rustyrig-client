@@ -18,6 +18,8 @@
 #define IC_MAX_QUEUE 64
 typedef struct {
    char id[128], process[80];
+   char definition[RR_COMPOUND_NAME_MAX];
+   char pipeline_hash[65]; /* detect changed recipes at the same revision */
    unsigned rate;
    uint64_t revision;
    gint64 launched, last_attempt;
@@ -285,8 +287,9 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          const rr_compound_graph_t *definition=
             rr_compound_catalog_graph(cat,node.definition_id);
          if(!definition ||
-            rr_compound_graph_page_type(definition)!=RR_COMPOUND_PAGE_GSTREAMER)
-            continue; /* Inert GR/LV2 definition retained for the future. */
+            (rr_compound_graph_page_type(definition)!=RR_COMPOUND_PAGE_GSTREAMER &&
+             rr_compound_graph_page_type(definition)!=RR_COMPOUND_PAGE_LV2))
+            continue; /* GNU Radio needs a different execution backend. */
          char error[160]={0};
          unsigned rate=0;
          char *pipeline=rr_pipeline_compound_gst_compile(cat,node.definition_id,
@@ -305,7 +308,11 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
           * supplies a distinct child process and independent DSP state. */
          ic_worker_t *w=g_hash_table_lookup(ic_workers,qualified);
          const uint64_t rev=rr_compound_catalog_revision(cat,node.definition_id);
-         if(w && w->revision!=rev) {
+         gchar *fingerprint=g_compute_checksum_for_string(
+            G_CHECKSUM_SHA256,pipeline,-1);
+         if(w && (w->revision!=rev || w->rate!=rate ||
+            strcmp(w->definition,node.definition_id) || !fingerprint ||
+            strcmp(w->pipeline_hash,fingerprint))) {
             g_hash_table_remove(ic_workers,qualified);
             w=NULL;
          }
@@ -316,6 +323,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                G_CHECKSUM_SHA256,qualified,-1);
             if (!digest) {
                g_free(w);
+               g_free(fingerprint);
                g_free(pipeline);
                continue;
             }
@@ -323,6 +331,9 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
             g_free(digest);
             w->revision=rev;
             w->rate=rate;
+            g_strlcpy(w->definition,node.definition_id,sizeof(w->definition));
+            if(fingerprint)
+               g_strlcpy(w->pipeline_hash,fingerprint,sizeof(w->pipeline_hash));
             g_hash_table_insert(ic_workers,g_strdup(w->id),w);
          }
          if(w) {
@@ -345,6 +356,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                }
             }
          }
+         g_free(fingerprint);
          g_free(pipeline);
       }
    }
