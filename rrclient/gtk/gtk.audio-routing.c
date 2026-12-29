@@ -12842,6 +12842,19 @@ static char *routing_multiway_destination(unsigned slot, unsigned output) {
       }
       return routing_ab_label(graph_snapshot->nodes[wire->dst].id);
    }
+   /* A persisted cable can appear before its runtime edge is published.
+    * Show the saved destination, but mark it pending until core confirms. */
+   for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+      const routing_wire_intent_t *intent =
+         g_ptr_array_index(routing_wire_intents, i);
+      if (intent->kind != RR_AG_NORMAL || strcmp(intent->from, lane) ||
+          !intent->to[0])
+         continue;
+      char *label = routing_ab_label(intent->to);
+      char *pending = g_strdup_printf("%s (pending)", label);
+      g_free(label);
+      return pending;
+   }
    return NULL;
 }
 
