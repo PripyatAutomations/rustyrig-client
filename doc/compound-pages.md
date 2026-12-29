@@ -2,6 +2,33 @@
 
 ## New IC contract — v1.2.1-pre
 
+### Separate GStreamer and native LV2 execution pages
+
+GStreamer and LV2 **remain different page execution types**. A GStreamer
+page is compiled for the `fwdsp` subprocess and can deliberately contain
+LV2 plugins exposed as GStreamer factories. A native LV2 page is compiled
+for the new isolated **`rrlv2dsp`** subprocess using Lilv, and stores
+**canonical LV2 plugin URIs**, not GStreamer factory names. Both page types
+reuse the same public INSIDE connector, IC instances, PCM wiring and
+worker-supervision lifecycle. GNU Radio remains its own execution domain.
+
+This is an intentional architecture refinement, **not** a compatibility
+requirement. Small-scale prerelease development should refine the schema
+rather than retain alternate legacy execution paths indefinitely.
+
+The native LV2 editor currently accepts a canonical URI and requires an
+explicit 16/44.1/48 kHz PCM rate. Installed URIs can be listed with
+`rrlv2dsp --list` (normally installed alongside `fwdsp`). This initial
+native worker runs **one mono effect per IC** and scalar control ports
+only. Multi-effect chains, LV2 Atom/MIDI features, stereo, native plugin
+discovery in the UI, and remote/server worker activation are unfinished.
+Unsupported plugins fail before READY; no hidden GStreamer fallback occurs.
+
+The exact shared DSP subprocess framing, modem fd contract and server
+backend worker architecture are documented in
+`librustyrig/doc/worker-subprocess-interfaces.md`.
+
+
 ### Native GStreamer/LV2 IC execution (development smoke test)
 
 The local client already has an IC PCM runtime in `rrclient/ic.runtime.c`.
