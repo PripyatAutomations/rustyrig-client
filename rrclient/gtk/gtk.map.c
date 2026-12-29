@@ -169,8 +169,10 @@ typedef struct {
    gint64 tle_updated[2],tle_attempt[2];
    gboolean tle_fetching[2],tle_stopping;
    GtkWidget *tle_status, *satellite_search, *satellite_pass_status;
-   guint satellite_pass_tick;
+   guint satellite_pass_tick, satellite_alert_tick;
    guint64 satellite_selected;
+   GArray *satellite_alerts; /* MapSatelliteAlert; persisted per client. */
+   GtkWidget *satellite_alert_rows, *satellite_lead, *satellite_elevation;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
    GtkWidget *iss_status;
@@ -2553,6 +2555,221 @@ static gboolean map_sgp4_pass_refresh(gpointer user) {
    }
    return G_SOURCE_CONTINUE;
 }
+
+/* Follow multiple satellites; alerts are tied to a stable NORAD ID, not
+ * the currently highlighted map satellite or a remote-control VFO.
+ * Only client-side notifications; no CAT/PTT side effects. */
+typedef struct {
+   guint64 norad;
+   guint lead_min, min_elevation;
+   gint64 last_fired_aos, next_aos, next_los, last_computed;
+   double max_elevation, station_lat, station_lon;
+} MapSatelliteAlert;
+#define MAP_SAT_ALERT_LIMIT 16
+static void map_sat_alerts_save(MapView *v) {
+   GString *saved=g_string_new("");
+   if(v->satellite_alerts)
+      for(guint i=0;i<v->satellite_alerts->len;i++) {
+         const MapSatelliteAlert *a=&g_array_index(v->satellite_alerts,
+                                                   MapSatelliteAlert,i);
+         g_string_append_printf(saved,"%"G_GUINT64_FORMAT",%u,%u,%"G_GINT64_FORMAT";",
+             a->norad,a->lead_min,a->min_elevation,a->last_fired_aos);
+      }
+   rrclient_database_setting_set("map.satellite.pass_alerts",saved->str);
+   g_string_free(saved,TRUE);
+}
+static void map_sat_alerts_load(MapView *v) {
+   if(v->satellite_alerts)return;
+   v->satellite_alerts=g_array_new(FALSE,FALSE,sizeof(MapSatelliteAlert));
+   char *setting=rrclient_database_setting_get("map.satellite.pass_alerts");
+   if(!setting)return;
+   gchar **rows=g_strsplit(setting,";",MAP_SAT_ALERT_LIMIT+2);
+   for(guint i=0;rows[i] && v->satellite_alerts->len<MAP_SAT_ALERT_LIMIT;i++) {
+      guint64 norad=0;
+      unsigned lead=0,min_el=0;
+      gint64 fired=0;
+      char suffix=0;
+      if(sscanf(rows[i],"%"SCNu64",%u,%u,%"SCNd64"%c",
+          &norad,&lead,&min_el,&fired,&suffix)!=4 ||
+         !norad || norad>=1000000000ULL || lead>120 || min_el>60 ||
+         fired<0)continue;
+      gboolean duplicate=FALSE;
+      for(guint j=0;j<v->satellite_alerts->len;j++)
+         if(g_array_index(v->satellite_alerts,MapSatelliteAlert,j).norad==norad)
+            duplicate=TRUE;
+      if(duplicate)continue;
+      MapSatelliteAlert a={.norad=norad,.lead_min=lead,
+         .min_elevation=min_el,.last_fired_aos=fired};
+      g_array_append_val(v->satellite_alerts,a);
+   }
+   g_strfreev(rows);g_free(setting);
+}
+/* Find the first complete future pass that satisfies the minimum
+ * maximum-elevation threshold. Reject incomplete window predictions rather
+ * than sending an alert for an unverified pass. */
+static gboolean map_sat_alert_next_pass(const MapOmmElement *sat,
+                      double observer_lat,double observer_lon,
+                      guint minimum,gint64 now,
+                      gint64 *aos,gint64 *los,double *maximum) {
+   if(!sat || fabs((double)now-sat->epoch_seconds)>7.*86400.)
+      return FALSE;
+   sgp4_look_angles_t prev={0};
+   if(!map_sgp4_look(sat,(double)now,observer_lat,observer_lon,&prev))
+      return FALSE;
+   gboolean in_pass=prev.elevation_rad>=0.;
+   double start=0.,peak=in_pass?prev.elevation_rad:-M_PI_2;
+   for(gint64 t=now+60;t<=now+36*3600;t+=60) {
+      sgp4_look_angles_t look={0};
+      if(!map_sgp4_look(sat,(double)t,observer_lat,observer_lon,&look))
+         return FALSE;
+      if(!in_pass && prev.elevation_rad<0. && look.elevation_rad>=0.) {
+         start=map_sgp4_horizon_cross(sat,observer_lat,observer_lon,
+                                     t-60,t,TRUE);
+         in_pass=TRUE;peak=look.elevation_rad;
+      }
+      if(in_pass && look.elevation_rad>peak)peak=look.elevation_rad;
+      if(in_pass && prev.elevation_rad>=0. && look.elevation_rad<0.) {
+         const double end=map_sgp4_horizon_cross(sat,observer_lat,observer_lon,
+                                                t-60,t,FALSE);
+         if(start>0. && sgp4_rad_to_deg(peak)+0.001>=minimum) {
+            *aos=(gint64)start;*los=(gint64)end;
+            *maximum=sgp4_rad_to_deg(peak);
+            return TRUE;
+         }
+         start=0.;in_pass=FALSE;peak=-M_PI_2;
+      }
+      prev=look;
+   }
+   return FALSE;
+}
+static void map_sat_alert_notify(const MapOmmElement *sat,
+                                 const MapSatelliteAlert *alert) {
+   GApplication *app=g_application_get_default();
+   GDateTime *dt=g_date_time_new_from_unix_local(alert->next_aos);
+   gchar *time=dt?g_date_time_format(dt,"%H:%M"):g_strdup("soon");
+   const gchar *name=sat?sat->name:"Satellite";
+   gchar *title=g_strdup_printf("%s passing your station",name);
+   gchar *body=g_strdup_printf(
+      "AOS %s local · max elevation %.0f° · NORAD %"G_GUINT64_FORMAT,
+      time,alert->max_elevation,alert->norad);
+   if(app && g_application_get_is_registered(app) &&
+      g_application_get_application_id(app)) {
+      GNotification *notification=g_notification_new(title);
+      g_notification_set_body(notification,body);
+      gchar *id=g_strdup_printf("rustyrig-satellite-%"G_GUINT64_FORMAT,
+                               alert->norad);
+      g_application_send_notification(app,id,notification);
+      g_free(id);g_object_unref(notification);
+   } else {
+      /* Useful fallback for non-GApplication GTK hosts; no modal dialog. */
+      g_message("Satellite pass alert: %s — %s",title,body);
+      GdkDisplay *display=gdk_display_get_default();
+      if(display)gdk_display_beep(display);
+   }
+   g_free(title);g_free(body);g_free(time);
+   if(dt)g_date_time_unref(dt);
+}
+static gboolean map_sat_alerts_tick(gpointer user) {
+   MapView *v=user;
+   if(!v->satellite_alerts || !v->satellite_alerts->len)return G_SOURCE_CONTINUE;
+   double lat,lon;
+   if(!map_follow_position(v,&lat,&lon))return G_SOURCE_CONTINUE;
+   const gint64 now=(gint64)time(NULL);
+   gboolean save=FALSE;
+   for(guint i=0;i<v->satellite_alerts->len;i++) {
+      MapSatelliteAlert *alert=&g_array_index(v->satellite_alerts,
+                                              MapSatelliteAlert,i);
+      const MapOmmElement *sat=map_sgp4_find(v,alert->norad);
+      if(!sat)continue;
+      if(!alert->last_computed || now-alert->last_computed>=300 ||
+         (alert->next_los && now>=alert->next_los) ||
+         fabs(alert->station_lat-lat)>.00001 ||
+         fabs(alert->station_lon-lon)>.00001) {
+         gint64 aos=0,los=0;
+         double max_el=0.;
+         const gboolean found=map_sat_alert_next_pass(sat,lat,lon,
+              alert->min_elevation,now,&aos,&los,&max_el);
+         alert->last_computed=now;
+         alert->station_lat=lat;alert->station_lon=lon;
+         alert->next_aos=found?aos:0;
+         alert->next_los=found?los:0;
+         alert->max_elevation=found?max_el:0.;
+      }
+      if(alert->next_aos && alert->last_fired_aos!=alert->next_aos &&
+         now>=alert->next_aos-(gint64)alert->lead_min*60 &&
+         now<=alert->next_aos+30) {
+         map_sat_alert_notify(sat,alert);
+         alert->last_fired_aos=alert->next_aos;
+         save=TRUE;
+      }
+   }
+   if(save)map_sat_alerts_save(v);
+   return G_SOURCE_CONTINUE;
+}
+static void map_sat_alerts_rebuild(MapView *v);
+static void map_sat_alert_remove(GtkButton *button,gpointer user) {
+   MapView *v=user;
+   const guint64 norad=(guint64)(uintptr_t)
+       g_object_get_data(G_OBJECT(button),"map-sat-alert-id");
+   for(guint i=0;v->satellite_alerts && i<v->satellite_alerts->len;i++) {
+      if(g_array_index(v->satellite_alerts,MapSatelliteAlert,i).norad==norad) {
+         g_array_remove_index(v->satellite_alerts,i);
+         map_sat_alerts_save(v);map_sat_alerts_rebuild(v);
+         return;
+      }
+   }
+}
+static void map_sat_alerts_rebuild(MapView *v) {
+   if(!v->satellite_alert_rows)return;
+   GList *children=gtk_container_get_children(GTK_CONTAINER(v->satellite_alert_rows));
+   for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
+   g_list_free(children);
+   for(guint i=0;v->satellite_alerts && i<v->satellite_alerts->len;i++) {
+      const MapSatelliteAlert *a=&g_array_index(v->satellite_alerts,
+                                                MapSatelliteAlert,i);
+      const MapOmmElement *sat=map_sgp4_find(v,a->norad);
+      GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+      gchar *label=g_strdup_printf("%s · %u min · ≥%u°",
+          sat?sat->name:"NORAD",a->lead_min,a->min_elevation);
+      GtkWidget *name=gtk_label_new(label);
+      g_free(label);
+      gtk_label_set_xalign(GTK_LABEL(name),0.);
+      gtk_label_set_ellipsize(GTK_LABEL(name),PANGO_ELLIPSIZE_END);
+      gtk_widget_set_tooltip_text(name,sat?sat->name:"Orbit unavailable");
+      gtk_box_pack_start(GTK_BOX(row),name,TRUE,TRUE,0);
+      GtkWidget *remove=gtk_button_new_from_icon_name(
+          "list-remove-symbolic",GTK_ICON_SIZE_MENU);
+      gtk_widget_set_tooltip_text(remove,"Remove satellite pass alert");
+      g_object_set_data(G_OBJECT(remove),"map-sat-alert-id",
+                        (gpointer)(uintptr_t)a->norad);
+      g_signal_connect(remove,"clicked",G_CALLBACK(map_sat_alert_remove),v);
+      gtk_box_pack_end(GTK_BOX(row),remove,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(v->satellite_alert_rows),row,FALSE,FALSE,0);
+   }
+   gtk_widget_show_all(v->satellite_alert_rows);
+}
+static void map_sat_alert_add(GtkButton *button,gpointer user) {
+   (void)button;
+   MapView *v=user;
+   if(!v->satellite_alerts ||
+      v->satellite_alerts->len>=MAP_SAT_ALERT_LIMIT ||
+      !map_sgp4_find(v,v->satellite_selected))return;
+   for(guint i=0;i<v->satellite_alerts->len;i++)
+      if(g_array_index(v->satellite_alerts,MapSatelliteAlert,i).norad==
+         v->satellite_selected)return;
+   const gchar *lead=gtk_combo_box_get_active_id(
+                            GTK_COMBO_BOX(v->satellite_lead));
+   const gchar *minimum=gtk_combo_box_get_active_id(
+                            GTK_COMBO_BOX(v->satellite_elevation));
+   MapSatelliteAlert a={.norad=v->satellite_selected,
+      .lead_min=lead?(guint)atoi(lead):10,
+      .min_elevation=minimum?(guint)atoi(minimum):10};
+   g_array_append_val(v->satellite_alerts,a);
+   map_sat_alerts_save(v);
+   map_sat_alerts_rebuild(v);
+   (void)map_sat_alerts_tick(v);
+}
+
 static gboolean map_sgp4_select_name(MapView *v,const char *query) {
    if(!query || !*query)return FALSE;
    char *end=NULL;
@@ -8037,6 +8254,9 @@ static void map_layers_rebuild(MapView *v) {
    v->tle_status=NULL;
    v->satellite_search=NULL;
    v->satellite_pass_status=NULL;
+   v->satellite_alert_rows=NULL;
+   v->satellite_lead=NULL;
+   v->satellite_elevation=NULL;
    v->quakes_status=NULL;
    v->sea_points_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
@@ -8137,6 +8357,43 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_xalign(GTK_LABEL(v->satellite_pass_status),0.);
          gtk_box_pack_start(GTK_BOX(group),v->satellite_pass_status,FALSE,FALSE,1);
          map_sgp4_pass_refresh(v);
+         GtkWidget *alert_header=gtk_label_new("Pass alerts for selected satellites");
+         gtk_label_set_xalign(GTK_LABEL(alert_header),0.);
+         gtk_box_pack_start(GTK_BOX(group),alert_header,FALSE,FALSE,1);
+         GtkWidget *alert_controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+         GtkWidget *lead=gtk_combo_box_text_new();
+         v->satellite_lead=lead;
+         const guint lead_values[]={0,5,10,15,30,60,120};
+         for(guint k=0;k<G_N_ELEMENTS(lead_values);k++){
+            gchar *id=g_strdup_printf("%u",lead_values[k]);
+            gchar *label=g_strdup_printf("%u min before AOS",lead_values[k]);
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(lead),id,label);
+            g_free(id);g_free(label);
+         }
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(lead),"10");
+         gtk_widget_set_tooltip_text(lead,"Lead time before predicted satellite arrival");
+         gtk_box_pack_start(GTK_BOX(alert_controls),lead,TRUE,TRUE,0);
+         GtkWidget *elevation=gtk_combo_box_text_new();
+         v->satellite_elevation=elevation;
+         const guint elevations[]={0,5,10,20,30,45,60};
+         for(guint k=0;k<G_N_ELEMENTS(elevations);k++){
+            gchar *id=g_strdup_printf("%u",elevations[k]);
+            gchar *label=g_strdup_printf("≥%u° peak",elevations[k]);
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(elevation),id,label);
+            g_free(id);g_free(label);
+         }
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(elevation),"10");
+         gtk_widget_set_tooltip_text(elevation,"Ignore passes with a lower peak elevation");
+         gtk_box_pack_start(GTK_BOX(alert_controls),elevation,TRUE,TRUE,0);
+         gtk_box_pack_start(GTK_BOX(group),alert_controls,FALSE,FALSE,1);
+         GtkWidget *add_alert=gtk_button_new_with_label("Alert for selected satellite");
+         gtk_widget_set_tooltip_text(add_alert,
+            "Save a notification for the current NORAD satellite and station");
+         g_signal_connect(add_alert,"clicked",G_CALLBACK(map_sat_alert_add),v);
+         gtk_box_pack_start(GTK_BOX(group),add_alert,FALSE,FALSE,1);
+         v->satellite_alert_rows=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
+         gtk_box_pack_start(GTK_BOX(group),v->satellite_alert_rows,FALSE,FALSE,1);
+         map_sat_alerts_rebuild(v);
       }
       if(id==MAP_NWS_ALERTS) {
          v->alerts_status=gtk_label_new(NULL);
@@ -8262,6 +8519,7 @@ void rr_gtk_map_init(void) {
    }
    v->tle_timer=g_timeout_add_seconds(300,map_tle_refresh,NULL);
    v->satellite_pass_tick=g_timeout_add_seconds(120,map_sgp4_pass_refresh,v);
+   v->satellite_alert_tick=g_timeout_add_seconds(30,map_sat_alerts_tick,v);
    (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
    (void)map_iss_refresh(NULL);
@@ -8336,6 +8594,7 @@ void rr_gtk_map_init(void) {
    v->receiver_sources_mask = rr_sdr_sources_load();
    v->hide_unlocated = TRUE;
    v->zoom = 1.;
+   map_sat_alerts_load(v);
    v->satellite_selected=25544; /* ISS; selection is persistent. */
    char *sat_setting=rrclient_database_setting_get("map.satellite.norad");
    if(sat_setting && *sat_setting) {
@@ -9365,6 +9624,9 @@ void rr_gtk_map_shutdown(void) {
    v->tle_stopping=TRUE;
    if(v->tle_timer)g_source_remove(v->tle_timer);
    if(v->satellite_pass_tick)g_source_remove(v->satellite_pass_tick);
+   if(v->satellite_alert_tick)g_source_remove(v->satellite_alert_tick);
+   if(v->satellite_alerts)g_array_unref(v->satellite_alerts);
+   v->satellite_alerts=NULL;
    for(guint group=0;group<2;group++) {
       if(v->omm_elements[group])g_array_unref(v->omm_elements[group]);
       v->omm_elements[group]=NULL;
