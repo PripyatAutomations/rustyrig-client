@@ -10,6 +10,7 @@
 #include <rrclient/map.providers.h>
 #include <rrclient/map.alerts.h>
 #include <rrclient/map.metar.h>
+#include <rrclient/satellite.events.h>
 #include <rrclient/sgp4.h>
 #include <rrclient/map.wms.h>
 #include <rrclient/map.quakes.h>
@@ -172,6 +173,7 @@ typedef struct {
    gboolean tle_fetching[MAP_SAT_GROUP_COUNT],tle_stopping;
    GtkWidget *tle_status, *satellite_search, *satellite_pass_status;
    guint satellite_pass_tick, satellite_alert_tick;
+   rr_event_token_t satellite_alert_token;
    guint64 satellite_selected;
    GArray *satellite_alerts; /* MapSatelliteAlert; persisted per client. */
    GtkWidget *satellite_alert_rows, *satellite_lead, *satellite_elevation;
@@ -2656,27 +2658,79 @@ static gboolean map_sat_alert_next_pass(const MapOmmElement *sat,
    }
    return FALSE;
 }
-static void map_sat_alert_notify(const MapOmmElement *sat,
-                                 const MapSatelliteAlert *alert) {
-   GApplication *app=g_application_get_default();
-   GDateTime *dt=g_date_time_new_from_unix_local(alert->next_aos);
+
+/* String escaping is performed on UTF-8 bytes; Unicode is preserved as UTF-8,
+ * and JSON controls/quotes/backslashes are always escaped. */
+static gchar *map_sat_json_string(const char *input) {
+   GString *out=g_string_new("\"");
+   for(const unsigned char *p=(const unsigned char *)(input?input:"");*p;p++) {
+      if(*p=='\"' || *p=='\\') {
+         g_string_append_c(out,'\\');g_string_append_c(out,(char)*p);
+      } else if(*p<32)g_string_append_printf(out,"\\u%04x",*p);
+      else g_string_append_c(out,(char)*p);
+   }
+   g_string_append_c(out,'\"');
+   return g_string_free(out,FALSE);
+}
+/* The predictor owns only the event, never the notification. Clients,
+ * builtins and RustyScript can independently subscribe to the domain. */
+static void map_sat_alert_publish(const MapOmmElement *sat,
+                                  const MapSatelliteAlert *alert,
+                                  MapView *v,double latitude,double longitude) {
+   gchar *name=map_sat_json_string(sat?sat->name:"Satellite");
+   gchar *observer=map_sat_json_string(v->follow_target[0]?
+                                      v->follow_target:"auto");
+   gchar *event_id=g_strdup_printf("%"G_GUINT64_FORMAT":%"G_GINT64_FORMAT,
+                                  alert->norad,alert->next_aos);
+   gchar *id=map_sat_json_string(event_id);
+   gchar *json=g_strdup_printf(
+      "{\"kind\":\"aos_warning\",\"source\":\"sgp4_omm\","
+      "\"norad_id\":%"G_GUINT64_FORMAT",\"name\":%s,"
+      "\"event_id\":%s,\"aos_unix\":%"G_GINT64_FORMAT","
+      "\"los_unix\":%"G_GINT64_FORMAT","
+      "\"lead_minutes\":%u,\"minimum_peak_elevation_deg\":%u,"
+      "\"maximum_elevation_deg\":%.3f,"
+      "\"observer_latitude\":%.7f,\"observer_longitude\":%.7f,"
+      "\"observer\":%s}",
+      alert->norad,name,id,alert->next_aos,alert->next_los,
+      alert->lead_min,alert->min_elevation,alert->max_elevation,
+      latitude,longitude,observer);
+   event_emit(RRCLIENT_SATELLITE_PASS_ALERT_EVENT,NULL,json);
+   g_free(json);g_free(id);g_free(event_id);
+   g_free(observer);g_free(name);
+}
+/* Default builtin event subscriber. Does not decide whether an alert fires.
+ * Scripts can subscribe to the same event independently, and disabling this
+ * presentation handler will not alter pass prediction or event publication. */
+static void map_sat_alert_builtin(const char *event,const char *data,
+                                  rrconn_t *client,void *unused) {
+   (void)event;(void)client;(void)unused;
+   if(!data || !*data)return;
+   dict *d=json2dict(data);
+   if(!d)return;
+   const char *kind=dict_get(d,"kind","");
+   if(strcmp(kind,"aos_warning")){dict_free(d);return;}
+   const char *name=dict_get(d,"name","Satellite");
+   const char *id=dict_get(d,"norad_id","0");
+   const char *aos=dict_get(d,"aos_unix","0");
+   const char *max=dict_get(d,"maximum_elevation_deg","0");
+   gchar *end=NULL;
+   gint64 when=g_ascii_strtoll(aos,&end,10);
+   if(end==aos || *end || when<=0){dict_free(d);return;}
+   GDateTime *dt=g_date_time_new_from_unix_local(when);
    gchar *time=dt?g_date_time_format(dt,"%H:%M"):g_strdup("soon");
-   const gchar *name=sat?sat->name:"Satellite";
    gchar *title=g_strdup_printf("%s passing your station",name);
-   gchar *body=g_strdup_printf(
-      "AOS %s local · max elevation %.0f° · NORAD %"G_GUINT64_FORMAT,
-      time,alert->max_elevation,alert->norad);
+   gchar *body=g_strdup_printf("AOS %s local · max elevation %s° · NORAD %s",
+                               time,max,id);
+   GApplication *app=g_application_get_default();
    if(app && g_application_get_is_registered(app) &&
       g_application_get_application_id(app)) {
       GNotification *notification=g_notification_new(title);
       g_notification_set_body(notification,body);
-      gchar *id=g_strdup_printf("rustyrig-satellite-%"G_GUINT64_FORMAT,
-                               alert->norad);
-      g_application_send_notification(app,id,notification);
-      g_free(id);g_object_unref(notification);
+      gchar *notification_id=g_strdup_printf("rustyrig-satellite-%s",id);
+      g_application_send_notification(app,notification_id,notification);
+      g_free(notification_id);g_object_unref(notification);
    } else {
-      /* GTK hosts without a registered GApplication use desktop notify-send
-       * where installed (Linux), never blocking or raising a modal dialog. */
       if(g_find_program_in_path("notify-send")) {
          const gchar *argv[]={"notify-send","--app-name=RustyRig",
                                "--icon=satellite",title,body,NULL};
@@ -2691,6 +2745,7 @@ static void map_sat_alert_notify(const MapOmmElement *sat,
    }
    g_free(title);g_free(body);g_free(time);
    if(dt)g_date_time_unref(dt);
+   dict_free(d);
 }
 static void map_sat_alerts_rebuild(MapView *v);
 static gboolean map_sat_alerts_tick(gpointer user) {
@@ -2724,8 +2779,9 @@ static gboolean map_sat_alerts_tick(gpointer user) {
       if(alert->next_aos && alert->last_fired_aos!=alert->next_aos &&
          now>=alert->next_aos-(gint64)alert->lead_min*60 &&
          now<=alert->next_aos+30) {
-         map_sat_alert_notify(sat,alert);
+         /* Set the deduplication marker before synchronous dispatch. */
          alert->last_fired_aos=alert->next_aos;
+         map_sat_alert_publish(sat,alert,v,lat,lon);
          save=TRUE;
       }
    }
@@ -8625,6 +8681,8 @@ void rr_gtk_map_init(void) {
    }
    v->tle_timer=g_timeout_add_seconds(300,map_tle_refresh,NULL);
    v->satellite_pass_tick=g_timeout_add_seconds(120,map_sgp4_pass_refresh,v);
+   v->satellite_alert_token=event_on_domain_token(
+      RRCLIENT_SATELLITE_PASS_ALERT_EVENT,map_sat_alert_builtin,NULL,"gtk");
    v->satellite_alert_tick=g_timeout_add_seconds(30,map_sat_alerts_tick,v);
    (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
@@ -9731,6 +9789,7 @@ void rr_gtk_map_shutdown(void) {
    if(v->tle_timer)g_source_remove(v->tle_timer);
    if(v->satellite_pass_tick)g_source_remove(v->satellite_pass_tick);
    if(v->satellite_alert_tick)g_source_remove(v->satellite_alert_tick);
+   if(v->satellite_alert_token)event_off_token(v->satellite_alert_token);
    if(v->satellite_alerts)g_array_unref(v->satellite_alerts);
    v->satellite_alerts=NULL;
    for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
