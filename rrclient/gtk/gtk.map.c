@@ -27,6 +27,7 @@
 #include <rrclient/cmd.h>
 #include <rrclient/vfo.snapshot.h>
 #include "gtk.audio-routing.h"
+#include "gtk.graph-toolbar.shared.h"
 #include <librustyaxe/core.h>
 #include <librustyaxe/json.h>
 #include <librrprotocol/rrprotocol.h>
@@ -6870,42 +6871,37 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
 }
 static void map_layers_panel_resize(MapView *v) {
    if(!v->layers_window || !v->layers_scroll || !v->layer_list)return;
-   GdkDisplay *display=gtk_widget_get_display(v->layers_window);
-   GdkWindow *gwindow=gtk_widget_get_window(v->layers_window);
-   GdkMonitor *monitor=gwindow ?
-      gdk_display_get_monitor_at_window(display,gwindow) :
-      gdk_display_get_primary_monitor(display);
-   GdkRectangle work={0,0,900,700};
-   if(monitor)gdk_monitor_get_workarea(monitor,&work);
+   GtkWidget *top=v->page?gtk_widget_get_toplevel(v->page):NULL;
+   /* A GtkPopover belongs to the rrclient window, not the desktop.
+    * Constrain the scrolling list to available GTK logical dimensions. */
+   gint available_h=GTK_IS_WIDGET(top)?gtk_widget_get_allocated_height(top):700;
+   gint available_w=GTK_IS_WIDGET(top)?gtk_widget_get_allocated_width(top):700;
    gint minimum=0,natural=0;
    gtk_widget_get_preferred_height(v->layer_list,&minimum,&natural);
-   /* The footer and two map-style controls use roughly 180 logical units.
-    * Reserve room for window decoration and constrain only list height. */
-   const gint max_list=MAX(120,MIN(620,work.height-260));
+   const gint max_list=MAX(90,MIN(620,available_h-265));
    const gint list_height=MIN(MAX(1,natural),max_list);
-   const gint list_width=MIN(390,MAX(220,work.width-90));
+   const gint list_width=MIN(390,MAX(210,available_w-65));
    gtk_widget_set_size_request(v->layers_scroll,list_width,list_height);
 }
 static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    MapView *v=user;
    if(v->layers_window) {
-      map_layers_panel_resize(v);
-      gtk_widget_show(v->layers_window);
-      gtk_window_present(GTK_WINDOW(v->layers_window));
+      if(gtk_widget_get_visible(v->layers_window))
+         gtk_popover_popdown(GTK_POPOVER(v->layers_window));
+      else {
+         map_layers_panel_resize(v);
+         gtk_widget_show_all(v->layers_window);
+         gtk_popover_popup(GTK_POPOVER(v->layers_window));
+      }
       return;
    }
-   GtkWidget *window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   GtkWidget *window=gtk_popover_new(GTK_WIDGET(button));
    v->layers_window=window;
-   gtk_window_set_title(GTK_WINDOW(window),"Map Layers");
-   gtk_window_set_type_hint(GTK_WINDOW(window),GDK_WINDOW_TYPE_HINT_UTILITY);
-   gtk_window_set_resizable(GTK_WINDOW(window),FALSE);
-   gtk_window_set_destroy_with_parent(GTK_WINDOW(window),TRUE);
-   GtkWidget *top=v->page?gtk_widget_get_toplevel(v->page):NULL;
-   if(GTK_IS_WINDOW(top))gtk_window_set_transient_for(GTK_WINDOW(window),GTK_WINDOW(top));
+   gtk_popover_set_position(GTK_POPOVER(window),GTK_POS_BOTTOM);
+   gtk_popover_set_modal(GTK_POPOVER(window),FALSE);
    g_signal_connect(window,"destroy",G_CALLBACK(map_layers_panel_destroy),v);
    g_signal_connect(window,"scroll-event",
       G_CALLBACK(map_layers_window_scroll),v);
-   g_signal_connect(window,"delete-event",G_CALLBACK(gtk_widget_hide_on_delete),NULL);
    if(v->page)g_signal_connect_object(v->page,"destroy",
       G_CALLBACK(gtk_widget_destroy),window,G_CONNECT_SWAPPED);
    GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
@@ -6961,9 +6957,7 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
 
    gtk_widget_show_all(panel);
    map_layers_panel_resize(v);
-   gtk_widget_show(window);
-   gtk_window_present(GTK_WINDOW(window));
-   (void)button;
+   gtk_popover_popup(GTK_POPOVER(window));
 }
 static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *event,
                                           gpointer user) {
@@ -7221,7 +7215,7 @@ void rr_gtk_map_show(void) {
    gtk_box_pack_end(GTK_BOX(options), filters_button, FALSE, FALSE, 1);
    GtkWidget *layers_shortcut=gtk_button_new_with_label("Layers");
    gtk_widget_set_tooltip_text(layers_shortcut,
-      "Open the floating map layers panel (order, opacity and scale)");
+      "Open the in-app map layers panel (order, opacity and scale)");
    g_signal_connect(layers_shortcut,"clicked",
       G_CALLBACK(map_layers_toolbar_clicked),v);
    gtk_box_pack_end(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
