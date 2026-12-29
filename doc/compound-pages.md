@@ -23,11 +23,19 @@ bindings (including RPC REQUEST/REPLY) on INSIDE and lowers their outside
 instances to explicit typed graph wires. Remote Routing's **Messages
 (Advanced)** menu now stages RPC Client and RPC Service add-on blocks
 with request/reply ports; their saved wiring projects into the shared
-MESSAGE graph. This is **not** a working RPC dispatch service: the host
-must authenticate each caller, check method-level authorization, reject
-expired requests, resolve the service registry, schedule dispatch outside
-the PCM thread, and bind actual mesh delivery before marking the block
-healthy. No remote call, TX/PTT or arbitrary script execution is granted
+MESSAGE graph. The server now has a control-thread adapter to the preexisting
+`rpc.services` method registry and `rpc.pending` replay ledger. The
+adapter uses the exact authenticated mesh origin, expiry, and saved RPC
+REQUEST/REPLY cables; replies to network callers must go toward that
+same authenticated peer. An outbound RPC Client API also registers
+correlation IDs before using its single saved Remote Trunk.
+
+**Still required:** native compile/2-server interoperability verification,
+wiring a user-facing RustyScript request action to the server API, UI
+readiness and diagnostic subscriptions, and the larger native Routing-block
+IC converter. The built-in server RPC methods are read-only and default
+denied unless explicitly enabled. No graph wiring enables arbitrary
+remote methods, script execution, TX/PTT or a new mesh capability. No remote call, TX/PTT or arbitrary script execution is granted
 by adding or wiring these blocks.
 The existing **Add → Special → Complex Block (IC)** menu is retained as
 the way to insert published definitions.
