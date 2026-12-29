@@ -108,10 +108,11 @@ bool rr_map_store_open(rr_map_store_t *store, const char *directory) {
       g_free(default_dir);
       return false;
    }
-   /* Geography stays cached on disk; decoded spots and the recent feed
-    * exist only for this client session. Do not reopen old spots.sqlite3. */
+   /* Keep operator data separate from client.db and the geography cache.
+    * Reopen the existing spots.sqlite3, preserving older installations'
+    * recorded spots and any future callbook/QSO records across upgrades. */
    bool ok = connect_db(&store->map, directory, "map.sqlite3") &&
-             sqlite3_open_v2(":memory:", &store->spots, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK;
+             connect_db(&store->spots, directory, "spots.sqlite3");
    g_free(default_dir);
    if (!ok) {
       rr_map_store_close(store);
@@ -171,7 +172,17 @@ bool rr_map_store_open(rr_map_store_t *store, const char *directory) {
                           "message TEXT NOT NULL,is_cq INTEGER NOT NULL,located INTEGER NOT NULL,"
                           "snr REAL);"
                           "CREATE INDEX IF NOT EXISTS observations_time "
-                          "ON observations(received_at DESC);")) {
+                          "ON observations(received_at DESC);"
+                          /* Operator records are never subject to automated retention. */
+                          "CREATE TABLE IF NOT EXISTS callsign_notes("
+                          "callsign TEXT PRIMARY KEY COLLATE NOCASE, note TEXT NOT NULL,"
+                          "modified_at INTEGER NOT NULL);"
+                          "CREATE TABLE IF NOT EXISTS qso_history("
+                          "id INTEGER PRIMARY KEY, callsign TEXT NOT NULL COLLATE NOCASE,"
+                          "started_at INTEGER NOT NULL, band TEXT NOT NULL DEFAULT '',"
+                          "mode TEXT NOT NULL DEFAULT '', frequency_hz INTEGER NOT NULL DEFAULT 0,"
+                          "notes TEXT NOT NULL DEFAULT '');"
+                          "CREATE INDEX IF NOT EXISTS qso_call_time ON qso_history(callsign,started_at DESC);")) {
       goto failed;
    }
    if (!spot_schema_upgrade(store->spots)) {
