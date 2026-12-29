@@ -2183,7 +2183,7 @@ static void map_reference_latitudes_draw(MapView *v,cairo_t *cr,int w,int h) {
 /* Public USGS last-24h earthquake epicenters, not ShakeMap intensities.
  * Headless JSON parser and bounded retained cache; surface magnitudes are
  * labels rather than a prediction of felt shaking. */
-#define MAP_USGS_QUAKE_URL "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson"
+#define MAP_USGS_QUAKE_URL "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"
 static gchar *map_quakes_cache_path(void) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
                            "usgs-quakes-day.geojson",NULL);
