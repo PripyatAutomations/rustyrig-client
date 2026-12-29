@@ -25,7 +25,7 @@ typedef gchar *(*rr_gtk_compound_pad_lookup_fn)(
    const char *factory,const char *provider,void *user);
 typedef struct {
    GtkWidget *window,*canvas,*breadcrumb;
-   GtkWidget *add_native_button,*add_gst_button,*insert_compound_button,
+   GtkWidget *add_native_button,*add_gst_button,*add_lv2_button,*insert_compound_button,
              *expose_property_button;
    rr_compound_catalog_t *catalog;
    rr_compound_graph_t *draft;
@@ -257,12 +257,16 @@ static void rr_gtk_compound_refresh(rr_gtk_compound_workbench_t *w) {
    if(w->add_gst_button)
       gtk_widget_set_sensitive(w->add_gst_button,
          w->writable && w->draft && type==RR_COMPOUND_PAGE_GSTREAMER);
+   if(w->add_lv2_button)
+      gtk_widget_set_sensitive(w->add_lv2_button,
+         w->writable && w->draft &&
+         (type==RR_COMPOUND_PAGE_GSTREAMER || type==RR_COMPOUND_PAGE_LV2));
    if(w->insert_compound_button)
       gtk_widget_set_sensitive(w->insert_compound_button,
          w->writable && w->draft && type==RR_COMPOUND_PAGE_GRAPH);
    if(w->expose_property_button)
       gtk_widget_set_sensitive(w->expose_property_button,
-         w->writable && w->draft && type==RR_COMPOUND_PAGE_GRAPH);
+         w->writable && w->draft);
    if(w->canvas) {
       rr_gtk_compound_rebuild(w);
       gtk_widget_queue_draw(w->canvas);
@@ -618,9 +622,9 @@ static void rr_gtk_compound_new(GtkButton *button,gpointer user) {
       "_Cancel",GTK_RESPONSE_CANCEL,"_Create",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *type_combo=gtk_combo_box_text_new();
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"Graph — native RustyRig blocks");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GStreamer — GStreamer elements only");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GStreamer — GStreamer and LV2 effects (one pipeline)");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GNU Radio — GNU Radio blocks only");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"LV2 — LV2 plugin blocks only");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"LV2 — legacy LV2-only page (existing projects)");
    gtk_combo_box_set_active(GTK_COMBO_BOX(type_combo),0);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),
                       type_combo,FALSE,FALSE,12);
