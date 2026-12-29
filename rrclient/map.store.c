@@ -769,6 +769,13 @@ uint64_t rr_map_spots_db_bytes(rr_map_store_t *store) {
    uint64_t size = map_pragma_u64(store->spots, "PRAGMA page_size");
    return pages * size;
 }
+bool rr_map_store_compact(rr_map_store_t *store) {
+   if (!store || !store->spots) return false;
+   /* Explicit operator action only, never from the live decoder hot path. */
+   if (!run(store->spots, "VACUUM")) return false;
+   return sqlite3_wal_checkpoint_v2(store->spots, NULL,
+                                    SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL) == SQLITE_OK;
+}
 /* Trim oldest expendable history in bounded batches; never drop manual records.
  * SQLite's file may remain larger until a later VACUUM/checkpoint. */
 static bool map_prune_capacity(sqlite3 *db, unsigned max_mib) {
