@@ -2146,10 +2146,17 @@ static gboolean map_metar_refresh(gpointer unused) {
    (void)unused;
    MapView *v=&map_view;
    map_metar_status_update(v);
-   if(!v->layer_visible[MAP_METAR_OBS] || v->metar_fetching ||
+   if(!(v->layer_visible[MAP_METAR_OBS] ||
+        v->layer_visible[MAP_WEATHER_ICONS] ||
+        v->layer_visible[MAP_LAND_TEMP]) || v->metar_fetching ||
       v->metar_stopping)return G_SOURCE_CONTINUE;
    gint64 now=(gint64)time(NULL);
-   gint64 interval=(gint64)v->layer_refresh_min[MAP_METAR_OBS]*60;
+   guint refresh=MAP_AURORA_MAX_REFRESH;
+   const guint layers[]={MAP_METAR_OBS,MAP_WEATHER_ICONS,MAP_LAND_TEMP};
+   for(guint i=0;i<G_N_ELEMENTS(layers);i++)
+      if(v->layer_visible[layers[i]])
+         refresh=MIN(refresh,v->layer_refresh_min[layers[i]]);
+   gint64 interval=(gint64)refresh*60;
    if((v->metar_last_attempt && now-v->metar_last_attempt<interval) ||
       (v->metar_updated && now-v->metar_updated<interval))
       return G_SOURCE_CONTINUE;
@@ -3200,6 +3207,8 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
    if (v->active_layer == MAP_METAR_OBS) map_metar_draw(v, cr, w, h);
+   if (v->active_layer == MAP_WEATHER_ICONS)
+      map_weather_icons_draw(v,cr,w,h);
    if (v->active_layer == MAP_NEXRAD) map_wms_draw(v,cr,w,h,0);
    if (v->active_layer == MAP_GOES_IR) map_wms_draw(v,cr,w,h,1);
    if (v->active_layer == MAP_GLOBAL_IR) map_wms_draw(v,cr,w,h,2);
@@ -8133,6 +8142,8 @@ void rr_gtk_map_show(void) {
    }
    g_signal_connect(v->canvas, "scroll-event", G_CALLBACK(scroll_event), NULL);
    gtk_widget_set_has_tooltip(v->canvas, TRUE);
+   g_signal_connect(v->canvas,"query-tooltip",
+                    G_CALLBACK(map_weather_icons_tooltip),NULL);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
    /* Legend hit-testing precedes map actions, but normal clicks still
     * reach receiver/marker handlers and the original pan handler. */
@@ -8140,6 +8151,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_weather_icons_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
