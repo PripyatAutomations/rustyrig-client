@@ -888,7 +888,7 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
    if(!w->writable || !w->draft) return;
    if(rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER &&
       !(lv2_only && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2)) {
-      rr_gtk_compound_alert(w,"GStreamer elements require a GStreamer page; LV2 effects may also use a legacy LV2 page.");
+      rr_gtk_compound_alert(w,"GStreamer elements require a GStreamer page. Native LV2 effects run on an LV2 page through rrlv2dsp.");
       return;
    }
    const gboolean native_lv2=lv2_only &&
