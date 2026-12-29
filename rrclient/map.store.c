@@ -151,6 +151,8 @@ bool rr_map_store_open(rr_map_store_t *store, const char *directory) {
                           "INSERT OR IGNORE INTO settings VALUES('raw_days','14');"
                           "INSERT OR IGNORE INTO settings VALUES('spots_max_rows','50000');"
                           "INSERT OR IGNORE INTO settings VALUES('raw_max_rows','25000');"
+                          "INSERT OR IGNORE INTO settings VALUES('observations_days','7');"
+                          "INSERT OR IGNORE INTO settings VALUES('max_db_mib','256');"
                           "CREATE TABLE IF NOT EXISTS spots("
                           "id INTEGER PRIMARY KEY,received_at INTEGER NOT NULL,"
                           "source TEXT NOT NULL,mode TEXT NOT NULL,callsign TEXT NOT NULL,"
@@ -460,7 +462,7 @@ static bool aprs_coordinate(const char *s, bool latitude, double *out) {
  * four base-91 longitude chars, and symbol. No altitude/course guessing. */
 static bool aprs_base91(const char *s, unsigned *out) {
    unsigned value = 0;
-   for (unsigned i = 0; i < 4; i++) {
+   for (unsigned i = 0; i < 6; i++) {
       if ((unsigned char)s[i] < 33 || (unsigned char)s[i] > 123) {
          return false;
       }
@@ -604,19 +606,22 @@ bool rr_map_aprs_position_add(rr_map_store_t *store, const char *source, uint64_
 /* Defaults remain conservative even for an upgraded or damaged settings
  * table. Row count caps are independent of SQLite page allocation. */
 static rr_map_retention_t retention_defaults(void) {
-   return (rr_map_retention_t){90u, 14u, 50000u, 25000u};
+   return (rr_map_retention_t){90u, 14u, 50000u, 25000u, 7u, 256u};
 }
 static bool retention_valid(const rr_map_retention_t *v) {
    return v && v->spots_days >= 1 && v->spots_days <= 3650 && v->raw_days >= 1 && v->raw_days <= 3650 && v->spots_max_rows >= 100 &&
-          v->spots_max_rows <= 500000 && v->raw_max_rows >= 100 && v->raw_max_rows <= 500000;
+          v->spots_max_rows <= 500000 && v->raw_max_rows >= 100 && v->raw_max_rows <= 500000 &&
+          v->observations_days >= 1 && v->observations_days <= 3650 &&
+          v->max_db_mib >= 16 && v->max_db_mib <= 8192;
 }
 bool rr_map_retention_get(rr_map_store_t *store, rr_map_retention_t *out) {
    if (!store || !store->spots || !out) {
       return false;
    }
    *out = retention_defaults();
-   const char *const names[] = {"spots_days", "raw_days", "spots_max_rows", "raw_max_rows"};
-   unsigned *const slots[] = {&out->spots_days, &out->raw_days, &out->spots_max_rows, &out->raw_max_rows};
+   const char *const names[] = {"spots_days", "raw_days", "spots_max_rows", "raw_max_rows", "observations_days", "max_db_mib"};
+   unsigned *const slots[] = {&out->spots_days, &out->raw_days, &out->spots_max_rows, &out->raw_max_rows,
+                             &out->observations_days, &out->max_db_mib};
    sqlite3_stmt *q = NULL;
    if (sqlite3_prepare_v2(store->spots, "SELECT value FROM settings WHERE key=?1", -1, &q, NULL) != SQLITE_OK) {
       return false;
@@ -657,9 +662,10 @@ bool rr_map_retention_set(rr_map_store_t *store, const rr_map_retention_t *v) {
                                   "INSERT INTO settings(key,value) VALUES(?1,?2) "
                                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                                   -1, &q, NULL) == SQLITE_OK;
-   const char *names[] = {"spots_days", "raw_days", "spots_max_rows", "raw_max_rows"};
-   unsigned values[] = {v->spots_days, v->raw_days, v->spots_max_rows, v->raw_max_rows};
-   for (unsigned i = 0; good && i < 4; i++) {
+   const char *names[] = {"spots_days", "raw_days", "spots_max_rows", "raw_max_rows", "observations_days", "max_db_mib"};
+   unsigned values[] = {v->spots_days, v->raw_days, v->spots_max_rows, v->raw_max_rows,
+                        v->observations_days, v->max_db_mib};
+   for (unsigned i = 0; good && i < 6; i++) {
       char number[24];
       snprintf(number, sizeof(number), "%u", values[i]);
       sqlite3_reset(q);
@@ -737,7 +743,7 @@ bool rr_map_store_prune(rr_map_store_t *store, int64_t now) {
       return false;
    }
    bool ok = retention_delete_before(db, "spots", now - (int64_t)v.spots_days * 86400) &&
-             retention_delete_before(db, "raw_decodes", now - (int64_t)v.raw_days * 86400) && retention_delete_before(db, "observations", now - 86400) &&
+             retention_delete_before(db, "raw_decodes", now - (int64_t)v.raw_days * 86400) && retention_delete_before(db, "observations", now - (int64_t)v.observations_days * 86400) &&
              retention_cap_rows(db, "spots", v.spots_max_rows) && retention_cap_rows(db, "raw_decodes", v.raw_max_rows) &&
              retention_cap_rows(db, "observations", 5000);
    if (!ok) {
