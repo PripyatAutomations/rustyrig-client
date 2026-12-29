@@ -13370,6 +13370,17 @@ static void routing_hq_output_menu(GtkWidget *menu) {
 /* The retained snapshot is already the UI recovery record. Restore a
  * missing utility under its original slot/identity; do not silently
  * redirect cables or instantiate arbitrary hardware endpoints. */
+/* A missing loadable block is retained as an offline blueprint. Discovery
+ * and module replacement are separate safe operations; neither may
+ * manufacture hardware or discard saved graph wires. */
+static void routing_rescan_missing_modules(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   rr_block_plugin_catalog_rescan();
+   if(!rr_audio_utility_plugins_reload())
+      routing_connection_refused("Native modules","Rescan",
+         "Module reload unavailable; saved block and wires retained");
+   routing_queue();
+}
 static void routing_restore_missing_utility(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"routing-restore-id");
@@ -13428,6 +13439,17 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
       GtkWidget *menu = gtk_menu_new();
       if (!strcmp(n->id,"local.mix.rx.hq")) routing_hq_output_menu(menu);
       if (graph_missing_since[i]) {
+         if (g_str_has_prefix(n->id,"proc.utility.") ||
+             g_str_has_prefix(n->id,"proc.lv2.")) {
+            GtkWidget *rescan=gtk_menu_item_new_with_label(
+               "Rescan / Reload Native Modules");
+            gtk_widget_set_tooltip_text(rescan,
+               "Refresh native plugin inventory and safely request module "
+               "reload. Missing blocks and saved wiring remain intact.");
+            g_signal_connect(rescan,"activate",
+                             G_CALLBACK(routing_rescan_missing_modules),NULL);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu),rescan);
+         }
          /* Offline blueprint nodes cannot be started by reconnecting cables
           * or conjuring an external SDR. An oscillator can be restored
           * safely through its existing explicit configuration dialog. */
