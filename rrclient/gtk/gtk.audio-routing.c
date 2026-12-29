@@ -25581,6 +25581,61 @@ static GtkWidget *routing_local_ic_submenu(GtkWidget *menu,const char *label) {
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
    return child;
 }
+static void routing_local_ic_label_action(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *instance=g_object_get_data(G_OBJECT(item),"ic-instance");
+   const guint page=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(item),"ic-page"));
+   if(!instance || !page || rr_logic_canvas_get_page()!=page) return;
+   gchar *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   if(!saved || !*saved) { g_free(saved);return; }
+   char owner_id[RR_COMPOUND_NAME_MAX];
+   g_snprintf(owner_id,sizeof(owner_id),"page.%u",page);
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   const rr_compound_graph_t *root=catalog?
+      rr_compound_catalog_graph(catalog,owner_id):NULL;
+   const char *previous="";
+   for(size_t i=0;root && i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t node={0};
+      if(rr_compound_graph_node_at(root,i,&node) &&
+         !strcmp(node.instance_id,instance)) {
+         previous=node.label && *node.label?node.label:node.definition_id;
+         break;
+      }
+   }
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "IC Instance Label",owner,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *entry=gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(entry),RR_COMPOUND_NAME_MAX-1);
+   gtk_entry_set_text(GTK_ENTRY(entry),previous);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(
+      GTK_DIALOG(dialog))),entry,FALSE,FALSE,8);
+   gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   const gboolean yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),
+      graph_canvas)==GTK_RESPONSE_ACCEPT;
+   gchar *label=yes?g_strdup(gtk_entry_get_text(GTK_ENTRY(entry))):NULL;
+   gtk_widget_destroy(dialog);
+   rr_compound_catalog_free(catalog);
+   if(label && rr_logic_canvas_get_page()==page) {
+      char error[256]={0};
+      char *updated=rr_compound_catalog_set_placement_label(
+         saved,owner_id,instance,label,error,sizeof(error));
+      if(updated) {
+         rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+         rr_compound_catalog_text_free(updated);
+         routing_schematic_refresh_schedule();
+         graph_canvas_update_size();
+         if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+      } else Log(LOG_WARN,"gtk.routing","Cannot rename IC %s: %s",
+         instance,*error?error:"invalid label");
+   }
+   g_free(label);g_free(saved);
+}
 static gboolean routing_local_ic_context(const GdkEventButton *event,
                                           double x,double y) {
    if(!event || routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING)
@@ -25607,6 +25662,13 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
       if(x<node.x || x>node.x+RR_GTK_GRAPH_NODE_W ||
          y<node.y || y>node.y+height) continue;
       GtkWidget *menu=gtk_menu_new();
+      GtkWidget *rename=gtk_menu_item_new_with_label("Edit Instance Label…");
+      g_object_set_data_full(G_OBJECT(rename),"ic-instance",
+         g_strdup(node.instance_id),g_free);
+      g_object_set_data(G_OBJECT(rename),"ic-page",GUINT_TO_POINTER(page));
+      g_signal_connect(rename,"activate",
+         G_CALLBACK(routing_local_ic_label_action),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),rename);
       GtkWidget *inputs=routing_local_ic_submenu(menu,"Connect AUDIO IN from…");
       GtkWidget *outputs=routing_local_ic_submenu(menu,"Connect AUDIO OUT to…");
       GtkWidget *remove_input=routing_local_ic_submenu(menu,"Disconnect AUDIO IN");
