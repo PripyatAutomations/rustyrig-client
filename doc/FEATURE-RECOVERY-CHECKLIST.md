@@ -121,6 +121,10 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `librustyrig` `3f3d0866`: only a configured Remote Trunk can transition active; `9108306e`: graph wiring persists across inactive/reconnect and resumes deliveries, regression coverage.
+- 2026-12-29: `librustyrig` `9b19a44f`: malformed RPC wire frames preserve the previous decoded value (negative tests).
+- 2026-12-29: `librustyrig` `32cdce86` + `b1d0a203`: validate RPC method buffer before service registry lookup, preventing out-of-bounds string reads from malformed in-memory messages. Regression test included.
+- These changes harden transport and graph contracts only; live two-server RPC dispatch, message queue limits, and full Remote Trunk PCM remain pending.
 - 2026-12-29: `rustyrig-client` `f72f053a`: fix undeclared `ok` in Remote Routing IC unexpose callback (reported compiler error). Rebuild pending.
 - 2026-12-29: `librustyrig` `9856c1b7` + `31dd0ae5`: canonicalize persisted Remote Trunk PCM audio-profile validation and add malformed-profile regression tests.
 - 2026-12-29: `librustyrig` `6aa14d7c` + `eb3d4adc`: reject invalid negative/future MESSAGE block types and add regression assertions.
