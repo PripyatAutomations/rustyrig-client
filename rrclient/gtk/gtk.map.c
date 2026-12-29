@@ -1762,7 +1762,10 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                else
                   g_snprintf(text,sizeof(text),"%s %" G_GINT64_FORMAT "m",
                              call,minutes);
-               cairo_set_font_size(cr,map_label_font(v,9.));
+               /* Keep label typography in step with the age-scaled
+                * marker, including at wide-area zoom. The user's global
+                * map-label size and GTK DPI scaling remain the base. */
+               cairo_set_font_size(cr,map_label_font(v,9.)*marker_age_scale);
                cairo_text_extents_t ext;
                cairo_text_extents(cr,text,&ext);
                const double width=ext.x_advance+8.,height=ext.height+8.;
