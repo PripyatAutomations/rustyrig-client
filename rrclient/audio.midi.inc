@@ -50,6 +50,7 @@ static GSource *midi_timer;
 static rr_event_token_t midi_reload_token, midi_learn_token;
 static char midi_learn_uuid[40];
 static gint64 midi_learn_until;
+static void midi_ic_route(midi_port_t *p,const rr_midi_event_t *event);
 
 static void midi_packet_push(midi_port_t *p, char type,
                              const rr_midi_event_t *e, bool present) {
@@ -164,6 +165,14 @@ static void midi_port_presence(midi_port_t *p, bool online) {
       midi_output_update(p, ch);
    }
    if (!online) {
+      /* A detached keyboard must not leave a synth holding notes.
+       * Messages cross only previously saved, typed MIDI-to-IC cables. */
+      for(unsigned ch=0;ch<16;ch++) {
+         const rr_midi_event_t release={
+            .kind=RR_MIDI_CC,.channel=(uint8_t)ch,
+            .number=123,.value=0};
+         midi_ic_route(p,&release);
+      }
       for (unsigned i = 0; i < midi_widget_count; i++) {
          if (!strcmp(midi_widgets[i].alias, p->alias)) {
             midi_widgets[i].state = (rr_midi_cc_state_t){0};
