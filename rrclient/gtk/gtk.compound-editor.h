@@ -883,18 +883,18 @@ static guint rr_gtk_compound_gst_discover_ports(rr_compound_graph_t *graph,
    rr_audio_gst_pad_foreach(factory, rr_gtk_compound_gst_pad, &scan);
    return scan.added;
 }
-static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
-   (void)button;
-   rr_gtk_compound_workbench_t *w=user;
+static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
+   gboolean lv2_only) {
    if(!w->writable || !w->draft) return;
-   if(rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER) {
+   if(rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER &&
+      !(lv2_only && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2)) {
       rr_gtk_compound_alert(w,"GStreamer elements may only be placed on GStreamer pages.");
       return;
    }
    gchar *factory=w->remote_host?
       rr_gtk_compound_ask(w,"Remote GStreamer Element",
          "Factory from selected server plugin catalog","tee"):
-      rr_gtk_compound_gst_choose(w);
+      rr_gtk_compound_gst_choose(w,lv2_only);
    if(!factory) return;
    gchar *remote_pads=w->remote_host && w->pad_lookup?
       w->pad_lookup(factory,"gst",w->user):NULL;
@@ -905,8 +905,8 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    }
    gchar *id=rr_gtk_compound_ask(w,"Add GStreamer Element","Stable instance ID",factory);
    if(id) {
-      gchar *plugin=g_strdup_printf("gst:%s",factory);
-      if(rr_compound_graph_add_native(w->draft,id,plugin,"gst")) {
+      gchar *plugin=g_strdup_printf("%s:%s",lv2_only?"lv2":"gst",factory);
+      if(rr_compound_graph_add_native(w->draft,id,plugin,lv2_only?"lv2":"gst")) {
          rr_compound_graph_set_position(w->draft,id,320.,
             80.+180.*rr_compound_graph_node_count(w->draft));
          /* tee creates two independent src_0/src_1 sockets initially.
@@ -923,6 +923,14 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    g_free(id);
    g_free(factory);
    g_free(remote_pads);
+}
+static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_add_gst_factory(user,FALSE);
+}
+static void rr_gtk_compound_add_lv2(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_add_gst_factory(user,TRUE);
 }
 static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
    (void)button;
@@ -943,7 +951,7 @@ static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
          rr_compound_node_view_t n={0};
          if(!rr_compound_graph_node_at(w->draft,i,&n) ||
             strcmp(n.instance_id,instance) || n.compound || !n.plugin_id ||
-            strncmp(n.plugin_id,"gst:",4)) continue;
+            (strncmp(n.plugin_id,"gst:",4) && strncmp(n.plugin_id,"lv2:",4))) continue;
          guint added=0;
          if(w->remote_host) {
             gchar *pads=w->pad_lookup?
