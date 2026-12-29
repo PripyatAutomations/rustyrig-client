@@ -44,7 +44,7 @@ static guint severity_of(const char *severity) {
    return 1;
 }
 rr_map_alerts_t *rr_map_alerts_parse(const char *body,gsize length) {
-   if(!body || length==0 || length>2u*1024u*1024u ||
+   if(!body || length==0 || length>8u*1024u*1024u ||
       memchr(body,0,length))return NULL;
    rr_map_alerts_t *s=g_new0(rr_map_alerts_t,1);
    s->points=g_array_new(FALSE,FALSE,sizeof(axe_geojson_position_t));
@@ -57,7 +57,7 @@ rr_map_alerts_t *rr_map_alerts_parse(const char *body,gsize length) {
     * independent of National Weather Service alert properties. */
    dict *d=json2dict(body);
    if(!d) {rr_map_alerts_free(s);return NULL;}
-   for(guint n=0;n<512;n++) {
+   for(guint n=0;n<2048;n++) {
       char key[128];
       g_snprintf(key,sizeof(key),"features[%u].type",n);
       if(dict_get_type(d,key)==VAL_END)break;
