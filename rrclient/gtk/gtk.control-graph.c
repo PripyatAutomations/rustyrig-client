@@ -128,7 +128,7 @@ static double logic_block_width(const gate_view_t *b) {
    return b->note ? b->width : b->sign ? logic_sign_width(b) : RR_GTK_GRAPH_NODE_W;
 }
 static gboolean logic_is_gate(const gate_view_t *b) {
-   return !b->note && !b->sign && !b->constant && !b->timer;
+   return !b->note && !b->sign && !b->constant && !b->timer && !b->slew;
 }
 static double logic_block_height(const gate_view_t *b) {
    if (logic_is_gate(b)) {
@@ -919,9 +919,9 @@ skip_preview:;
          for (char *p = names[j]; *p; p++) {
             *p = g_ascii_toupper(*p);
          }
-         ports[j] = (rr_gtk_graph_port_t){names[j], RR_GTK_GRAPH_SIGNAL_BOOLEAN, FALSE, input_x(b, j) - b->x, pin_y(b, j) - b->y, FALSE};
+         ports[j] = (rr_gtk_graph_port_t){b->slew?"CV IN":names[j], RR_GTK_GRAPH_SIGNAL_BOOLEAN, FALSE, input_x(b, j) - b->x, pin_y(b, j) - b->y, FALSE};
       }
-      ports[b->inputs] = (rr_gtk_graph_port_t){"OUT", RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, output_x(b) - b->x, 56., FALSE};
+      ports[b->inputs] = (rr_gtk_graph_port_t){b->slew?"CV OUT":"OUT", RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, output_x(b) - b->x, 56., FALSE};
       if (b->timer && b->timer_mode >= 4) {
          ports[b->inputs + 1] = (rr_gtk_graph_port_t){"DUSK", RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, output_x(b) - b->x, 28., FALSE};
          ports[b->inputs + 2] = (rr_gtk_graph_port_t){"DAWN", RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, output_x(b) - b->x, 84., FALSE};
@@ -929,6 +929,7 @@ skip_preview:;
       rr_gtk_graph_node_t view = {.x = b->x,
                                   .y = b->y,
                                   .title = b->sign       ? b->label
+                                           : b->slew     ? "Slew Limiter"
                                            : b->timer    ? (b->timer_mode == 0   ? "Timer: Duration"
                                                             : b->timer_mode == 1 ? "Timer: Delay"
                                                             : b->timer_mode == 2 ? "Timer: Repeat"
@@ -936,7 +937,7 @@ skip_preview:;
                                                                                  : "Solar Timer")
                                            : b->constant ? (b->level ? "TRUE" : "FALSE")
                                                          : rr_gate_kind_name(b->kind),
-                                  .shape = (b->constant || b->sign) ? RR_GTK_GRAPH_SHAPE_UTILITY : shape_for(b->kind),
+                                  .shape = (b->constant || b->sign || b->slew) ? RR_GTK_GRAPH_SHAPE_UTILITY : shape_for(b->kind),
                                   .ports = ports,
                                   .port_count = b->note ? 0 : b->inputs + (b->sign ? 0 : (b->timer && b->timer_mode >= 4 ? 3 : 1)),
                                   .io = RR_GTK_GRAPH_IO_BOTH,
@@ -1114,6 +1115,45 @@ gboolean rr_logic_canvas_remove_block(const char *id) {
    return TRUE;
 }
 static void properties(gate_view_t *b, GtkWidget *parent) {
+   if (b->slew) {
+      GtkWidget *dialog=gtk_dialog_new_with_buttons(
+         "Slew Limiter",GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         "_Cancel",GTK_RESPONSE_CANCEL,
+         "_Apply",GTK_RESPONSE_ACCEPT,NULL);
+      GtkWidget *grid=gtk_grid_new();
+      gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+      gtk_grid_set_row_spacing(GTK_GRID(grid),10);
+      gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+      const char *labels[]={"Rise time (ms)","Fall time (ms)"};
+      double values[]={b->slew_rise_ms,b->slew_fall_ms};
+      GtkWidget *fields[2];
+      for(int i=0;i<2;i++) {
+         GtkWidget *name=gtk_label_new(labels[i]);
+         gtk_widget_set_halign(name,GTK_ALIGN_START);
+         fields[i]=gtk_spin_button_new_with_range(0.,86400000.,10.);
+         gtk_spin_button_set_digits(GTK_SPIN_BUTTON(fields[i]),0);
+         gtk_spin_button_set_value(GTK_SPIN_BUTTON(fields[i]),values[i]);
+         gtk_grid_attach(GTK_GRID(grid),name,0,i,1,1);
+         gtk_grid_attach(GTK_GRID(grid),fields[i],1,i,1,1);
+      }
+      GtkWidget *info=gtk_label_new(
+         "Independent time for a full 0–10 V transition. 0 ms means "
+         "immediate. The block starts safely at 0 V and never grants PTT.");
+      gtk_label_set_line_wrap(GTK_LABEL(info),TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(info),48);
+      gtk_grid_attach(GTK_GRID(grid),info,0,2,2,1);
+      gtk_container_add(GTK_CONTAINER(
+         gtk_dialog_get_content_area(GTK_DIALOG(dialog))),grid);
+      gtk_widget_show_all(dialog);
+      if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),parent)==GTK_RESPONSE_ACCEPT)
+         if(rr_logic_slew_timings(b->id,
+              gtk_spin_button_get_value(GTK_SPIN_BUTTON(fields[0])),
+              gtk_spin_button_get_value(GTK_SPIN_BUTTON(fields[1]))))
+            changed();
+      gtk_widget_destroy(dialog);
+      return;
+   }
    if (b->timer) {
       GtkWidget *dialog = gtk_dialog_new_with_buttons(
          "Timer block", GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
@@ -1878,6 +1918,14 @@ void rr_logic_canvas_add_text(void) {
     * insertion point for whatever block the user adds next. */
    place_pending = FALSE;
    gtk_widget_destroy(dialog);
+}
+void rr_logic_canvas_add_slew(void) {
+   last_created[0]=0;
+   gate_view_t *b=rr_logic_add_slew();
+   if(!b){place_pending=FALSE;return;}
+   placement(b);
+   g_strlcpy(last_created,b->id,sizeof(last_created));
+   save_model();
 }
 void rr_logic_canvas_add_timer(unsigned mode) {
    last_created[0] = 0;
