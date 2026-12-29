@@ -108,7 +108,7 @@ typedef struct {
    gint64 aurora_last_attempt;
    gboolean aurora_fetching;
    GtkWidget *layer_list, *layers_window, *layers_scroll;
-   GtkWidget *aurora_status;
+   GtkWidget *aurora_status, *alerts_status;
    cairo_surface_t *aurora_surface;
    cairo_surface_t *drap_surface;
    cairo_surface_t *grayline_surface;
@@ -1490,6 +1490,20 @@ static void map_alerts_draw(MapView *v,cairo_t *cr,int width,int height) {
       have_path=TRUE;
    }
 }
+static void map_alerts_status_update(MapView *v) {
+   if(!v->alerts_status)return;
+   if(!v->alerts_snapshot) {
+      gtk_label_set_text(GTK_LABEL(v->alerts_status),"NWS: awaiting alert data");
+      return;
+   }
+   gint64 age=MAX((gint64)0,(gint64)time(NULL)-v->alerts_updated);
+   guint polygons=rr_map_alerts_active_count(v->alerts_snapshot,time(NULL));
+   gchar *label=g_strdup_printf("NWS: %u alert polygon%s · %lld min old%s",
+       polygons,polygons==1?"":"s",(long long)(age/60),
+       age>7200?" · stale (hidden)":"");
+   gtk_label_set_text(GTK_LABEL(v->alerts_status),label);
+   g_free(label);
+}
 static void map_alerts_received(GObject *source,GAsyncResult *result,gpointer unused) {
    (void)unused;
    gchar *body=NULL,*errors=NULL;
@@ -1504,6 +1518,7 @@ static void map_alerts_received(GObject *source,GAsyncResult *result,gpointer un
       rr_map_alerts_free(map_view.alerts_snapshot);
       map_view.alerts_snapshot=snapshot;
       map_view.alerts_updated=(gint64)time(NULL);
+      map_alerts_status_update(&map_view);
       gchar *path=map_alerts_cache_path();
       gchar *dir=g_path_get_dirname(path);
       if(g_mkdir_with_parents(dir,0700)==0)
@@ -1520,6 +1535,9 @@ static void map_alerts_received(GObject *source,GAsyncResult *result,gpointer un
 static gboolean map_alerts_refresh(gpointer unused) {
    (void)unused;
    MapView *v=&map_view;
+   map_alerts_status_update(v);
+   if(v->canvas && v->layer_visible[MAP_NWS_ALERTS] && v->alerts_snapshot)
+      gtk_widget_queue_draw(v->canvas);
    if(!v->layer_visible[MAP_NWS_ALERTS] || v->alerts_fetching)
       return G_SOURCE_CONTINUE;
    const gint64 now=(gint64)time(NULL);
@@ -1558,6 +1576,7 @@ static void map_alerts_load_cache(MapView *v) {
          v->alerts_updated=st.st_mtime;
    }
    g_free(body);g_free(path);
+   map_alerts_status_update(v);
 }
 
 /* Grid decodes are AREA estimates, not point fixes. Jitter their drawing
@@ -5381,6 +5400,7 @@ static void map_layer_move(GtkButton *button,gpointer user) {
  * Allow vertical scrolling, never horizontal scrolling. */
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
+   v->alerts_status=NULL;
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
    g_list_free(children);
@@ -5442,6 +5462,13 @@ static void map_layers_rebuild(MapView *v) {
             G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
          gtk_box_pack_start(GTK_BOX(group),refresh_row,FALSE,FALSE,0);
+      }
+      if(id==MAP_NWS_ALERTS) {
+         v->alerts_status=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(v->alerts_status),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(v->alerts_status),TRUE);
+         gtk_box_pack_start(GTK_BOX(group),v->alerts_status,FALSE,FALSE,1);
+         map_alerts_status_update(v);
       }
       gtk_box_pack_start(GTK_BOX(v->layer_list),group,FALSE,FALSE,3);
       gtk_box_pack_start(GTK_BOX(v->layer_list),
@@ -5902,6 +5929,7 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    v->layers_window=NULL;
    v->layers_scroll=NULL;
    v->layer_list=NULL;
+   v->alerts_status=NULL;
 }
 static void map_layers_panel_resize(MapView *v) {
    if(!v->layers_window || !v->layers_scroll || !v->layer_list)return;
