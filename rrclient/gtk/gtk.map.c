@@ -1519,36 +1519,75 @@ static void map_alerts_status_update(MapView *v) {
    gtk_label_set_text(GTK_LABEL(v->alerts_status),label);
    g_free(label);
 }
+typedef struct {
+   gchar *body;
+   gboolean from_cache;
+   gint64 cached_at;
+} MapAlertsJob;
+static void map_alerts_job_free(gpointer data) {
+   MapAlertsJob *job=data;
+   g_free(job->body);
+   g_free(job);
+}
+static void map_alerts_parse_worker(GTask *task,gpointer source,
+                                    gpointer data,GCancellable *cancel) {
+   (void)source;(void)cancel;
+   MapAlertsJob *job=data;
+   if(job->from_cache) {
+      gchar *path=map_alerts_cache_path();
+      GStatBuf st;
+      if(g_file_get_contents(path,&job->body,NULL,NULL) &&
+         g_stat(path,&st)==0)job->cached_at=st.st_mtime;
+      g_free(path);
+   }
+   rr_map_alerts_t *snapshot=job->body ?
+      rr_map_alerts_parse(job->body,strlen(job->body)):NULL;
+   if(snapshot && !job->from_cache) {
+      gchar *path=map_alerts_cache_path();
+      gchar *dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,job->body,-1,
+            G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+   }
+   g_task_return_pointer(task,snapshot,(GDestroyNotify)rr_map_alerts_free);
+}
+static void map_alerts_parsed(GObject *source,GAsyncResult *result,gpointer unused) {
+   (void)source;(void)unused;
+   MapAlertsJob *job=g_task_get_task_data(G_TASK(result));
+   rr_map_alerts_t *snapshot=g_task_propagate_pointer(G_TASK(result),NULL);
+   if(!job->from_cache)map_view.alerts_fetching=FALSE;
+   if(map_view.alerts_stopping || !snapshot ||
+      (job->from_cache && map_view.alerts_updated>=job->cached_at)) {
+      rr_map_alerts_free(snapshot);
+      return;
+   }
+   rr_map_alerts_free(map_view.alerts_snapshot);
+   map_view.alerts_snapshot=snapshot;
+   map_view.alerts_updated=job->from_cache?job->cached_at:(gint64)time(NULL);
+   map_alerts_status_update(&map_view);
+   if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
+}
 static void map_alerts_received(GObject *source,GAsyncResult *result,gpointer unused) {
    (void)unused;
    gchar *body=NULL,*errors=NULL;
    GError *error=NULL;
    gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source),
                                    result,&body,&errors,&error);
-   map_view.alerts_fetching=FALSE;
-   if(map_view.alerts_stopping) {
-      g_clear_error(&error);
-      g_free(body);g_free(errors);
-      return;
+   if(!map_view.alerts_stopping && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(source)) && body) {
+      MapAlertsJob *job=g_new0(MapAlertsJob,1);
+      job->body=g_steal_pointer(&body);
+      GTask *task=g_task_new(NULL,NULL,map_alerts_parsed,NULL);
+      g_task_set_task_data(task,job,map_alerts_job_free);
+      g_task_run_in_thread(task,map_alerts_parse_worker);
+      g_object_unref(task);
+   } else {
+      map_view.alerts_fetching=FALSE;
+      if(!map_view.alerts_stopping)
+         g_debug("map: NWS alert refresh unavailable: %s",
+                 error?error->message:errors?errors:"empty response");
    }
-   rr_map_alerts_t *snapshot=NULL;
-   if(ok && g_subprocess_get_successful(G_SUBPROCESS(source)) && body)
-      snapshot=rr_map_alerts_parse(body,strlen(body));
-   if(snapshot) {
-      rr_map_alerts_free(map_view.alerts_snapshot);
-      map_view.alerts_snapshot=snapshot;
-      map_view.alerts_updated=(gint64)time(NULL);
-      map_alerts_status_update(&map_view);
-      gchar *path=map_alerts_cache_path();
-      gchar *dir=g_path_get_dirname(path);
-      if(g_mkdir_with_parents(dir,0700)==0)
-         (void)g_file_set_contents_full(path,body,-1,
-             G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
-      g_free(dir);g_free(path);
-      if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
-   } else
-      g_debug("map: NWS alert refresh unavailable: %s",
-              error?error->message:errors?errors:"invalid GeoJSON");
    g_clear_error(&error);
    g_free(body);g_free(errors);
 }
@@ -1587,15 +1626,13 @@ static gboolean map_alerts_refresh(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 static void map_alerts_load_cache(MapView *v) {
-   gchar *path=map_alerts_cache_path(),*body=NULL;
-   gsize len=0;
-   if(g_file_get_contents(path,&body,&len,NULL)) {
-      v->alerts_snapshot=rr_map_alerts_parse(body,len);
-      GStatBuf st;
-      if(v->alerts_snapshot && g_stat(path,&st)==0)
-         v->alerts_updated=st.st_mtime;
-   }
-   g_free(body);g_free(path);
+   /* Disk I/O and the full JSON tree parse both stay off the GTK thread. */
+   MapAlertsJob *job=g_new0(MapAlertsJob,1);
+   job->from_cache=TRUE;
+   GTask *task=g_task_new(NULL,NULL,map_alerts_parsed,NULL);
+   g_task_set_task_data(task,job,map_alerts_job_free);
+   g_task_run_in_thread(task,map_alerts_parse_worker);
+   g_object_unref(task);
    map_alerts_status_update(v);
 }
 
