@@ -168,7 +168,8 @@ typedef struct {
    gint64 omm_updated[2];
    gint64 tle_updated[2],tle_attempt[2];
    gboolean tle_fetching[2],tle_stopping;
-   GtkWidget *tle_status, *satellite_search;
+   GtkWidget *tle_status, *satellite_search, *satellite_pass_status;
+   guint satellite_pass_tick;
    guint64 satellite_selected;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
@@ -2456,6 +2457,98 @@ static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
 }
 
 
+
+static gboolean map_follow_position(MapView *v,double *lat,double *lon);
+static gboolean map_sgp4_look(const MapOmmElement *sat,double when,
+                             double observer_lat,double observer_lon,
+                             sgp4_look_angles_t *angles) {
+   if(!sat || !sat->orbit_ready ||
+      fabs(when-sat->epoch_seconds)>7.*86400.)return FALSE;
+   sgp4_result_t result={0};
+   if(sgp4_propagate(&sat->orbit,
+        (when-sat->epoch_seconds)/60.,&result)!=SGP4_SUCCESS)return FALSE;
+   sgp4_vec3_t teme={result.r[0],result.r[1],result.r[2]},ecef={0};
+   sgp4_eci_to_ecef(&teme,sgp4_gmst(sgp4_unix_to_jd(when)),&ecef);
+   sgp4_geodetic_t observer={
+      .lat_rad=sgp4_deg_to_rad(observer_lat),
+      .lon_rad=sgp4_deg_to_rad(observer_lon),.alt_km=0.
+   };
+   sgp4_look_angles(&ecef,&observer,angles);
+   return isfinite(angles->elevation_rad) &&
+      isfinite(angles->azimuth_rad) && isfinite(angles->range_km);
+}
+/* Refine a zero-elevation transition by bisection (coarse search: 2 min). */
+static double map_sgp4_horizon_cross(const MapOmmElement *sat,
+                    double observer_lat,double observer_lon,
+                    double low,double high,gboolean rising) {
+   for(guint i=0;i<12;i++) {
+      const double mid=(low+high)*.5;
+      sgp4_look_angles_t angle={0};
+      if(!map_sgp4_look(sat,mid,observer_lat,observer_lon,&angle))
+         return high;
+      if((angle.elevation_rad>=0.)==rising)high=mid;
+      else low=mid;
+   }
+   return high;
+}
+static gchar *map_sgp4_pass_summary(MapView *v) {
+   const MapOmmElement *sat=map_sgp4_find(v,v->satellite_selected);
+   if(!sat)return g_strdup("No cached orbit for selected NORAD number.");
+   const double now=(double)time(NULL);
+   if(fabs(now-sat->epoch_seconds)>7.*86400.)
+      return g_strdup("Satellite elements are older than 7 days; prediction hidden.");
+   double observer_lat,observer_lon;
+   if(!map_follow_position(v,&observer_lat,&observer_lon))
+      return g_strdup("Select a connected, located rig/SDR for pass predictions.");
+   sgp4_look_angles_t current={0};
+   if(!map_sgp4_look(sat,now,observer_lat,observer_lon,&current))
+      return g_strdup("SGP4 could not compute current look angles.");
+   const gboolean above=current.elevation_rad>=0.;
+   double next_aos=above?now:-1.,next_los=-1.;
+   double previous=now,previous_elevation=current.elevation_rad;
+   /* Search up to 24h ahead, then refine the first AOS and LOS.
+    * This bounds work and reports no pass instead of inventing one. */
+   for(double t=now+120.;t<=now+86400.;t+=120.) {
+      sgp4_look_angles_t angles={0};
+      if(!map_sgp4_look(sat,t,observer_lat,observer_lon,&angles))break;
+      if(next_aos<0. && previous_elevation<0. && angles.elevation_rad>=0.)
+         next_aos=map_sgp4_horizon_cross(sat,observer_lat,observer_lon,
+                                         previous,t,TRUE);
+      else if(next_aos>=0. && previous_elevation>=0. &&
+              angles.elevation_rad<0.) {
+         next_los=map_sgp4_horizon_cross(sat,observer_lat,observer_lon,
+                                         previous,t,FALSE);
+         break;
+      }
+      previous=t;previous_elevation=angles.elevation_rad;
+   }
+   if(next_aos<0.)return g_strdup_printf(
+      "%s: no pass above 0° within 24h from selected receiver.",sat->name);
+   GDateTime *a=g_date_time_new_from_unix_utc((gint64)next_aos);
+   GDateTime *l=next_los>=0.?
+      g_date_time_new_from_unix_utc((gint64)next_los):NULL;
+   gchar *a_text=a?g_date_time_format(a,"%b %d %H:%M UTC"):g_strdup("?");
+   gchar *l_text=l?g_date_time_format(l,"%b %d %H:%M UTC"):g_strdup("?");
+   gchar *summary=above?
+      g_strdup_printf("%s: visible now (az %.0f°, el %.0f°). LOS %s",
+         sat->name,sgp4_rad_to_deg(current.azimuth_rad),
+         sgp4_rad_to_deg(current.elevation_rad),l_text):
+      g_strdup_printf("%s: AOS %s; LOS %s (0° horizon)",
+         sat->name,a_text,l_text);
+   g_free(a_text);g_free(l_text);
+   if(a)g_date_time_unref(a);
+   if(l)g_date_time_unref(l);
+   return summary;
+}
+static gboolean map_sgp4_pass_refresh(gpointer user) {
+   MapView *v=user;
+   if(v->satellite_pass_status) {
+      gchar *summary=map_sgp4_pass_summary(v);
+      gtk_label_set_text(GTK_LABEL(v->satellite_pass_status),summary);
+      g_free(summary);
+   }
+   return G_SOURCE_CONTINUE;
+}
 static gboolean map_sgp4_select_name(MapView *v,const char *query) {
    if(!query || !*query)return FALSE;
    char *end=NULL;
@@ -2479,6 +2572,7 @@ static gboolean map_sgp4_select_name(MapView *v,const char *query) {
    rrclient_database_setting_set("map.satellite.norad",id);
    g_free(id);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   map_sgp4_pass_refresh(v);
    return TRUE;
 }
 static void map_satellite_search_enter(GtkEntry *entry,gpointer user) {
@@ -7933,6 +8027,7 @@ static void map_layers_rebuild(MapView *v) {
    v->iss_status=NULL;
    v->tle_status=NULL;
    v->satellite_search=NULL;
+   v->satellite_pass_status=NULL;
    v->quakes_status=NULL;
    v->sea_points_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
@@ -8028,6 +8123,11 @@ static void map_layers_rebuild(MapView *v) {
          g_signal_connect(entry,"activate",
                           G_CALLBACK(map_satellite_search_enter),v);
          gtk_box_pack_start(GTK_BOX(group),entry,FALSE,FALSE,1);
+         v->satellite_pass_status=gtk_label_new(NULL);
+         gtk_label_set_line_wrap(GTK_LABEL(v->satellite_pass_status),TRUE);
+         gtk_label_set_xalign(GTK_LABEL(v->satellite_pass_status),0.);
+         gtk_box_pack_start(GTK_BOX(group),v->satellite_pass_status,FALSE,FALSE,1);
+         map_sgp4_pass_refresh(v);
       }
       if(id==MAP_NWS_ALERTS) {
          v->alerts_status=gtk_label_new(NULL);
@@ -8152,6 +8252,7 @@ void rr_gtk_map_init(void) {
       map_omm_load_cache(v,group);
    }
    v->tle_timer=g_timeout_add_seconds(300,map_tle_refresh,NULL);
+   v->satellite_pass_tick=g_timeout_add_seconds(120,map_sgp4_pass_refresh,v);
    (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
    (void)map_iss_refresh(NULL);
@@ -9254,6 +9355,7 @@ void rr_gtk_map_shutdown(void) {
    v->iss_stopping=TRUE;
    v->tle_stopping=TRUE;
    if(v->tle_timer)g_source_remove(v->tle_timer);
+   if(v->satellite_pass_tick)g_source_remove(v->satellite_pass_tick);
    for(guint group=0;group<2;group++) {
       if(v->omm_elements[group])g_array_unref(v->omm_elements[group]);
       v->omm_elements[group]=NULL;
