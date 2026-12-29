@@ -49,8 +49,8 @@ static void history_refresh(SpotsHistory *h) {
    gint64 last = 0, last_cq = 0;
    int seen = 0;
    if (sqlite3_prepare_v2(db,
-        "SELECT max(received_at),max(CASE WHEN is_cq=1 THEN received_at END),count(*) "
-        "FROM spots WHERE callsign=?1 COLLATE NOCASE", -1, &q, NULL) == SQLITE_OK) {
+        "SELECT last_seen,last_cq,seen_count "
+        "FROM callsign_seen WHERE callsign=?1 COLLATE NOCASE", -1, &q, NULL) == SQLITE_OK) {
       sqlite3_bind_text(q, 1, call, -1, SQLITE_TRANSIENT);
       if (sqlite3_step(q) == SQLITE_ROW) {
          last = sqlite3_column_int64(q, 0);
@@ -204,7 +204,7 @@ void rr_gtk_spots_history_show(GtkWindow *parent, rr_map_store_t *store) {
    gtk_container_add(GTK_CONTAINER(qso_scroll), h.qsos);
    gtk_box_pack_start(GTK_BOX(body), qso_scroll, TRUE, TRUE, 0);
    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dlg))), body);
-   g_signal_connect_swapped(h.call, "activate", G_CALLBACK(history_refresh), &h);
+   g_signal_connect(h.call, "activate", G_CALLBACK(history_lookup), &h);
    gtk_widget_show_all(dlg);
    gtk_dialog_run(GTK_DIALOG(dlg));
    gtk_widget_destroy(dlg);
