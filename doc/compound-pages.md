@@ -36,6 +36,41 @@ sample-accurate event timestamps, stereo, native plugin discovery in
 the UI, and server-side worker activation remain unfinished.
 Unsupported plugins fail before READY; no hidden GStreamer fallback occurs.
 
+### Connecting CV and MIDI to a placed native LV2 IC
+
+The local core now consumes **saved parent-graph typed cables** for both
+control domains. No unconnected controller, physical device, or raw worker
+name may address a private LV2 effect.
+
+1. On the **native LV2 definition page**, use **Add Pin** to declare the
+   effect's NUMBER input as `cv:<LV2 port symbol>` and MIDI input as
+   `midi` (both rate 0). Use **Expose Pin** to publish those under
+   stable external names such as `CUTOFF` and `NOTES`.
+2. On the outer **Routing** page, place an IC instance of that definition.
+   Use **Add → Routing → Numeric CV Source…** to name an **existing**
+   numeric source (for example `control.myknob`). This creates the typed
+   `value` output socket; it does **not** create a control device.
+3. Alternatively use **Add → Routing → MIDI Event Source…** and supply
+   `midi.<configured-alias>.ch<1-16>` (for example `midi.keys.ch1`).
+   It creates a typed `midi` output socket, not a new MIDI device.
+4. Connect `value → IC.CUTOFF` or `midi → IC.NOTES` with normal graph
+   cables and **Save**. The shared graph validation rejects cross-typed
+   MIDI/NUMBER connections.
+5. Once the native worker is READY, numeric sources are polled on the
+   existing core audio-control reactor; changes are dispatched to the
+   exact mapped CVPort. The MIDI driver already queues normalized events
+   onto the same core reactor; matching typed graph cables forward MIDI
+   short messages into the worker's bounded Atom-event input.
+
+The control path is rate independent of PCM: it does not make implicit audio
+wires, change clocks, or grant TX/PTT. A missing CV producer sends a neutral
+zero; deleting a saved CV/MIDI route releases the old value/notes when the
+worker still exists, and disconnecting a MIDI device sends All Notes Off.
+Events are **block-timed**, not sample-accurately timestamped; full
+inter-effect CV/MIDI edges, MIDI outputs, instrument/synth pages without
+PCM input, server-side execution and actual device/audio testing remain
+open.
+
 The exact shared DSP subprocess framing, modem fd contract and server
 backend worker architecture are documented in
 `librustyrig/doc/worker-subprocess-interfaces.md`.
