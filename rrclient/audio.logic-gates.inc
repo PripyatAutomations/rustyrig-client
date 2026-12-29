@@ -13,6 +13,9 @@ typedef struct {
 } rr_logic_pcm_instance_t;
 static rr_logic_pcm_instance_t logic_pcm_instances[MAX_UI_GATES];
 static unsigned logic_pcm_count;
+/* A corrupt restored graph may contain a cycle even if new bindings are
+ * rejected. Cap synchronous fanout depth instead of recursing forever. */
+static GPrivate logic_pcm_depth=G_PRIVATE_INIT(NULL);
 static void audio_logic_gate_poll(void) {
    for (unsigned i=0;i<logic_pcm_count;i++) {
       bool valid=false, high=false;
@@ -128,6 +131,9 @@ static void audio_logic_gate_feed(const char *source,const void *pcm,
       format->channels<1 || format->channels>2 || !frames)return;
    /* Nested signal-gate subscriptions are allowed, but cycles are
     * rejected by the model binder before they reach the executor. */
+   const unsigned depth=GPOINTER_TO_UINT(g_private_get(&logic_pcm_depth));
+   if(depth>=MAX_UI_GATES)return;
+   g_private_set(&logic_pcm_depth,GUINT_TO_POINTER(depth+1));
    g_rec_mutex_lock(&rx_source_epoch_lock);
    for(unsigned i=0;i<logic_pcm_count;i++) {
       rr_logic_pcm_instance_t *gate=&logic_pcm_instances[i];
@@ -161,4 +167,5 @@ static void audio_logic_gate_feed(const char *source,const void *pcm,
       }
    }
    g_rec_mutex_unlock(&rx_source_epoch_lock);
+   g_private_set(&logic_pcm_depth,GUINT_TO_POINTER(depth));
 }
