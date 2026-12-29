@@ -45,13 +45,11 @@ rr_map_pota_t *rr_map_pota_parse(const char *body,gsize length,gint64 now) {
       char key[120];
       g_snprintf(key,sizeof(key),"[%u].activator",i);
       const char *call=dict_get(d,key,NULL);
-      if(!call && i==0) {
-         /* Some JSON flatteners use root-array indexes without [] notation. */
-         g_snprintf(key,sizeof(key),"%u.activator",i);
-         call=dict_get(d,key,NULL);
-         if(!call)break;
+      if(!call) {
+         if(!i && dict_get_type(d,"[0].reference")!=VAL_END)
+            goto invalid_schema;
+         break;
       }
-      if(!call)break;
       if(!*call || strlen(call)>=40)continue;
       rr_map_pota_spot_t spot={0};
       g_snprintf(key,sizeof(key),"[%u].latitude",i);
@@ -65,10 +63,12 @@ rr_map_pota_t *rr_map_pota_parse(const char *body,gsize length,gint64 now) {
          now-spot.observed_at>3600)continue;
       g_snprintf(key,sizeof(key),"[%u].expire",i);
       double expiry=0.;
-      if(rr_pota_double(d,key,0.,7200.,&expiry) && expiry<=0.)continue;
+      if(!rr_pota_double(d,key,0.,86400.,&expiry) ||
+         spot.observed_at+(gint64)expiry<=now)continue;
       g_snprintf(key,sizeof(key),"[%u].invalid",i);
       const char *invalid=dict_get(d,key,NULL);
-      if(invalid && *invalid && g_ascii_strcasecmp(invalid,"null"))continue;
+      if(invalid && *invalid && g_ascii_strcasecmp(invalid,"null"))
+         continue;
       g_snprintf(key,sizeof(key),"[%u].comments",i);
       const char *comments=dict_get(d,key,"");
       if(comments && (g_strrstr(comments,"QRT") || g_strrstr(comments,"qrt")))
@@ -98,4 +98,8 @@ rr_map_pota_t *rr_map_pota_parse(const char *body,gsize length,gint64 now) {
    }
    dict_free(d);
    return snapshot;
+invalid_schema:
+   dict_free(d);
+   rr_map_pota_free(snapshot);
+   return NULL;
 }
