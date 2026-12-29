@@ -129,7 +129,6 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_REPEATERS: return 1440;
    case MAP_POTA: return 5;
    case MAP_WUNDERGROUND: return 10;
-   case MAP_WUNDERGROUND: return 10;
    case MAP_SATELLITES: return 1; /* live ISS position; not TLE polling */
    default: return 0; /* computed locally or event-driven */
    }
@@ -148,6 +147,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_LAND_TEMP: return 60;
    case MAP_REPEATERS: return 60;
    case MAP_POTA: return 5;
+   case MAP_WUNDERGROUND: return 10;
    case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
