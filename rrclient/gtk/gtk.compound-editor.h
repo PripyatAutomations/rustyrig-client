@@ -888,12 +888,14 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
    if(!w->writable || !w->draft) return;
    if(rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER &&
       !(lv2_only && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2)) {
-      rr_gtk_compound_alert(w,"GStreamer elements may only be placed on GStreamer pages.");
+      rr_gtk_compound_alert(w,"GStreamer elements require a GStreamer page; LV2 effects may also use a legacy LV2 page.");
       return;
    }
    gchar *factory=w->remote_host?
-      rr_gtk_compound_ask(w,"Remote GStreamer Element",
-         "Factory from selected server plugin catalog","tee"):
+      rr_gtk_compound_ask(w,
+         lv2_only?"Remote LV2 Effect":"Remote GStreamer Element",
+         "Factory from selected server GStreamer catalog",
+         lv2_only?"lsp-plug-in-plugins-lv2-gate-lr":"tee"):
       rr_gtk_compound_gst_choose(w,lv2_only);
    if(!factory) return;
    gchar *remote_pads=w->remote_host && w->pad_lookup?
@@ -903,7 +905,8 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
       g_free(factory);
       return;
    }
-   gchar *id=rr_gtk_compound_ask(w,"Add GStreamer Element","Stable instance ID",factory);
+   gchar *id=rr_gtk_compound_ask(w,
+      lv2_only?"Add LV2 Effect":"Add GStreamer Element","Stable instance ID",factory);
    if(id) {
       gchar *plugin=g_strdup_printf("%s:%s",lv2_only?"lv2":"gst",factory);
       if(rr_compound_graph_add_native(w->draft,id,plugin,lv2_only?"lv2":"gst")) {
@@ -917,7 +920,8 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
             rr_gtk_compound_gst_discover_ports(w->draft,id,factory,2);
          w->modified=TRUE;
          rr_gtk_compound_refresh(w);
-      } else rr_gtk_compound_alert(w,"Could not add GStreamer element: duplicate or invalid instance");
+      } else rr_gtk_compound_alert(w,
+         "Could not add element: duplicate instance, invalid factory, or incompatible page");
       g_free(plugin);
    }
    g_free(id);
@@ -936,7 +940,8 @@ static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
    if(!w->writable || !w->draft ||
-      rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER) return;
+      (rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER &&
+       rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_LV2)) return;
    gchar *instance=rr_gtk_compound_ask(w,"Discover GStreamer Pins",
       "Existing block instance ID","element_1");
    if(!instance) return;
