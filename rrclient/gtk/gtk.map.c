@@ -47,7 +47,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -56,14 +56,14 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
-   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic"
+   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_WSPR || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
           id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
-          id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR;
+          id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -2200,7 +2200,7 @@ static void map_spot_display_position(const char *call,const char *grid,
  * locator and the grids from actual received decodes. They are NOT remote
  * PSKReporter/WSPRNet reception reports. */
 static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height,
-                                 gboolean wspr_only) {
+                                 guint mode_filter) {
    if(!v->station_valid || !v->store.spots)return;
    sqlite3_stmt *stmt=NULL;
    const char *sql_all=
@@ -2218,7 +2218,15 @@ static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height,
        "FROM spots WHERE grid<>'' AND received_at>=?1 "
        "AND mode COLLATE NOCASE='wspr') "
        "WHERE rn=1 ORDER BY received_at DESC LIMIT 160";
-   const char *sql=wspr_only?sql_wspr:sql_all;
+   const char *sql_ft=
+       "SELECT lat,lon,received_at,frequency_hz,callsign,grid FROM ("
+       "SELECT lat,lon,received_at,frequency_hz,callsign,grid,"
+       "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
+       "ORDER BY received_at DESC,id DESC) AS rn "
+       "FROM spots WHERE grid<>'' AND received_at>=?1 "
+       "AND (mode COLLATE NOCASE='ft8' OR mode COLLATE NOCASE='ft4')) "
+       "WHERE rn=1 ORDER BY received_at DESC LIMIT 160";
+   const char *sql=mode_filter==1?sql_wspr:mode_filter==2?sql_ft:sql_all;
    if(sqlite3_prepare_v2(v->store.spots,sql,-1,&stmt,NULL)!=SQLITE_OK)return;
    const gint64 now=(gint64)time(NULL);
    sqlite3_bind_int64(stmt,1,now-2*3600);
@@ -2410,8 +2418,9 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_HOUR_LINES) map_solar_hour_lines_draw(v,cr,w,h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
-   if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h,FALSE);
-   if (v->active_layer == MAP_WSPR) map_local_paths_draw(v,cr,w,h,TRUE);
+   if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h,0);
+   if (v->active_layer == MAP_WSPR) map_local_paths_draw(v,cr,w,h,1);
+   if (v->active_layer == MAP_LOCAL_FT_PATHS) map_local_paths_draw(v,cr,w,h,2);
    if (v->active_layer == MAP_DISTANCE_RINGS) map_distance_rings_draw(v, cr, w, h);
    if (v->active_layer == MAP_ANTIPODE) map_antipode_draw(v, cr, w, h);
    /* Draw reported APRS station trails underneath current markers.
@@ -5799,7 +5808,7 @@ static void map_layers_save(MapView *v) {
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
       v->layer_order[i]=i;
-      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_WSPR && i!=MAP_SOLAR_SUBPOINT &&
+      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_WSPR && i!=MAP_LOCAL_FT_PATHS && i!=MAP_SOLAR_SUBPOINT &&
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_LOCAL_PATHS &&
@@ -5820,6 +5829,7 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_SOLAR_HOUR_LINES]=55;
    v->layer_opacity[MAP_LOCAL_PATHS]=75;
    v->layer_opacity[MAP_WSPR]=85;
+   v->layer_opacity[MAP_LOCAL_FT_PATHS]=85;
    v->layer_opacity[MAP_DISTANCE_RINGS]=70;
    v->layer_visible[MAP_SAVED]=v->saved_markers;
    gboolean place_order_preference=FALSE;
