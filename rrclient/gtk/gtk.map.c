@@ -119,6 +119,7 @@ typedef struct {
    GtkWidget *legend_quick_toggle, *legend_settings_toggle;
    GtkWidget *measure_toggle, *measure_panel, *measure_status;
    guint measure_mode; /* 0: rhumb/straight, 1: short great-circle, 2: long */
+   gboolean measure_metric; /* Global distance preference: miles by default. */
    guint measure_points;
 #define MAP_MEASURE_MAX_POINTS 64
    double measure_lat[MAP_MEASURE_MAX_POINTS], measure_lon[MAP_MEASURE_MAX_POINTS];
@@ -2688,6 +2689,25 @@ static double map_measure_distance(double lat1_deg,double lon1,
    const double angle=map_measure_angle(a,b,axis);
    return MAP_MEASURE_RADIUS_KM*(mode==2?2.*M_PI-angle:angle);
 }
+static void map_measure_refresh(MapView *v);
+static void map_measure_format(const MapView *v,double km,char *text,size_t size) {
+   if(v->measure_metric) {
+      if(km<1.)g_snprintf(text,size,"%.0f m",km*1000.);
+      else g_snprintf(text,size,"%.1f km",km);
+   } else {
+      g_snprintf(text,size,"%.1f mi",km*.621371192);
+   }
+}
+static void map_measure_units_changed(GtkComboBox *combo,gpointer user) {
+   MapView *v=user;
+   const gint index=gtk_combo_box_get_active(combo);
+   if(index<0 || index>1)return;
+   v->measure_metric=index==1;
+   (void)rrclient_database_setting_set("units.distance",
+                                       v->measure_metric?"metric":"miles");
+   map_measure_refresh(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
 static void map_measure_refresh(MapView *v) {
    if(!v->measure_status)return;
    if(!v->measure_points) {
@@ -2704,9 +2724,10 @@ static void map_measure_refresh(MapView *v) {
       km+=map_measure_distance(v->measure_lat[v->measure_points-1],
          v->measure_lon[v->measure_points-1],
          v->measure_hover_lat,v->measure_hover_lon,v->measure_mode);
-   char msg[192];
-   g_snprintf(msg,sizeof(msg),"%u points • %.1f km / %.1f mi%s",
-      v->measure_points,km,km*.621371192,
+   char msg[192],distance[40];
+   map_measure_format(v,km,distance,sizeof(distance));
+   g_snprintf(msg,sizeof(msg),"%u points • total %s%s",
+      v->measure_points,distance,
       v->measure_points==MAP_MEASURE_MAX_POINTS?" • point limit reached":
       " • drag to move, right-click point to remove");
    gtk_label_set_text(GTK_LABEL(v->measure_status),msg);
@@ -4799,6 +4820,10 @@ void rr_gtk_map_init(void) {
    v->aprs_trails = TRUE;
    v->sdr_receivers = TRUE;
    v->modem_decodes = TRUE;
+   char *unit_setting=rrclient_database_setting_get("units.distance");
+   const char *unit_value=unit_setting?unit_setting:cfg_get("units.distance");
+   v->measure_metric=unit_value && !g_ascii_strcasecmp(unit_value,"metric");
+   g_free(unit_setting);
    char *utc_setting=rrclient_database_setting_get(MAP_SPOT_USE_UTC_KEY);
    v->spots_use_utc=utc_setting && !strcmp(utc_setting,"1");
    g_free(utc_setting);
@@ -5431,6 +5456,17 @@ void rr_gtk_map_show(void) {
    GtkWidget *decodes_page=map_settings_section(settings_stack,"Decodes & filters");
    GtkWidget *appearance_page=map_settings_section(settings_stack,"Appearance & legend");
    GtkWidget *data_page=map_settings_section(settings_stack,"Map data & conditions");
+   GtkWidget *distance_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+   gtk_box_pack_start(GTK_BOX(distance_row),
+      gtk_label_new("Distance units"),FALSE,FALSE,0);
+   GtkWidget *distance_units=gtk_combo_box_text_new();
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(distance_units),"Miles");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(distance_units),"Metric (km / m)");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(distance_units),v->measure_metric?1:0);
+   g_signal_connect(distance_units,"changed",
+      G_CALLBACK(map_measure_units_changed),v);
+   gtk_box_pack_end(GTK_BOX(distance_row),distance_units,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(appearance_page),distance_row,FALSE,FALSE,3);
    GtkWidget *font_label = gtk_label_new("Map label size");
    gtk_widget_set_halign(font_label, GTK_ALIGN_START);
    gtk_box_pack_start(GTK_BOX(appearance_page), font_label, FALSE, FALSE, 0);
