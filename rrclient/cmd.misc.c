@@ -381,6 +381,8 @@ static gboolean prefix_country_matches(const char *country,const char *query) {
 }
 static gboolean prefix_rule_match(const char *rule,const char *call,size_t *length,
                                   gboolean *exact) {
+   /* A leading '*' marks a non-DXCC contest entity in CTY.DAT. */
+   if(rule[0]=='*')rule++;
    *exact=rule[0]=='=';
    if(*exact)rule++;
    size_t n=0;
@@ -438,6 +440,14 @@ bool rrclient_prefix_report(const char *query,char *out,size_t cap) {
             int score=(int)n+(exact?1000:0);
             if(score>best_score) {
                best_score=score;best_cq=cq;best_itu=itu;
+               /* Per-rule (CQ zone) and [ITU zone] overrides are part of
+                * CTY.DAT's prefix-specific classification. */
+               const char *zone=strchr(rule,'(');
+               if(zone && zone[1]>='0' && zone[1]<='9')
+                  best_cq=atoi(zone+1);
+               zone=strchr(rule,'[');
+               if(zone && zone[1]>='0' && zone[1]<='9')
+                  best_itu=atoi(zone+1);
                g_strlcpy(best_country,country,sizeof(best_country));
                g_strlcpy(best_continent,continent,sizeof(best_continent));
                g_strlcpy(best_primary,primary,sizeof(best_primary));
