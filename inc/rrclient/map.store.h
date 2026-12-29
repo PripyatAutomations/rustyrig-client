@@ -83,4 +83,6 @@ bool rr_map_qso_add(rr_map_store_t *store, const char *callsign, int64_t started
                     const char *notes);
 /* Estimated SQLite allocated size, including unused pages (main DB only). */
 uint64_t rr_map_spots_db_bytes(rr_map_store_t *store);
+/* Explicit maintenance: VACUUM, then checkpoint WAL to reclaim unused disk space. */
+bool rr_map_store_compact(rr_map_store_t *store);
 #endif
