@@ -4202,6 +4202,7 @@ static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
    audio_source_mute_refresh_cv();
    audio_cv_tick();
+   rrclient_ic_runtime_cv_tick(); /* same core reactor; only saved NUMBER wires */
    /* Keep every physical sink gate current as compact/logic CV changes.
     * This is the core timer, never the real-time device callback. */
    audio_speaker_mute_poll();
