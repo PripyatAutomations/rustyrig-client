@@ -1989,7 +1989,8 @@ static void map_wms_status_update(MapView *v,guint which) {
       MAX((gint64)0,(gint64)time(NULL)-v->wms_updated[which]):0;
    gchar *label=v->wms_surface[which] ?
       g_strdup_printf("%s: %lld min old%s",map_wms_sources[which].title,
-        (long long)(age/60),age>7200?" (stale / hidden)":"") :
+        (long long)(age/60),
+        age>(which==3?172800:which==4?43200:7200)?" (stale / hidden)":"") :
       g_strdup_printf("%s: %s",map_wms_sources[which].title,
          *v->wms_error[which]?v->wms_error[which]:"awaiting NOAA image");
    gtk_label_set_text(GTK_LABEL(v->wms_status[which]),label);
@@ -2025,7 +2026,7 @@ static cairo_surface_t *map_wms_decode_png(GBytes *bytes) {
 }
 static void map_wms_draw(MapView *v,cairo_t *cr,int w,int h,guint which) {
    if(which>=G_N_ELEMENTS(map_wms_sources) || !v->wms_surface[which] || !v->wms_updated[which] ||
-      (gint64)time(NULL)-v->wms_updated[which]>7200)return;
+      (gint64)time(NULL)-v->wms_updated[which]>(which==3?172800:which==4?43200:7200))return;
    double x,y;
    project(v,-180.,90.,w,h,&x,&y);
    cairo_save(cr);
@@ -2064,7 +2065,7 @@ static void map_wms_received(GObject *source,GAsyncResult *res,gpointer user) {
          if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
       } else {
          g_strlcpy(map_view.wms_error[which],
-             "No valid image (check nowCOAST layer)",sizeof(map_view.wms_error[which]));
+             "No valid image (check WMS provider/layer)",sizeof(map_view.wms_error[which]));
       }
       map_wms_status_update(&map_view,which);
    }
@@ -2089,7 +2090,15 @@ static gboolean map_wms_refresh(gpointer unused) {
          g_strlcpy(v->wms_error[which],"curl unavailable",
                    sizeof(v->wms_error[which]));continue;
       }
-      gchar *url=rr_map_wms_getmap_url(map_wms_sources[which].url,
+      /* ERDDAP's documented WMS contract is 1.3.0 with latitude-first
+    * EPSG:4326 BBOX ordering; nowCOAST uses our existing 1.1.1 helper. */
+   gchar *url=which>=3?
+      g_strdup_printf("%s?service=WMS&version=1.3.0&request=GetMap"
+         "&bbox=-89.99,-179.99,89.99,180.0&crs=EPSG:4326"
+         "&width=1024&height=512&layers=%s&styles="
+         "&format=image%%2Fpng&transparent=TRUE",
+         map_wms_sources[which].url,map_wms_sources[which].layer):
+      rr_map_wms_getmap_url(map_wms_sources[which].url,
                             map_wms_sources[which].layer,
                             1024,512,-180.,-90.,180.,90.);
       if(!url)continue;
