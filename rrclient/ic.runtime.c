@@ -356,7 +356,8 @@ static void ic_aux_release_removed(const rr_compound_catalog_t *cat,
          for(unsigned channel=0;channel<16;channel++) {
             const uint8_t release[]={0xB0|(uint8_t)channel,123,0};
             (void)fwdsp_lv2_processor_midi(worker->process,
-                                            b.node_id,release,sizeof(release));
+                                            b.node_id,b.port_id+5,
+                                            release,sizeof(release));
          }
       }
    }
@@ -887,7 +888,7 @@ static bool ic_native_aux_dispatch(const char *instance,unsigned page,
                                              b.port_id+3,number);
       else if(signal==RR_SIGNAL_MIDI && g_str_has_prefix(b.port_id,"midi:") && b.port_id[5])
          authorized|=fwdsp_lv2_processor_midi(worker->process,b.node_id,
-                                               midi,midi_length);
+                                               b.port_id+5,midi,midi_length);
    }
 done:
    rr_compound_catalog_free(catalog);
