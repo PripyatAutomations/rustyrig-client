@@ -4,6 +4,7 @@
 /* Local IC subprocess host: only public pins and explicitly saved root
  * graph wires are eligible for audio, never a hidden microphone route. */
 #include <stddef.h>
+#include <stdint.h>
 #include <librustyrig/audio.engine.h>
 void rrclient_ic_runtime_start(void);
 void rrclient_ic_runtime_stop(void);
@@ -14,6 +15,14 @@ bool rrclient_ic_runtime_ready(const char *instance, unsigned page);
  * element names accepted, and no controls from an obsolete definition. */
 bool rrclient_ic_runtime_set_property(const char *instance, unsigned page,
                                       const char *public_property, double value);
+/* Core/reactor-thread delivery through named, published INSIDE pins only.
+ * NUMBER -> LV2 CVPort; MIDI -> LV2 Atom input. No raw worker IDs or
+ * implicit graph wiring, sample-rate conversion, or TX permission. */
+bool rrclient_ic_runtime_cv(const char *instance,unsigned page,
+                            const char *public_pin,double value);
+bool rrclient_ic_runtime_midi(const char *instance,unsigned page,
+                              const char *public_pin,
+                              const uint8_t *bytes,size_t count);
 void rrclient_ic_pcm_publish(const char *source, const void *samples,
                              size_t frames, const rr_pcm_stream_format_t *format);
 /* Implemented by the local audio owner; invoked only for validated,
