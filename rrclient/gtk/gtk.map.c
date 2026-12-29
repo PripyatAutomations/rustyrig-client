@@ -4110,12 +4110,14 @@ static double map_measure_distance(double lat1_deg,double lon1,
 }
 static void map_measure_refresh(MapView *v);
 static void map_measure_format(const MapView *v,double km,char *text,size_t size) {
-   if(v->measure_metric) {
-      if(km<1.)g_snprintf(text,size,"%.0f m",km*1000.);
-      else g_snprintf(text,size,"%.1f km",km);
-   } else {
-      g_snprintf(text,size,"%.1f mi",km*.621371192);
-   }
+   char metric[32],imperial[32];
+   if(km<1.)g_snprintf(metric,sizeof(metric),"%.0f m",km*1000.);
+   else g_snprintf(metric,sizeof(metric),"%.1f km",km);
+   const double miles=km*.621371192;
+   if(miles<.1)g_snprintf(imperial,sizeof(imperial),"%.0f ft",km*3280.839895);
+   else g_snprintf(imperial,sizeof(imperial),"%.1f mi",miles);
+   g_snprintf(text,size,"%s (%s)",
+      v->measure_metric?metric:imperial,v->measure_metric?imperial:metric);
 }
 static void map_measure_units_changed(GtkComboBox *combo,gpointer user) {
    MapView *v=user;
