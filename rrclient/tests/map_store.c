@@ -185,6 +185,7 @@ int main(int argc, char **argv) {
    assert(policy.observations_days == 3 && policy.max_db_mib == 64);
    assert(rr_map_spots_db_bytes(&map) > 0);
    assert(rr_map_store_prune(&map, 1733000500));
+   assert(rr_map_store_compact(&map));
    assert(count(map.spots, "SELECT count(*) FROM callsign_seen WHERE callsign='K3SAVE' AND last_cq=1733000400") == 1);
    assert(count(map.spots, "SELECT count(*) FROM qso_history") == 1);
    assert(count(map.spots, "SELECT count(*) FROM callsign_notes") == 1);
