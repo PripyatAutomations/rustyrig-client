@@ -9381,8 +9381,50 @@ static gboolean audio_slew_settings(rr_audio_route_addon_t *node) {
    gtk_widget_destroy(dialog);
    return accepted;
 }
+static gboolean audio_rpc_client_settings(rr_audio_route_addon_t *node) {
+   if(!node || strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN))
+      return FALSE;
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Remote RPC Client · Properties",
+      parent,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *contents=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+   gtk_container_set_border_width(GTK_CONTAINER(contents),12);
+   GtkWidget *secure=gtk_check_button_new_with_label(
+      "Secure messages (end-to-end encrypted + signed)");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(secure),
+                                !strcmp(node->state,"secure"));
+   gtk_box_pack_start(GTK_BOX(contents),secure,FALSE,FALSE,0);
+   GtkWidget *hint=gtk_label_new(
+      "Encrypt requests to the selected Remote Trunk peer using its "
+      "signed catalog X25519 public key. Replies are encrypted as well. "
+      "Missing or untrusted keys block delivery; plaintext fallback "
+      "is never allowed. Scripts may also request per-message encryption.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(hint),52);
+   gtk_label_set_xalign(GTK_LABEL(hint),0);
+   gtk_box_pack_start(GTK_BOX(contents),hint,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(
+      gtk_dialog_get_content_area(GTK_DIALOG(dialog))),contents);
+   gtk_widget_show_all(dialog);
+   gboolean accepted=FALSE;
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),audio_canvas)==GTK_RESPONSE_ACCEPT) {
+      rr_audio_route_addon_t next=*node;
+      g_strlcpy(next.state,gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(secure))?
+                "secure":"",sizeof(next.state));
+      if(rr_audio_route_rpc_pin(&next,"REQUEST OUT",true,NULL,NULL)) {
+         *node=next;
+         accepted=TRUE;
+      }
+   }
+   gtk_widget_destroy(dialog);
+   return accepted;
+}
 static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    if(!node)return FALSE;
+   if(!strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN))
+      return audio_rpc_client_settings(node);
    if(!strcmp(node->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN))
       return audio_slew_settings(node);
    if(strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) &&
@@ -9665,9 +9707,8 @@ static void audio_message_action(GtkMenuItem *item,gpointer user) {
       memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
    } else {
       const rr_audio_route_addon_t *current=&audio_document->addons[index];
-      if(!strcmp(current->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) ||
-         !strcmp(current->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN))
-         return; /* RPC service registry is managed by the owning host. */
+      if(!strcmp(current->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN))
+         return; /* RPC service registry is host-managed; client has properties. */
       rr_audio_route_addon_t next=*current;
       if(!audio_message_settings(&next) ||
          !rr_audio_route_document_addon_put(audio_document,&next))return;
@@ -9680,8 +9721,7 @@ static void audio_message_menu(GdkEventButton *event,guint index) {
    GtkWidget *menu=gtk_menu_new();
    const char *labels[]={"Properties","Delete MESSAGE Block"};
    const gboolean rpc=index<audio_document->addon_count &&
-      (!strcmp(audio_document->addons[index].plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) ||
-       !strcmp(audio_document->addons[index].plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN));
+      !strcmp(audio_document->addons[index].plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN);
    for(guint i=0;i<2u;i++) {
       GtkWidget *entry=gtk_menu_item_new_with_label(
          rpc && !i?"Service properties (host-managed)":labels[i]);
@@ -12928,7 +12968,6 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
                event->type==GDK_2BUTTON_PRESS) {
                server_audio_view_clear(&v);
                if(audio_editable && audio_lock_request_for_edit() &&
-                  strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) &&
                   strcmp(addon->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN)) {
                   rr_audio_route_addon_t next=*addon;
                   if(audio_message_settings(&next) &&
