@@ -11727,6 +11727,64 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    /* Dashed proposals have no runtime effect until explicitly accepted. */
    routing_talkback_suggestion_draw(cr);
    routing_pcm_suggestions_draw(cr);
+   /* Gate DATA wires share the same world coordinates as the Boolean
+    * face. They are deliberately drawn here because the ordinary PCM node
+    * painter suppresses the duplicate gate.N face. */
+   if(routing_logic_visible && graph_snapshot) {
+      cairo_save(cr);
+      cairo_set_line_width(cr,2.);
+      for(unsigned i=0;i<rr_logic_block_count;i++) {
+         const gate_view_t *gate=&rr_logic_blocks[i];
+         if(gate->constant || gate->sign || gate->timer || gate->slew ||
+            !gate->pcm_source[0] ||
+            rr_logic_page_of(gate->id)!=rr_logic_canvas_get_page())continue;
+         const rr_ag_view_node_t *source=NULL;
+         for(guint n=0;n<graph_snapshot->node_count;n++)
+            if(!strcmp(graph_snapshot->nodes[n].id,gate->pcm_source)) {
+               source=&graph_snapshot->nodes[n];break;
+            }
+         if(!source)continue;
+         double x0=routing_node_x(source)+RR_GTK_GRAPH_NODE_W-4.;
+         double y0=routing_node_y(source)+RR_GTK_GRAPH_PIN_MONO_Y;
+         const gate_view_t *up=rr_logic_find(source->id);
+         if(up && !up->constant && !up->sign && !up->timer && !up->slew)
+            y0=up->y+MAX((double)RR_GTK_GRAPH_NODE_H,
+               64.+26.*up->inputs)-9.;
+         else {
+            guint nports=0;
+            const rr_gtk_graph_port_t *ports=
+               routing_plugin_descriptors(source,&nports);
+            for(guint p=0;ports && p<nports;p++)
+               if(ports[p].output &&
+                  ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO) {
+                  x0=routing_node_x(source)+ports[p].x;
+                  y0=routing_node_y(source)+ports[p].y;
+                  break;
+               }
+         }
+         const double x1=gate->x+4.;
+         const double y1=gate->y+
+            MAX((double)RR_GTK_GRAPH_NODE_H,64.+26.*gate->inputs)-9.;
+         const unsigned rate=source->downstream_rate_hz ?
+            source->downstream_rate_hz : source->rate_hz;
+         const gboolean ready=rate && source->health==RR_AG_HEALTHY &&
+            (rate==16000 || rate==44100 || rate==48000) &&
+            source->sample_format==RR_PCM_S16LE;
+         if(ready) {
+            cairo_set_source_rgb(cr,.20,.70,.94);
+            cairo_set_dash(cr,NULL,0,0);
+         } else {
+            const double dash[]={6.,5.};
+            cairo_set_dash(cr,dash,2,0);
+            cairo_set_source_rgb(cr,.94,.26,.27);
+         }
+         const double bend=MAX(36.,fabs(x1-x0)*.38);
+         cairo_move_to(cr,x0,y0);
+         cairo_curve_to(cr,x0+bend,y0,x1-bend,y1,x1,y1);
+         cairo_stroke(cr);
+      }
+      cairo_restore(cr);
+   }
    /* Draw control wires first, then the LV2 pins and backed labels. The text must remain readable when a wire crosses behind it. */
    routing_cv_property_draw(cr);
    routing_compact_draw(cr);
