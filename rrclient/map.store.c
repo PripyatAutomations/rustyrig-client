@@ -730,6 +730,46 @@ bool rr_map_store_clear_decodes(rr_map_store_t *store) {
    }
    return true;
 }
+static uint64_t map_pragma_u64(sqlite3 *db, const char *sql) {
+   sqlite3_stmt *q = NULL;
+   uint64_t n = 0;
+   if (sqlite3_prepare_v2(db, sql, -1, &q, NULL) == SQLITE_OK &&
+       sqlite3_step(q) == SQLITE_ROW)
+      n = (uint64_t)sqlite3_column_int64(q, 0);
+   sqlite3_finalize(q);
+   return n;
+}
+uint64_t rr_map_spots_db_bytes(rr_map_store_t *store) {
+   if (!store || !store->spots) return 0;
+   uint64_t pages = map_pragma_u64(store->spots, "PRAGMA page_count");
+   uint64_t size = map_pragma_u64(store->spots, "PRAGMA page_size");
+   return pages * size;
+}
+/* Trim oldest expendable history in bounded batches; never drop manual records.
+ * SQLite's file may remain larger until a later VACUUM/checkpoint. */
+static bool map_prune_capacity(sqlite3 *db, unsigned max_mib) {
+   const uint64_t budget = (uint64_t)max_mib * 1024u * 1024u;
+   const char *tables[] = {"raw_decodes", "observations", "spots"};
+   uint64_t page_size = map_pragma_u64(db, "PRAGMA page_size");
+   if (!page_size) return false;
+   for (unsigned pass = 0; pass < 128; pass++) {
+      uint64_t used = map_pragma_u64(db, "PRAGMA page_count") -
+                      map_pragma_u64(db, "PRAGMA freelist_count");
+      if (used * page_size <= budget) return true;
+      bool deleted = false;
+      for (unsigned t = 0; t < G_N_ELEMENTS(tables); t++) {
+         char sql[256];
+         g_snprintf(sql, sizeof(sql),
+            "DELETE FROM %s WHERE id IN "
+            "(SELECT id FROM %s ORDER BY received_at ASC,id ASC LIMIT 250)",
+            tables[t], tables[t]);
+         if (!run(db, sql)) return false;
+         if (sqlite3_changes(db) > 0) { deleted = true; break; }
+      }
+      if (!deleted) return true; /* Protected notes/QSOs cannot be pruned. */
+   }
+   return true; /* Remaining history gets trimmed on the next maintenance pass. */
+}
 bool rr_map_store_prune(rr_map_store_t *store, int64_t now) {
    if (!store || !store->spots || now < 86400) {
       return false;
@@ -745,7 +785,8 @@ bool rr_map_store_prune(rr_map_store_t *store, int64_t now) {
    bool ok = retention_delete_before(db, "spots", now - (int64_t)v.spots_days * 86400) &&
              retention_delete_before(db, "raw_decodes", now - (int64_t)v.raw_days * 86400) && retention_delete_before(db, "observations", now - (int64_t)v.observations_days * 86400) &&
              retention_cap_rows(db, "spots", v.spots_max_rows) && retention_cap_rows(db, "raw_decodes", v.raw_max_rows) &&
-             retention_cap_rows(db, "observations", 5000);
+             retention_cap_rows(db, "observations", 5000) &&
+             map_prune_capacity(db, v.max_db_mib);
    if (!ok) {
       run(db, "ROLLBACK");
       return false;
