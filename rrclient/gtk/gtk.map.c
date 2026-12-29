@@ -1449,6 +1449,7 @@ static void map_alerts_draw(MapView *v,cairo_t *cr,int width,int height) {
    const gint64 now=(gint64)time(NULL);
    guint previous_feature=G_MAXUINT,previous_polygon=G_MAXUINT;
    guint severity=1;
+   double polygon_anchor=0.;
    gboolean active=FALSE,have_path=FALSE;
    for(guint i=0;i<=s->rings->len;i++) {
       rr_map_alert_ring_t ring={0};
@@ -1481,11 +1482,11 @@ static void map_alerts_draw(MapView *v,cairo_t *cr,int width,int height) {
       /* Unwrap each ring across the date line. Without this, Alaska /
        * Pacific warnings can fill nearly the entire world map. Keep holes
        * on the exterior ring's longitude copy. */
-      double previous_lon=0.,polygon_anchor=0.;
-      if(ring.ring && ring.first>=ring.count) {
-         const axe_geojson_position_t p0=g_array_index(s->points,
-                                           axe_geojson_position_t,ring.first-ring.count);
-         polygon_anchor=p0.longitude;
+      double previous_lon=0.;
+      if(!ring.ring) {
+         const axe_geojson_position_t first=g_array_index(s->points,
+                                            axe_geojson_position_t,ring.first);
+         polygon_anchor=first.longitude;
       }
       for(guint n=0;n<ring.count;n++) {
          const axe_geojson_position_t p=g_array_index(s->points,
