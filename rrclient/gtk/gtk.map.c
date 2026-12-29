@@ -6,6 +6,7 @@
 #include "gtk.receiver-directory.h"
 #include <gio/gio.h>
 #include <rrclient/map.store.h>
+#include "gtk.spots-history.h"
 #include <rrclient/map.providers.h>
 #include <rrclient/map.alerts.h>
 #include <rrclient/map.metar.h>
@@ -6736,6 +6737,12 @@ static void map_clear_decodes_clicked(GtkButton *button, gpointer user) {
    if (v->canvas)
       gtk_widget_queue_draw(v->canvas);
 }
+static void map_callsign_history_clicked(GtkButton *button, gpointer user) {
+   (void)button;
+   MapView *v = user;
+   GtkWidget *top = v->page ? gtk_widget_get_toplevel(v->page) : NULL;
+   rr_gtk_spots_history_show(GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, &v->store);
+}
 static void map_decodes_toggle_clicked(GtkButton *button, gpointer user) {
    (void)button;
    MapView *v = user;
@@ -7037,6 +7044,10 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_tooltip_text(history, "Configure persistent spots.sqlite3 retention, size, and recent decode history");
    g_signal_connect(history, "clicked", G_CALLBACK(map_history_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(options), history, FALSE, FALSE, 1);
+   GtkWidget *callbook = gtk_button_new_with_label("Callsign History");
+   gtk_widget_set_tooltip_text(callbook, "View last heard/CQ, manage callsign notes and local QSO records");
+   g_signal_connect(callbook, "clicked", G_CALLBACK(map_callsign_history_clicked), v);
+   gtk_box_pack_start(GTK_BOX(options), callbook, FALSE, FALSE, 1);
    GtkWidget *clear_decodes = gtk_button_new_with_label("Clear Decodes");
    gtk_widget_set_tooltip_text(clear_decodes,
       "Clear stored decoded markers, APRS trails and recent-decodes feed without disconnecting the SDR");
