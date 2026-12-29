@@ -50,7 +50,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -59,7 +59,8 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
-   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS earthquakes M2.5+"
+   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS earthquakes M2.5+",
+   "Sea surface temperature (NOAA CoastWatch)", "Sea temperature stations (NOAA NDBC)"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
@@ -67,7 +68,7 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_WSPR || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
           id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
-          id==MAP_USGS_QUAKES;
+          id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -77,6 +78,8 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_GOES_IR: return 10;
    case MAP_GLOBAL_IR: return 60;
    case MAP_USGS_QUAKES: return 15;
+   case MAP_SEA_TEMP_GRADIENT: return 1440;
+   case MAP_SEA_TEMP_POINTS: return 60;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
@@ -94,6 +97,8 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_GOES_IR: return 5;
    case MAP_GLOBAL_IR: return 30;
    case MAP_USGS_QUAKES: return 5;
+   case MAP_SEA_TEMP_GRADIENT: return 360;
+   case MAP_SEA_TEMP_POINTS: return 30;
    case MAP_REPEATERS: return 60;
    case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
@@ -146,12 +151,12 @@ typedef struct {
    guint quakes_timer;
    gboolean quakes_fetching,quakes_stopping;
    GtkWidget *quakes_status;
-   cairo_surface_t *wms_surface[3];
-   gint64 wms_updated[3],wms_attempt[3];
-   gboolean wms_fetching[3],wms_stopping;
-   char wms_error[3][160];
+   cairo_surface_t *wms_surface[4];
+   gint64 wms_updated[4],wms_attempt[4];
+   gboolean wms_fetching[4],wms_stopping;
+   char wms_error[4][160];
    guint wms_timer;
-   GtkWidget *wms_status[3];
+   GtkWidget *wms_status[4];
    gint64 alerts_last_attempt, alerts_updated;
    gboolean alerts_fetching, alerts_stopping;
    char alerts_error[96];
@@ -1944,13 +1949,16 @@ static void map_metar_load_cache(void) {
 static const struct {
    const char *url,*layer,*title,*cache;
    guint map_id;
-} map_wms_sources[3]={
+} map_wms_sources[4]={
    {"https://nowcoast.noaa.gov/geoserver/observations/weather_radar/ows",
     "mrms_base_reflectivity","NEXRAD / MRMS","nowcoast-mrms.png",MAP_NEXRAD},
    {"https://nowcoast.noaa.gov/geoserver/observations/satellite/ows",
     "goes_longwave_imagery","GOES longwave IR","nowcoast-goes-ir.png",MAP_GOES_IR},
    {"https://nowcoast.noaa.gov/geoserver/observations/satellite/ows",
-    "global_longwave_imagery_mosaic","Global satellite IR","nowcoast-global-ir.png",MAP_GLOBAL_IR}
+    "global_longwave_imagery_mosaic","Global satellite IR","nowcoast-global-ir.png",MAP_GLOBAL_IR},
+   {"https://coastwatch.pfeg.noaa.gov/erddap/wms/nesdisBLENDEDsstDNDaily/request",
+    "nesdisBLENDEDsstDNDaily:analysed_sst", "Sea surface temperature (satellite)",
+    "noaa-coastwatch-sst.png",MAP_SEA_TEMP_GRADIENT}
 };
 static gchar *map_wms_cache_path(guint which) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
@@ -2616,6 +2624,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_NEXRAD) map_wms_draw(v,cr,w,h,0);
    if (v->active_layer == MAP_GOES_IR) map_wms_draw(v,cr,w,h,1);
    if (v->active_layer == MAP_GLOBAL_IR) map_wms_draw(v,cr,w,h,2);
+   if (v->active_layer == MAP_SEA_TEMP_GRADIENT) map_wms_draw(v,cr,w,h,3);
    if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
@@ -6209,6 +6218,7 @@ static void map_layers_load(MapView *v) {
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
+         i!=MAP_SEA_TEMP_GRADIENT && i!=MAP_SEA_TEMP_POINTS &&
          i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
@@ -6220,6 +6230,8 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_NEXRAD]=70;
    v->layer_opacity[MAP_GOES_IR]=50;
    v->layer_opacity[MAP_GLOBAL_IR]=40;
+   v->layer_opacity[MAP_SEA_TEMP_GRADIENT]=60;
+   v->layer_opacity[MAP_SEA_TEMP_POINTS]=100;
    v->layer_opacity[MAP_USGS_QUAKES]=85;
    v->layer_opacity[MAP_SOLAR_SUBPOINT]=100;
    v->layer_opacity[MAP_ANTISOLAR_POINT]=90;
@@ -6273,7 +6285,8 @@ static void map_layers_load(MapView *v) {
       guint layer_ids[MAP_LAYER_COUNT];
       guint n=0;
       const guint backgrounds[]={MAP_NWS_ALERTS,MAP_METAR_OBS,
-                                  MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR};
+                                  MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR,
+                                  MAP_SEA_TEMP_GRADIENT};
       for(guint i=0;i<MAP_LAYER_COUNT;i++) {
          const guint id=v->layer_order[i];
          if(id==MAP_APRS_TRAILS) {
@@ -6548,8 +6561,10 @@ static void map_layers_rebuild(MapView *v) {
          gtk_box_pack_start(GTK_BOX(group),v->metar_status,FALSE,FALSE,1);
          map_metar_status_update(v);
       }
-      if(id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR) {
-         guint which=id==MAP_NEXRAD?0:id==MAP_GOES_IR?1:2;
+      if(id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR ||
+         id==MAP_SEA_TEMP_GRADIENT) {
+         guint which=id==MAP_NEXRAD?0:id==MAP_GOES_IR?1:
+                       id==MAP_GLOBAL_IR?2:3;
          v->wms_status[which]=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->wms_status[which]),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->wms_status[which]),TRUE);
