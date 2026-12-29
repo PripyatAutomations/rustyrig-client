@@ -17,6 +17,7 @@
 #include <rrclient/watch.h>
 #include <rrclient/database.h>
 #include <rrclient/vfo.snapshot.h>
+#include "gtk.audio-routing.h"
 #include <librustyaxe/core.h>
 #include <librustyaxe/json.h>
 #include <librrprotocol/rrprotocol.h>
@@ -3253,6 +3254,48 @@ static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
    sqlite3_finalize(stmt);
    if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
 }
+/* Resolve the recorded modem stream to its actual PCM origin, rather
+ * than exposing an intermediate switch outlet such as proc.utility.N.N3.
+ * Never invent a single rig if a mixer has several possible origins. */
+static char *map_decode_source_name(const char *stream) {
+   if (!stream || !*stream) return g_strdup("Unknown");
+   const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
+   if (!graph) return g_strdup(stream);
+   rr_ag_origins_t origins={0};
+   if (!rr_audio_graph_snapshot_origins(graph,stream,RR_AG_CHANNEL_STEREO,&origins))
+      return g_strdup(stream);
+   if (origins.status==RR_AG_ORIGIN_AMBIGUOUS)
+      return g_strdup_printf("Multiple receivers (%u sources)",origins.candidate_count);
+   if (origins.status!=RR_AG_ORIGIN_SINGLE_CANDIDATE ||
+       origins.candidate_count!=1 || origins.nodes[0]>=graph->node_count)
+      return g_strdup(stream);
+   const rr_ag_view_node_t *node=&graph->nodes[origins.nodes[0]];
+   if (node->receiver_url[0] && node->receiver_room_confirmed) {
+      const rr_receiver_directory_snapshot_row_t *receiver=NULL;
+      for (size_t i=0;i<map_view.receiver_count;i++)
+         if (!strcmp(map_view.receivers[i].url,node->receiver_url)) {
+            receiver=&map_view.receivers[i];
+            break;
+         }
+      const char *name=receiver && receiver->name[0] ?
+         receiver->name : node->receiver_url;
+      const char *type=receiver && receiver->hardware[0] ?
+         receiver->hardware : receiver && receiver->driver[0] ?
+         receiver->driver : "SDR";
+      const char *grid=receiver && receiver->grid[0] ?
+         receiver->grid : node->receiver_grid;
+      return grid[0] ? g_strdup_printf("%s [%s] · %s",name,type,grid) :
+                       g_strdup_printf("%s [%s]",name,type);
+   }
+   if (node->rig[0]) {
+      char *label=g_strdup(node->rig);
+      /* The core's site.rig display identity is readable as site-rig. */
+      char *dot=strrchr(label,'.');
+      if (dot) *dot='-';
+      return label;
+   }
+   return g_strdup(node->id);
+}
 /* Right-click a decoded marker for its provenance and precision.
  * Grid positions remain approximate; packet coordinates are reported fixes.
  * No external geolocation or callsign database is consulted. */
@@ -3330,6 +3373,7 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       picked->marker.created_at=(gint64)time(NULL);
       picked->marker.last_decoded_at=received;
       gdk_rgba_parse(&picked->marker.color,"#ffcc44");
+      char *source_label=map_decode_source_name(picked->marker.source);
       picked->details = g_strdup_printf("%s (%s)\n%s\n"
                                 "Latitude %.5f, longitude %.5f\n"
                                 "%s\nFrequency: %s\nHeard: %s\nSource: %s\n\n%s",
@@ -3337,7 +3381,8 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
                                 aprs            ? "Packet position (not independently verified)"
                                 : grid && *grid ? grid
                                                 : "Grid unavailable",
-                                frequency_label, when, sqlite3_column_text(q, 8) ? (const char *)sqlite3_column_text(q, 8) : "Unknown", excerpt);
+                                frequency_label, when, source_label, excerpt);
+      g_free(source_label);
       g_free(excerpt);
       g_free(when);
       if (dt) {
