@@ -942,7 +942,7 @@ static inline void rr_gtk_typed_local_ic_draw(
       rr_gtk_graph_port_t *pins=&ports[drawn*32u];
       *face=(rr_gtk_graph_node_t){
          .x=instance.x,.y=instance.y,
-         .title=instance.definition_id,
+         .title=instance.label && *instance.label?instance.label:instance.definition_id,
          .subtitle=rrclient_ic_runtime_ready(instance.instance_id,page) ?
             "GStreamer IC READY - public PCM pins" :
             "IC OFFLINE / STARTING - saved pins inactive",
