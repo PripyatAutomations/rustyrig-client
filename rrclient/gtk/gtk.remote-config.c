@@ -154,7 +154,8 @@ static void remote_cfg_add(dict *item) {
    gtk_widget_set_size_request(name,175,-1);
    gtk_box_pack_start(GTK_BOX(line),name,FALSE,FALSE,0);
    GtkWidget *entry=gtk_entry_new();
-   gtk_entry_set_max_length(GTK_ENTRY(entry),4096);
+   /* Show the complete authoritative saved value; a fixed GTK entry limit
+    * could silently truncate it and cause an accidental staged overwrite. */
    gtk_entry_set_text(GTK_ENTRY(entry),saved);
    gtk_widget_set_sensitive(entry,writable);
    gtk_widget_set_hexpand(entry,TRUE);
