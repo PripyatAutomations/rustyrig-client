@@ -125,7 +125,13 @@ static void cfg_editor_changed(GtkWidget *widget, gpointer user_data) {
          break;
       }
       default: {
-         if (GTK_IS_COMBO_BOX_TEXT(widget)) {
+         if (GTK_IS_RADIO_BUTTON(widget) &&
+             !strcmp(binding->key,"units.temperature")) {
+            snprintf(value,sizeof(value),"%s",
+               g_object_get_data(G_OBJECT(widget),"rr-temperature-unit") ?
+               (const char *)g_object_get_data(G_OBJECT(widget),"rr-temperature-unit") :
+               "fahrenheit");
+         } else if (GTK_IS_COMBO_BOX_TEXT(widget)) {
             const char *text = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(widget));
             snprintf(value, sizeof(value), "%s", text ? text : "");
             g_free((gpointer)text);
@@ -185,6 +191,19 @@ static GtkWidget *cfg_editor_widget(const defconfig_t *def, const char *value, c
       gtk_box_pack_start(GTK_BOX(box), on, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(box), off, FALSE, FALSE, 0);
       widget = box;
+   } else if (def->type == DEFCONFIG_ENUM &&
+              !strcmp(def->key,"units.temperature")) {
+      GtkWidget *box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+      GtkWidget *c=gtk_radio_button_new_with_label(NULL,"Celsius (°C)");
+      GtkWidget *f=gtk_radio_button_new_with_label_from_widget(
+         GTK_RADIO_BUTTON(c),"Fahrenheit (°F)");
+      g_object_set_data(G_OBJECT(c),"rr-temperature-unit",(gpointer)"celsius");
+      g_object_set_data(G_OBJECT(f),"rr-temperature-unit",(gpointer)"fahrenheit");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(value &&
+         (!strcasecmp(value,"celsius") || !strcasecmp(value,"c"))?c:f),TRUE);
+      gtk_box_pack_start(GTK_BOX(box),c,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(box),f,FALSE,FALSE,0);
+      widget=box;
    } else if (def->type == DEFCONFIG_ENUM && def->choices && *def->choices) {
       widget = gtk_combo_box_text_new();
       char *choices = strdup(def->choices), *save = NULL;
@@ -224,7 +243,9 @@ static GtkWidget *cfg_editor_widget(const defconfig_t *def, const char *value, c
 
    if (GTK_IS_CHECK_BUTTON(widget)) {
       g_signal_connect(widget, "toggled", G_CALLBACK(cfg_editor_changed), binding);
-   } else if (def->type == DEFCONFIG_BOOL) {
+   } else if (def->type == DEFCONFIG_BOOL ||
+              (def->type == DEFCONFIG_ENUM &&
+               !strcmp(def->key,"units.temperature"))) {
       GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
 
       for (GList *it = children; it; it = it->next) {
