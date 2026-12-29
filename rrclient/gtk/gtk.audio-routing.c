@@ -8,6 +8,7 @@
 #include <librustyrig/midi.graph.h>
 #include "gtk.compound-editor.h"
 #include "gtk.typed-factory.menu.h"
+static char routing_typed_selected[RR_COMPOUND_NAME_MAX];
 #include <rrclient/modem.serial.pins.h>
 // RustyRig GTK RX routing window. Licensed under the project's MIT/GPL terms.
 #include <gtk/gtk.h>
@@ -25879,7 +25880,6 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
 }
 /* The typed IC faceplates are not PCM snapshot nodes. Own their gesture
  * before the regular logic/PCM handler can treat a click as blank canvas. */
-static char routing_typed_selected[RR_COMPOUND_NAME_MAX];
 static char routing_typed_drag[RR_COMPOUND_NAME_MAX];
 static double routing_typed_pointer_x,routing_typed_pointer_y;
 static double routing_typed_origin_x,routing_typed_origin_y;
