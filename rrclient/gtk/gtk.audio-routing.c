@@ -8772,8 +8772,6 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    graph_drag_utility_port = 0;
    graph_drag_utility_route = 0;
 
-   if (routing_offline_pin_target(x, y, origin, source_index, snap_x, snap_y))
-      return TRUE;
    /* Typed PCM on an existing logic gate is independent of its Boolean
     * control pins. Resolve in either drag direction without converting
     * PCM into a truth value or silently resampling the input. */
@@ -8819,6 +8817,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
+   if (routing_offline_pin_target(x, y, origin, source_index, snap_x, snap_y))
+      return TRUE;
    /* The meter does not impose a sample rate or a conversion on its source. */
    if (graph_drag_channel >= 0 && graph_drag_channel <= 1) {
       gint hit = -1, pin = -1;
