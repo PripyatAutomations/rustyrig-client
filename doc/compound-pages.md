@@ -12,6 +12,15 @@ for the new isolated **`rrlv2dsp`** subprocess using Lilv, and stores
 reuse the same public INSIDE connector, IC instances, PCM wiring and
 worker-supervision lifecycle. GNU Radio remains its own execution domain.
 
+On an actual **GStreamer graph page**, use **Add → LV2 → Browse / Search
+Effects…** to pick an installed GStreamer-wrapped LV2 factory. The
+GStreamer and LV2 categories remain separate in the page Add menu, but
+both use the GStreamer factory catalog and worker for that page. The
+separate **LV2** graph page offers the native LV2 browser and its
+`rrlv2dsp` execution instead. The same typed Add menu implementation
+is shared by Local and Remote; Remote uses the selected server's
+authenticated factory catalog rather than substituting local plugins.
+
 This is an intentional architecture refinement, **not** a compatibility
 requirement. Small-scale prerelease development should refine the schema
 rather than retain alternate legacy execution paths indefinitely.
