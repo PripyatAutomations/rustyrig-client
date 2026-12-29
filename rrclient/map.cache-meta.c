@@ -16,15 +16,18 @@ char *rr_map_cache_meta_format(const rr_map_cache_meta_t *m,gint64 now) {
    gchar *retrieval=age_string(m->retrieved_at,now);
    gchar *oldest=age_string(m->oldest_observed_at,now);
    gchar *newest=age_string(m->newest_observed_at,now);
-   const gint64 reference=m->newest_observed_at>0?
-      m->newest_observed_at:m->retrieved_at;
+   /* Fetch freshness and measurement freshness are separate properties.
+    * A recent empty earthquake/weather response is not stale merely because
+    * it contains no recent observations. Conversely, an old cache must not
+    * become "fresh" because its embedded observation clock is in the future. */
    const gboolean stale=m->stale_after_seconds>0 &&
-      (reference<=0 || now-reference>m->stale_after_seconds);
+      (m->retrieved_at<=0 ||
+       now-m->retrieved_at>m->stale_after_seconds);
    const gchar *state=m->fetching?"updating":!m->has_data?
       (m->error && *m->error?"error":"awaiting data"):
       stale?"stale (hidden)":"cached";
    GString *line=g_string_new(m->source?m->source:"Source unknown");
-   g_string_append_printf(line," · %s · snapshot %s old",state,retrieval);
+   g_string_append_printf(line," · %s · cache %s old",state,retrieval);
    if(m->newest_observed_at>0) {
       g_string_append_printf(line," · newest observation %s old",newest);
       if(m->oldest_observed_at>0 &&
