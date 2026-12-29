@@ -19,11 +19,21 @@ rather than retain alternate legacy execution paths indefinitely.
 The native LV2 editor currently accepts a canonical URI and requires an
 explicit 16/44.1/48 kHz PCM rate. Installed URIs can be listed with
 `rrlv2dsp --list` (normally installed alongside `fwdsp`). This initial
-native worker runs up to **16 serial mono effects per IC**, and each
-effect can expose scalar control ports. The compiler follows graph wires,
-not placement order, and rejects cycles, branches and disconnected effects.
-LV2 Atom/MIDI features, stereo, native plugin discovery in the UI, and
-remote/server worker activation remain unfinished.
+native worker runs up to **16 mono effects in an explicit DAG per IC**,
+with up to 64 PCM edges and one public PCM IN/OUT. Fan-out is supported,
+and joins require the destination's existing PCM input to opt into mixing
+(use **Add Pin** on an existing input to edit its mixing policy without
+deleting wires). The compiler follows actual graph wires, not placement
+order, and rejects cycles, disconnected effects and unsupported clocks.
+
+Native LV2 `NUMBER` input pins named `cv:<LV2 port symbol>` feed
+block-held float CVPort buffers. Typed `MIDI` input pins named `midi`
+feed bounded MIDI Atom event queues with independent per-effect IDs.
+Create these with **Add Pin**, then **Expose Pin** on the INSIDE interface.
+The core has explicit dispatch APIs for those public pins. Automatic
+MIDI device/CV graph-wire subscriptions, inter-effect CV/MIDI cables,
+sample-accurate event timestamps, stereo, native plugin discovery in
+the UI, and server-side worker activation remain unfinished.
 Unsupported plugins fail before READY; no hidden GStreamer fallback occurs.
 
 The exact shared DSP subprocess framing, modem fd contract and server
