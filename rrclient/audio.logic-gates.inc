@@ -25,10 +25,17 @@ static void audio_logic_gate_graph(rr_audio_graph_t *graph) {
    rr_logic_pcm_instance_t next[MAX_UI_GATES]={0};
    unsigned count=0;
    g_rec_mutex_lock(&rx_source_epoch_lock);
+   /* Publish every identity before connecting its inputs, so a gate can
+    * consume another gate independently of their creation order. */
+   for(unsigned i=0;i<rr_logic_block_count;i++) {
+      const gate_view_t *b=&rr_logic_blocks[i];
+      if(!b->constant && !b->timer && !b->sign && !b->slew)
+         rr_audio_graph_add_node(graph,b->id,RR_AG_PROCESSOR);
+   }
    for(unsigned i=0;i<rr_logic_block_count && count<MAX_UI_GATES;i++) {
       const gate_view_t *b=&rr_logic_blocks[i];
       if(b->constant || b->timer || b->sign || b->slew)continue;
-      if(!rr_audio_graph_add_node(graph,b->id,RR_AG_PROCESSOR))continue;
+      /* The node was predeclared; its existing control-face identity wins. */
       rr_audio_graph_set_input_policy(graph,b->id,RR_AG_INPUT_SINGLE);
       rr_logic_pcm_instance_t *item=&next[count++];
       g_strlcpy(item->id,b->id,sizeof(item->id));
@@ -55,7 +62,11 @@ static void audio_logic_gate_graph(rr_audio_graph_t *graph) {
             if(!rr_audio_engine_add_stream_format(engine,b->id,&fmt))
                engine=NULL;
          }
-      } else engine=NULL;
+      } else {
+         rr_audio_engine_t *stale=audio_stream_engine(b->id);
+         if(stale)rr_audio_engine_remove_stream(stale,b->id);
+         engine=NULL;
+      }
       item->engine=engine;
       item->format=fmt;
       rr_audio_graph_set_pcm_rates(graph,b->id,
@@ -95,7 +106,16 @@ static void audio_logic_gate_graph(rr_audio_graph_t *graph) {
          }
       }
    }
-   /* The old topology is no longer referenced after the epoch barrier. */
+   /* Retire streams belonging to deleted gates. Their PCM identity must
+    * not survive a removal and accidentally feed a later instance. */
+   for(unsigned old=0;old<logic_pcm_count;old++) {
+      const rr_logic_pcm_instance_t *previous=&logic_pcm_instances[old];
+      bool found=false;
+      for(unsigned cur=0;cur<count;cur++)
+         if(!strcmp(previous->id,next[cur].id)){found=true;break;}
+      if(!found && previous->engine)
+         rr_audio_engine_remove_stream(previous->engine,previous->id);
+   }
    memcpy(logic_pcm_instances,next,sizeof(next));
    logic_pcm_count=count;
    g_rec_mutex_unlock(&rx_source_epoch_lock);
