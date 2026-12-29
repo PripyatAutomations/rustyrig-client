@@ -23759,22 +23759,10 @@ static void routing_typed_unexpose_pin(GtkMenuItem *item,gpointer unused) {
    char id[RR_COMPOUND_NAME_MAX],reason[256]={0};
    g_snprintf(id,sizeof(id),"page.%u",page);
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
-   rr_compound_catalog_t *cat=saved && *saved?
-      rr_compound_catalog_parse(saved,reason,sizeof(reason)):NULL;
+   char *updated=saved && *saved?
+      rr_compound_catalog_unexpose_binding(saved,id,external,output,
+         node,port,reason,sizeof(reason)):NULL;
    g_free(saved);
-   const rr_compound_graph_t *definition=cat?
-      rr_compound_catalog_graph(cat,id):NULL;
-   rr_compound_graph_t *candidate=definition?
-      rr_compound_graph_clone(definition):NULL;
-   const uint64_t revision=cat?rr_compound_catalog_revision(cat,id):0;
-   gboolean ok=candidate && revision && revision<UINT64_MAX &&
-      rr_compound_graph_unexpose(candidate,external,output,node,port);
-   if(ok) {
-      ok=rr_compound_catalog_publish(cat,id,revision+1,candidate,
-         reason,sizeof(reason));
-      if(ok) candidate=NULL; /* catalog owns the published candidate */
-   }
-   char *updated=ok?rr_compound_catalog_format(cat):NULL;
    if(updated) {
       rrclient_database_setting_set("audio.graph.compounds.v1",updated);
       rr_compound_catalog_text_free(updated);
@@ -23787,8 +23775,6 @@ static void routing_typed_unexpose_pin(GtkMenuItem *item,gpointer unused) {
          external,node,port,page,
          *reason?reason:"dependent IC instances or invalid definition");
    }
-   rr_compound_graph_free(candidate);
-   rr_compound_catalog_free(cat);
 }
 static void routing_typed_inside_interface_menu(GtkWidget *menu) {
    const guint page=rr_logic_canvas_get_page();
