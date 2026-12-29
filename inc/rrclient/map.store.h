@@ -6,8 +6,8 @@
 #include <stdint.h>
 #include <sqlite3.h>
 
-/* Separate map geography cache and session-only in-memory spot store.
- * Decoder history never writes to client.db or persistent spots.sqlite3. */
+/* Separate map geography cache and durable per-user spots.sqlite3.
+ * Decoder history and operator notes never write to client.db. */
 typedef struct {
    sqlite3 *map;
    sqlite3 *spots;
@@ -34,8 +34,8 @@ typedef struct {
 } rr_map_grid_place_t;
 bool rr_map_grid_place_lookup(const char *grid, rr_map_grid_place_t *out);
 
-/* Only explicitly located decodes become markers. Spots live in memory for
- * this session; optional raw-decode logging is also memory-only. */
+/* Only explicitly located decodes become markers. Recent observations persist
+ * in spots.sqlite3; optional full raw-decode logging remains opt-in. */
 /* Returns true only for a standalone CQ token, not substrings of callsigns. */
 bool rr_map_message_is_cq(const char *message);
 bool rr_map_spot_add(rr_map_store_t *store, const char *source, const char *mode, const char *callsign, const char *grid, uint64_t frequency_hz,
@@ -54,24 +54,33 @@ bool rr_map_aprs_position_parse(const char *line, rr_map_aprs_position_t *out);
  * intact and retaining source/frequency/decoded packet provenance. */
 bool rr_map_aprs_position_add(rr_map_store_t *store, const char *source, uint64_t frequency_hz, const char *message, int64_t timestamp);
 
-/* Session retention bounds are separate from raw logging opt-in.
- * GTK prunes the session store on its owning connection. */
+/* Retention bounds are separate from raw logging opt-in.
+ * Protected callsign notes and manually saved QSOs are never pruned. */
 typedef struct {
    unsigned spots_days, raw_days, spots_max_rows, raw_max_rows;
+   unsigned observations_days, max_db_mib;
 } rr_map_retention_t;
 bool rr_map_retention_get(rr_map_store_t *store, rr_map_retention_t *out);
 bool rr_map_retention_set(rr_map_store_t *store, const rr_map_retention_t *value);
 bool rr_map_store_prune(rr_map_store_t *store, int64_t now);
-/* Clear session decode markers, APRS trails, recent feed and optional raw
- * logs. Leave basemap, saved user markers, settings and SDR catalog intact. */
+/* Clear stored decode markers, APRS trails, recent feed and optional raw
+ * logs. Never delete user notes, QSO history or map markers. */
 bool rr_map_store_clear_decodes(rr_map_store_t *store);
 bool rr_map_store_maintain_at(const char *directory, int64_t now);
 bool rr_map_log_all_decodes(rr_map_store_t *store);
 bool rr_map_set_log_all_decodes(rr_map_store_t *store, bool enabled);
 bool rr_map_decode_add(rr_map_store_t *store, const char *source, const char *engine, uint64_t frequency_hz, const char *message, int64_t timestamp);
-/* Bounded session-only decode feed, independent of map visibility and
+/* Bounded persistent decode feed, independent of map visibility and
  * raw logging. snr is NULL when not measured by the decoder. */
 bool rr_map_spot_set_latest_snr(rr_map_store_t *store, double snr);
 bool rr_map_observation_add(rr_map_store_t *store, const char *source, const char *engine, uint64_t frequency_hz, const char *message, int64_t timestamp,
                             bool located, const double *snr);
+/* Durable local operator history; the caller owns returned strings. */
+bool rr_map_callsign_note_set(rr_map_store_t *store, const char *callsign, const char *note);
+char *rr_map_callsign_note_get(rr_map_store_t *store, const char *callsign);
+bool rr_map_qso_add(rr_map_store_t *store, const char *callsign, int64_t started_at,
+                    const char *band, const char *mode, uint64_t frequency_hz,
+                    const char *notes);
+/* Estimated SQLite allocated size, including unused pages (main DB only). */
+uint64_t rr_map_spots_db_bytes(rr_map_store_t *store);
 #endif
