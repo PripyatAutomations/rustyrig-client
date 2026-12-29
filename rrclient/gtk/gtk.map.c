@@ -140,6 +140,10 @@ typedef struct {
    guint decode_refresh_source;
    gboolean decode_dirty;
    rr_event_token_t locator_token;
+   /* Locator events may describe several remote rig rooms, not just the
+    * currently followed station. Never substitute our own grid for one. */
+   rrclient_locator_snapshot_t rig_locators[32];
+   guint rig_locator_count;
    gboolean center_pending, manual_pan, follow_rig;
    gboolean station_valid;
    double station_lat,station_lon;
@@ -1774,7 +1778,7 @@ static void map_receiver_request(void) {
 }
 static gboolean map_receiver_status_tick(gpointer unused) {
    (void)unused;
-   if (map_view.canvas && gtk_widget_get_mapped(map_view.canvas) && map_view.sdr_receivers) {
+   if (map_view.canvas && gtk_widget_get_mapped(map_view.canvas)) {
       gtk_widget_queue_draw(map_view.canvas);
    }
    return G_SOURCE_CONTINUE;
@@ -1805,7 +1809,7 @@ static void map_receiver_snapshot(const rr_event_message_t *msg, void *unused) {
    g_free(map_view.receivers);
    map_view.receivers = rows;
    map_view.receiver_count = header.count;
-   if (map_view.canvas && map_view.sdr_receivers) {
+   if (map_view.canvas) {
       gtk_widget_queue_draw(map_view.canvas);
    }
 }
@@ -3754,20 +3758,37 @@ static void map_locator_snapshot(const char *event, const void *data, size_t siz
    (void)conn;
    (void)unused;
    MapView *v = &map_view;
-   if (!v->follow_rig || !data || size != sizeof(rrclient_locator_snapshot_t)) {
-      return;
+   if (!data || size != sizeof(rrclient_locator_snapshot_t)) return;
+   const rrclient_locator_snapshot_t *snap=data;
+   if (!memchr(snap->profile,0,sizeof(snap->profile)) ||
+       !memchr(snap->room,0,sizeof(snap->room)) ||
+       !memchr(snap->grid,0,sizeof(snap->grid))) return;
+   rr_map_bounds_t bounds;
+   if (snap->online && rr_map_grid_bounds(snap->grid,&bounds)) {
+      guint i=0;
+      for(;i<v->rig_locator_count;i++)
+         if(!strcmp(v->rig_locators[i].profile,snap->profile) &&
+            !strcmp(v->rig_locators[i].room,snap->room)) break;
+      if(i==v->rig_locator_count && i<G_N_ELEMENTS(v->rig_locators))
+         v->rig_locator_count++;
+      if(i<v->rig_locator_count) v->rig_locators[i]=*snap;
+   } else {
+      for(guint i=0;i<v->rig_locator_count;i++)
+         if(!strcmp(v->rig_locators[i].profile,snap->profile) &&
+            !strcmp(v->rig_locators[i].room,snap->room)) {
+            v->rig_locators[i]=v->rig_locators[--v->rig_locator_count];
+            break;
+         }
    }
-   const rrclient_locator_snapshot_t *snap = data;
-   if (!snap->online || !memchr(snap->grid, 0, sizeof(snap->grid))) {
-      return;
-   }
-   map_center_grid(v, snap->grid, FALSE);
+   if (v->canvas) gtk_widget_queue_draw(v->canvas);
+   if (v->follow_rig && snap->online && rr_map_grid_bounds(snap->grid,&bounds))
+      map_center_grid(v,snap->grid,FALSE);
 }
 static gboolean map_locator_request(gpointer unused) {
    (void)unused;
-   if (map_view.follow_rig) {
-      event_emit(RRCLIENT_LOCATOR_REQUEST_EVENT, NULL, NULL);
-   }
+   /* Keep remote rig location metadata available even if the user
+    * isn't following a rig or displaying the SDR directory. */
+   event_emit(RRCLIENT_LOCATOR_REQUEST_EVENT, NULL, NULL);
    return G_SOURCE_CONTINUE;
 }
 static void map_station_reload(MapView *v) {
