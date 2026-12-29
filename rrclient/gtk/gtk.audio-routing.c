@@ -934,84 +934,148 @@ static void routing_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
       !face.compound || face.outside ||
       rr_logic_canvas_get_page()!=face.compound_page_id) return;
    const guint page=face.compound_page_id;
-   char definition[RR_COMPOUND_NAME_MAX];
+   const uint64_t trunk_revision=rrs_patch_revision(routing_trunk_graph);
+   char definition[RR_COMPOUND_NAME_MAX],error[256]={0};
    g_snprintf(definition,sizeof(definition),"page.%u",page);
-   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
-   rr_compound_catalog_t *cat=saved && *saved?
-      rr_compound_catalog_parse(saved,NULL,0):NULL;
-   const gboolean catalog_invalid=saved && *saved && !cat;
-   g_free(saved);
-   GString *references=g_string_new(NULL);
-   guint count=0;
-   for(size_t i=0;cat && i<rr_compound_catalog_definition_count(cat);i++) {
-      const char *owner=rr_compound_catalog_definition_at(cat,i);
-      const rr_compound_graph_t *graph=rr_compound_catalog_graph(cat,owner);
-      for(size_t j=0;graph && j<rr_compound_graph_node_count(graph);j++) {
-         rr_compound_node_view_t node={0};
-         if(rr_compound_graph_node_at(graph,j,&node) && node.compound &&
-            node.definition_id && !strcmp(node.definition_id,definition)) {
-            g_string_append_printf(references,"%s: %s\n",owner,node.instance_id);
-            count++;
-         }
-      }
-   }
-   rr_compound_catalog_free(cat);
    GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
    GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
-   if(catalog_invalid || count) {
-      GtkWidget *blocked=gtk_message_dialog_new(owner,
-         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
-         "Cannot convert an IC with referenced placements");
-      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(blocked),
-         catalog_invalid?"The saved IC catalog could not be validated. Nothing changed.":
-         "Detach these IC placements or nested references first:\n%s",
-         references->str);
-      rr_gtk_mdi_dialog_run(GTK_DIALOG(blocked),graph_canvas);
-      gtk_widget_destroy(blocked);
-      g_string_free(references,TRUE);
-      return;
+   /* Reject a wired legacy interface before asking for destruction.
+    * Never detach a live PCM/PTT connection behind the user's back. */
+   rrs_patch_graph_t *draft=rrs_patch_graph_copy(routing_trunk_graph);
+   gboolean ok=draft && rrui_trunk_uncompound_page(draft,page,error,sizeof(error));
+   if(!ok) goto fail;
+
+   char *before=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *cat=before && *before?
+      rr_compound_catalog_parse(before,error,sizeof(error)):NULL;
+   if(before && *before && !cat) {
+      g_free(before);
+      goto fail;
    }
-   g_string_free(references,TRUE);
+   GString *inventory=g_string_new(NULL);
+   size_t instances=0,cables=0;
+   for(size_t d=0;cat && d<rr_compound_catalog_definition_count(cat);d++) {
+      const char *owner_id=rr_compound_catalog_definition_at(cat,d);
+      if(!strcmp(owner_id,definition)) continue;
+      const rr_compound_graph_t *graph=rr_compound_catalog_graph(cat,owner_id);
+      for(size_t i=0;graph && i<rr_compound_graph_node_count(graph);i++) {
+         rr_compound_node_view_t node={0};
+         if(!rr_compound_graph_node_at(graph,i,&node) || !node.compound ||
+            !node.definition_id || strcmp(node.definition_id,definition))
+            continue;
+         instances++;
+         size_t count=0;
+         for(size_t w=0;w<rr_compound_graph_wire_count(graph);w++) {
+            rr_compound_wire_view_t wire={0};
+            if(rr_compound_graph_wire_at(graph,w,&wire) &&
+               (!strcmp(wire.source,node.instance_id) ||
+                !strcmp(wire.target,node.instance_id))) {count++;cables++;}
+         }
+         g_string_append_printf(inventory,"%s: %s (%zu cables)\n",
+            owner_id,node.instance_id,count);
+      }
+   }
+   const gboolean has_definition=cat &&
+      rr_compound_catalog_graph(cat,definition)!=NULL;
+   char *updated=NULL;
+   if(has_definition)
+      updated=rr_compound_catalog_unplace_and_remove(cat,definition,
+         NULL,NULL,error,sizeof(error));
+   rr_compound_catalog_free(cat);
+   if(has_definition && !updated) {
+      g_string_free(inventory,TRUE);
+      g_free(before);
+      goto fail;
+   }
+
    GtkWidget *confirm=gtk_message_dialog_new(owner,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
-      "Convert this IC inside page back to a normal Routing page?");
+      "Convert this IC back to a normal Routing page?");
+   gchar *info=g_strdup_printf(
+      "The inside schematic, blocks and ordinary wiring will remain. "
+      "The inside connector and outside IC face will be removed.\n\n"
+      "%zu other IC placements and %zu attached typed cables:\n%s\n"
+      "This edit changes the local graph.",
+      instances,cables,inventory->str);
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
-      "The inside page and its ordinary blocks will remain. The inside "
-      "IC connector and its outside paired face will be deleted. "
-      "This cannot disconnect live interface wiring automatically.");
-   gtk_dialog_add_buttons(GTK_DIALOG(confirm),
-      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert Page",GTK_RESPONSE_ACCEPT,NULL);
+      "%s",info);
+   g_free(info);
+   gtk_dialog_add_button(GTK_DIALOG(confirm),"_Cancel",GTK_RESPONSE_CANCEL);
+   gtk_dialog_add_button(GTK_DIALOG(confirm),
+      instances?"_Remove Instances and Convert":"_Convert Page",
+      GTK_RESPONSE_ACCEPT);
    gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
-   const gboolean yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),
+   gboolean yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),
       graph_canvas)==GTK_RESPONSE_ACCEPT;
    gtk_widget_destroy(confirm);
-   if(!yes || rr_logic_canvas_get_page()!=page) return;
-   rrs_patch_graph_t *draft=rrs_patch_graph_copy(routing_trunk_graph);
-   char error[256]={0};
-   gboolean ok=draft && rrui_trunk_uncompound_page(draft,page,error,sizeof(error));
-   if(ok) {
-      routing_logic_history_capture();
-      ok=rrs_patch_graph_restore(routing_trunk_graph,draft);
-      if(ok) {
-         routing_trunks_save();
-         routing_graph_clear_selection();
-         graph_canvas_update_size();
-         if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
-      }
-   }
-   rrs_patch_graph_free(draft);
-   if(!ok) {
-      GtkWidget *warn=gtk_message_dialog_new(owner,
+   if(yes && instances) {
+      GtkWidget *second=gtk_message_dialog_new(owner,
          GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
-         "Cannot remove the IC interface safely");
-      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
-         "%s",*error?error:"Disconnect inside and outside interface cables first.");
-      rr_gtk_mdi_dialog_run(GTK_DIALOG(warn),graph_canvas);
-      gtk_widget_destroy(warn);
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+         "Delete %zu placed ICs and %zu cables?",instances,cables);
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(second),
+         "This removes the listed placements from their owner pages "
+         "and retires the reusable definition. The inside normal page "
+         "and its blocks are retained.");
+      gtk_dialog_add_buttons(GTK_DIALOG(second),
+         "_Keep ICs",GTK_RESPONSE_CANCEL,
+         "_Delete and Convert",GTK_RESPONSE_ACCEPT,NULL);
+      gtk_dialog_set_default_response(GTK_DIALOG(second),GTK_RESPONSE_CANCEL);
+      yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(second),
+         graph_canvas)==GTK_RESPONSE_ACCEPT;
+      gtk_widget_destroy(second);
    }
+   g_string_free(inventory,TRUE);
+   if(!yes) {
+      rr_compound_catalog_text_free(updated);
+      g_free(before);
+      rrs_patch_graph_free(draft);
+      return;
+   }
+   /* The confirmation applies only to the graph and catalog inspected. */
+   char *current=rrclient_database_setting_get("audio.graph.compounds.v1");
+   const gboolean unchanged=rr_logic_canvas_get_page()==page &&
+      rrs_patch_revision(routing_trunk_graph)==trunk_revision &&
+      g_strcmp0(before,current)==0;
+   g_free(current);
+   g_free(before);
+   if(!unchanged) {
+      rr_compound_catalog_text_free(updated);
+      g_strlcpy(error,"The graph or IC catalog changed during confirmation",
+         sizeof(error));
+      goto fail;
+   }
+   /* Both representations were staged and validated before publication.
+    * The DB setter does not return a status; the trunk restore must
+    * succeed before publishing the replacement catalog text. */
+   routing_logic_history_capture();
+   ok=rrs_patch_graph_restore(routing_trunk_graph,draft);
+   if(!ok) {
+      rr_compound_catalog_text_free(updated);
+      goto fail;
+   }
+   if(updated) {
+      rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+      rr_compound_catalog_text_free(updated);
+   }
+   routing_trunks_save();
+   routing_graph_clear_selection();
+   routing_schematic_refresh_schedule();
+   graph_canvas_update_size();
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   rrs_patch_graph_free(draft);
+   return;
+fail:
+   rrs_patch_graph_free(draft);
+   GtkWidget *warn=gtk_message_dialog_new(owner,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+      "Cannot convert this IC safely");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
+      "%s",*error?error:"Disconnect live interface wires or repair invalid IC references first.");
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(warn),graph_canvas);
+   gtk_widget_destroy(warn);
 }
 static void routing_send_to_page_menu(GtkWidget *menu, const char *target);
 static gboolean routing_trunk_context(GdkEventButton *event, double x, double y) {
