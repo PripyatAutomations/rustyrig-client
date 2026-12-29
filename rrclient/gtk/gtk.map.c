@@ -1256,7 +1256,8 @@ static void map_solar_subpoint(time_t now,double *latitude,double *longitude) {
    const double dec=.006918-.399912*cos(gamma)+.070257*sin(gamma)
       -.006758*cos(2.*gamma)+.000907*sin(2.*gamma)
       -.002697*cos(3.*gamma)+.00148*sin(3.*gamma);
-   *latitude=dec;
+   /* Public map coordinates are degrees; declination is computed in radians. */
+   *latitude=dec*180./M_PI;
    *longitude=(720.-mins-eqtime)/4.;
    while(*longitude>180.)*longitude-=360.;
    while(*longitude< -180.)*longitude+=360.;
@@ -1268,6 +1269,8 @@ static void map_grayline_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->grayline_surface || v->grayline_minute!=minute) {
       double solar_lat=0.,solar_lon=0.;
       map_solar_subpoint(time(NULL),&solar_lat,&solar_lon);
+      /* The grayline dot product uses radians, unlike map projection. */
+      solar_lat*=M_PI/180.;
       cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,180,90);
       if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
          cairo_surface_destroy(surface);
@@ -2114,6 +2117,8 @@ static void map_solar_marker_draw(MapView *v,cairo_t *cr,int w,int h,
    project(v,lon,lat,w,h,&x,&y);
    cairo_save(cr);
    const double r=7.*map_marker_draw_scale(v);
+   /* cairo_arc otherwise connects to an unfinished path from another layer. */
+   cairo_new_path(cr);
    cairo_arc(cr,x,y,r,0.,2.*M_PI);
    cairo_set_source_rgba(cr,.05,.07,.1,.88);
    cairo_set_line_width(cr,2.5);
