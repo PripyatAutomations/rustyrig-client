@@ -455,7 +455,9 @@ void rr_logic_timer_set_notify(void (*notify)(void *), void *user) {
 static bool logic_slew_read(const char *source,double *volts,void *user) {
    (void)user;
    bool valid=false;
-   return rr_control_graph_output_voltage(rr_logic_model,source,&valid,volts) &&
+   /* Live CV producers update the committed runtime registry, not the
+    * editor draft. Read that current value under its existing core lock. */
+   return rr_logic_output_voltage(source,&valid,volts) &&
           valid && isfinite(*volts);
 }
 static void logic_slew_publish(const char *name,bool valid,
