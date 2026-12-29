@@ -12240,6 +12240,16 @@ bool audio_init(void) {
          g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
       mute_registry_initialized = true;
    }
+   /* Keep typed logic gates synchronized with DETECT/CV even when no
+    * routing or talking-status event occurs. This source belongs to the
+    * core context and never executes on an audio worker thread. */
+   static GSource *logic_gate_poll_source;
+   if(!logic_gate_poll_source) {
+      logic_gate_poll_source=g_timeout_source_new(20);
+      g_source_set_callback(logic_gate_poll_source,
+         audio_logic_gate_poll_tick,NULL,NULL);
+      g_source_attach(logic_gate_poll_source,rrclient_core_context());
+   }
    g_atomic_int_set(&audio_talkback_opt_out,
                     !cfg_get_bool("audio.hear-own-transmissions", true));
    memset(osc_bus, 0, sizeof(osc_bus));
