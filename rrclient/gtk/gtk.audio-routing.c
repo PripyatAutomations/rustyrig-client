@@ -26415,6 +26415,24 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          return TRUE;
       }
    }
+   /* Double-click on the DATA IN socket unpatches only its PCM feed. */
+   if(event->type==GDK_2BUTTON_PRESS &&
+      event->button==GDK_BUTTON_PRIMARY && graph_snapshot) {
+      gint hit=-1,pin=-1;
+      gboolean input=FALSE;
+      if(graph_port_at(gx,gy,&hit,&pin,&input) && input) {
+         const gint idx=hit<0 ? -hit-1 : hit;
+         if(idx>=0 && (guint)idx<graph_snapshot->node_count &&
+            g_str_has_prefix(graph_snapshot->nodes[idx].id,"gate.") &&
+            rr_logic_find(graph_snapshot->nodes[idx].id) &&
+            routing_trunk_port_signal(idx,pin,TRUE,NULL)==RR_SIGNAL_PCM) {
+            audio_request_logic_gate_pcm_binding(
+               graph_snapshot->nodes[idx].id,"");
+            routing_queue();
+            return TRUE;
+         }
+      }
+   }
    /* Disconnect one consumer without disturbing its source or PCM. */
    if (event->type == GDK_2BUTTON_PRESS) {
       char target[128];
