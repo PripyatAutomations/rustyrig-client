@@ -2218,6 +2218,7 @@ static void map_omm_accept(MapView *v,guint group,const char *body,
    v->omm_count[group]=elements->len;
    v->omm_updated[group]=timestamp;
    map_tle_status_update(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
 static void map_omm_load_cache(MapView *v,guint group) {
    gchar *path=map_omm_path(group),*body=NULL;
@@ -2353,8 +2354,11 @@ static gboolean map_iss_refresh(gpointer unused) {
    (void)unused;
    MapView *v=&map_view;
    map_iss_status_update(v);
+   if(v->canvas && v->layer_visible[MAP_SATELLITES])
+      gtk_widget_queue_draw(v->canvas);
    if(v->iss_stopping || v->iss_fetching ||
-      !v->layer_visible[MAP_SATELLITES])return G_SOURCE_CONTINUE;
+      !v->layer_visible[MAP_SATELLITES] || v->satellite_selected!=25544)
+      return G_SOURCE_CONTINUE;
    const gint64 now=(gint64)time(NULL);
    if(v->iss_attempt && now-v->iss_attempt<
       (gint64)v->layer_refresh_min[MAP_SATELLITES]*60)
@@ -7880,7 +7884,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_drap_refresh(NULL);
    if(id==MAP_NWS_ALERTS && !previous && map_view.layer_visible[id])
       (void)map_alerts_refresh(NULL);
-   if((id==MAP_METAR_OBS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS) &&
+   if((id==MAP_METAR_OBS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
+       id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS) &&
       !previous && map_view.layer_visible[id])
       (void)map_metar_refresh(NULL);
    if((id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR ||
@@ -7890,6 +7895,10 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_sea_points_refresh(NULL);
    if(id==MAP_USGS_QUAKES && !previous && map_view.layer_visible[id])
       (void)map_quakes_refresh(NULL);
+   if(id==MAP_SATELLITES && !previous && map_view.layer_visible[id]) {
+      (void)map_tle_refresh(NULL);
+      (void)map_iss_refresh(NULL);
+   }
 }
 static void map_layer_refresh_changed(GtkSpinButton *spin,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
