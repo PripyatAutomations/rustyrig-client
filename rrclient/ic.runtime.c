@@ -270,6 +270,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                                       ic_worker_dispose);
    GHashTableIter it;
    gpointer key,value;
+   gboolean workers_changed=FALSE;
    g_hash_table_iter_init(&it,ic_workers);
    while(g_hash_table_iter_next(&it,&key,&value))
       ((ic_worker_t *)value)->wanted=FALSE;
@@ -315,6 +316,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
             strcmp(w->definition,node.definition_id) || !fingerprint ||
             strcmp(w->pipeline_hash,fingerprint))) {
             g_hash_table_remove(ic_workers,qualified);
+            workers_changed=TRUE; /* drop queued frames from old DSP generation */
             w=NULL;
          }
          if(!w && g_hash_table_size(ic_workers)<IC_MAX_WORKERS) {
@@ -336,6 +338,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
             if(fingerprint)
                g_strlcpy(w->pipeline_hash,fingerprint,sizeof(w->pipeline_hash));
             g_hash_table_insert(ic_workers,g_strdup(w->id),w);
+            workers_changed=TRUE;
          }
          if(w) {
             w->wanted=TRUE;
@@ -363,8 +366,10 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
    }
    g_hash_table_iter_init(&it,ic_workers);
    while(g_hash_table_iter_next(&it,&key,&value))
-      if(!((ic_worker_t *)value)->wanted)
+      if(!((ic_worker_t *)value)->wanted) {
          g_hash_table_iter_remove(&it);
+         workers_changed=TRUE;
+      }
    /* Rebuild only from public, already type-checked root graph wires.
     * No arbitrary source names, implicit resampling, or PCM feedback. */
    ic_route_t next[IC_MAX_ROUTES]={0};
@@ -457,8 +462,12 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
    if(changed) {
       if(count) memcpy(ic_routes,next,count*sizeof(next[0]));
       ic_route_count=count;
-      g_atomic_int_inc(&ic_generation);
    }
+   /* A worker can be replaced under the same public route and proc.* ID.
+    * Generation must still advance: queued audio from the retired worker's
+    * graph must never be written into its replacement. */
+   if(changed || workers_changed)
+      g_atomic_int_inc(&ic_generation);
    if(!ic_ready_status)
       ic_ready_status=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    g_hash_table_remove_all(ic_ready_status);
