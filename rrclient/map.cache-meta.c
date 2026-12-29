@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <rrclient/map.cache-meta.h>
+#include <stdio.h>
+#include <string.h>
+static gchar *age_string(gint64 timestamp,gint64 now) {
+   if(timestamp<=0)return g_strdup("unknown");
+   if(timestamp>now+300)return g_strdup("future clock");
+   gint64 age=MAX((gint64)0,now-timestamp);
+   if(age<120)return g_strdup_printf("%lld sec",(long long)age);
+   if(age<7200)return g_strdup_printf("%lld min",(long long)(age/60));
+   if(age<172800)return g_strdup_printf("%lld h",(long long)(age/3600));
+   return g_strdup_printf("%lld d",(long long)(age/86400));
+}
+char *rr_map_cache_meta_format(const rr_map_cache_meta_t *m,gint64 now) {
+   if(!m)return g_strdup("No cache metadata");
+   gchar *retrieval=age_string(m->retrieved_at,now);
+   gchar *oldest=age_string(m->oldest_observed_at,now);
+   gchar *newest=age_string(m->newest_observed_at,now);
+   const gint64 reference=m->newest_observed_at>0?
+      m->newest_observed_at:m->retrieved_at;
+   const gboolean stale=m->stale_after_seconds>0 &&
+      (reference<=0 || now-reference>m->stale_after_seconds);
+   const gchar *state=m->fetching?"updating":!m->has_data?
+      (m->error && *m->error?"error":"awaiting data"):
+      stale?"stale (hidden)":"cached";
+   GString *line=g_string_new(m->source?m->source:"Source unknown");
+   g_string_append_printf(line," · %s · snapshot %s old",state,retrieval);
+   if(m->newest_observed_at>0) {
+      g_string_append_printf(line," · newest observation %s old",newest);
+      if(m->oldest_observed_at>0 &&
+         m->oldest_observed_at<m->newest_observed_at)
+         g_string_append_printf(line," (oldest %s)",oldest);
+   } else g_string_append(line," · observation age unavailable");
+   if(m->error && *m->error)g_string_append_printf(line," · %s",m->error);
+   if(m->url && *m->url)g_string_append_printf(line," · %s",m->url);
+   g_free(retrieval);g_free(oldest);g_free(newest);
+   return g_string_free(line,FALSE);
+}
