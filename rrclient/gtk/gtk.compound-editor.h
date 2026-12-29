@@ -705,6 +705,40 @@ static inline guint rr_gtk_compound_install_pad_descriptors(rr_compound_graph_t 
    g_strfreev(entries);
    return added;
 }
+/* Root graph adapters are typed declarations only. The process source is
+ * an existing core numeric control or normalized MIDI port, never an
+ * implicitly created physical device or audio/PTT transport. */
+static void rr_gtk_compound_add_core_source(rr_gtk_compound_workbench_t *w,
+                                            gboolean midi) {
+   if(!w || !w->writable || !w->draft ||
+      rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GRAPH)return;
+   gchar *id=rr_gtk_compound_ask(w,midi?"MIDI Event Source":"Numeric CV Source",
+      midi?"Existing MIDI source: midi.<alias>.ch<1-16>":
+           "Existing numeric graph source ID (e.g. control.<name>)",
+      midi?"midi.keys.ch1":"control.myknob");
+   if(!id)return;
+   const char *plugin=midi?"rr-core:midi":"rr-core:number";
+   const char *pin=midi?"midi":"value";
+   const uint32_t signal=midi?9u:2u; /* shared RR_SIGNAL_MIDI/NUMBER ABI */
+   gboolean ok=rr_compound_graph_add_native(w->draft,id,plugin,"rr-core");
+   if(ok && !rr_compound_graph_add_port(w->draft,id,pin,signal,0,TRUE,FALSE)) {
+      rr_compound_graph_remove_node(w->draft,id);
+      ok=FALSE;
+   }
+   if(ok) {
+      rr_compound_graph_set_position(w->draft,id,320.,
+         80.+180.*rr_compound_graph_node_count(w->draft));
+      w->modified=TRUE;rr_gtk_compound_refresh(w);
+   } else rr_gtk_compound_alert(w,
+       "Could not register source: duplicate or invalid source identity.");
+   g_free(id);
+}
+static void rr_gtk_compound_add_cv_source(GtkMenuItem *button,gpointer user) {
+   (void)button;rr_gtk_compound_add_core_source(user,FALSE);
+}
+static void rr_gtk_compound_add_midi_source(GtkMenuItem *button,gpointer user) {
+   (void)button;rr_gtk_compound_add_core_source(user,TRUE);
+}
 static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -1667,6 +1701,8 @@ static GtkWidget *rr_gtk_compound_add_menu(rr_gtk_compound_workbench_t *w) {
       GtkWidget **slot;
    } entries[]={
       {"Routing","Primitive...",G_CALLBACK(rr_gtk_compound_add_native),&w->add_native_button},
+      {"Routing","Numeric CV Source...",G_CALLBACK(rr_gtk_compound_add_cv_source),NULL},
+      {"Routing","MIDI Event Source...",G_CALLBACK(rr_gtk_compound_add_midi_source),NULL},
       {"GStreamer","Element...",G_CALLBACK(rr_gtk_compound_add_gstreamer),&w->add_gst_button},
       {"LV2","Effect...",G_CALLBACK(rr_gtk_compound_add_lv2),&w->add_lv2_button}
    };
@@ -1678,7 +1714,7 @@ static GtkWidget *rr_gtk_compound_add_menu(rr_gtk_compound_workbench_t *w) {
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu),action);
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(parent),submenu);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),parent);
-      *entries[i].slot=action;
+      if(entries[i].slot)*entries[i].slot=action;
    }
    gtk_widget_show_all(menu);
    gtk_menu_button_set_popup(GTK_MENU_BUTTON(button),menu);
