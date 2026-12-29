@@ -2688,6 +2688,7 @@ static void map_sat_alert_notify(const MapOmmElement *sat,
    g_free(title);g_free(body);g_free(time);
    if(dt)g_date_time_unref(dt);
 }
+static void map_sat_alerts_rebuild(MapView *v);
 static gboolean map_sat_alerts_tick(gpointer user) {
    MapView *v=user;
    if(!v->satellite_alerts || !v->satellite_alerts->len)return G_SOURCE_CONTINUE;
@@ -2728,7 +2729,6 @@ static gboolean map_sat_alerts_tick(gpointer user) {
    if(updated)map_sat_alerts_rebuild(v);
    return G_SOURCE_CONTINUE;
 }
-static void map_sat_alerts_rebuild(MapView *v);
 static void map_sat_alert_remove(GtkButton *button,gpointer user) {
    MapView *v=user;
    const guint64 norad=(guint64)(uintptr_t)
@@ -2832,6 +2832,72 @@ static void map_satellite_search_enter(GtkEntry *entry,gpointer user) {
    }
    /* Invalid names deliberately do not overwrite the persisted selection. */
 }
+
+/* The satellite picker uses GTK's own completion list, not a gigantic menu.
+ * User input filters names/NORAD IDs; selecting a suggestion only changes
+ * the map selection, never the rig or its frequency. */
+static gboolean map_satellite_picker_match(GtkEntryCompletion *completion,
+                                const gchar *key,GtkTreeIter *iter,gpointer unused) {
+   (void)unused;
+   GtkTreeModel *model=gtk_entry_completion_get_model(completion);
+   gchar *label=NULL;
+   gtk_tree_model_get(model,iter,0,&label,-1);
+   if(!label)return FALSE;
+   gchar *folded=g_utf8_casefold(label,-1);
+   gchar *needle=g_utf8_casefold(key,-1);
+   gboolean match=folded && needle && strstr(folded,needle)!=NULL;
+   g_free(folded);g_free(needle);g_free(label);
+   return match;
+}
+static gboolean map_satellite_picker_selected(GtkEntryCompletion *completion,
+                      GtkTreeModel *model,GtkTreeIter *iter,gpointer user) {
+   (void)completion;
+   MapView *v=user;
+   guint64 id=0;
+   gchar *name=NULL;
+   gtk_tree_model_get(model,iter,0,&name,1,&id,-1);
+   gchar *number=g_strdup_printf("%"G_GUINT64_FORMAT,id);
+   if(map_sgp4_select_name(v,number) && v->satellite_search)
+      gtk_entry_set_text(GTK_ENTRY(v->satellite_search),name);
+   g_free(number);g_free(name);
+   return TRUE;
+}
+static void map_satellite_picker_populate(MapView *v) {
+   if(!GTK_IS_ENTRY(v->satellite_search))return;
+   GtkListStore *store=gtk_list_store_new(2,G_TYPE_STRING,G_TYPE_UINT64);
+   /* All cached groups; NORAD IDs stable even if names are duplicated. */
+   GHashTable *seen=g_hash_table_new_full(g_int64_hash,g_int64_equal,g_free,NULL);
+   for(guint group=0;group<2;group++) {
+      GArray *catalog=v->omm_elements[group];
+      if(!catalog)continue;
+      for(guint i=0;i<catalog->len;i++) {
+         const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
+         guint64 id=sat->norad_id;
+         if(g_hash_table_contains(seen,&id))continue;
+         guint64 *saved_id=g_new(guint64,1);
+         *saved_id=id;g_hash_table_add(seen,saved_id);
+         gchar *label=g_strdup_printf("%s (%"G_GUINT64_FORMAT")",
+                                      sat->name,id);
+         GtkTreeIter iter;
+         gtk_list_store_append(store,&iter);
+         gtk_list_store_set(store,&iter,0,label,1,id,-1);
+         g_free(label);
+      }
+   }
+   g_hash_table_unref(seen);
+   GtkEntryCompletion *completion=gtk_entry_completion_new();
+   gtk_entry_completion_set_model(completion,GTK_TREE_MODEL(store));
+   gtk_entry_completion_set_text_column(completion,0);
+   gtk_entry_completion_set_match_func(completion,
+                                      map_satellite_picker_match,NULL,NULL);
+   gtk_entry_completion_set_minimum_key_length(completion,1);
+   gtk_entry_completion_set_popup_completion(completion,TRUE);
+   g_signal_connect(completion,"match-selected",
+        G_CALLBACK(map_satellite_picker_selected),v);
+   gtk_entry_set_completion(GTK_ENTRY(v->satellite_search),completion);
+   g_object_unref(completion);g_object_unref(store);
+}
+
 static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    const MapOmmElement *selected=map_sgp4_find(v,v->satellite_selected);
    const double now=(double)time(NULL);
@@ -8386,6 +8452,7 @@ static void map_layers_rebuild(MapView *v) {
          g_free(sat_name);
          g_signal_connect(entry,"activate",
                           G_CALLBACK(map_satellite_search_enter),v);
+         map_satellite_picker_populate(v);
          gtk_box_pack_start(GTK_BOX(group),entry,FALSE,FALSE,1);
          v->satellite_pass_status=gtk_label_new(NULL);
          gtk_label_set_line_wrap(GTK_LABEL(v->satellite_pass_status),TRUE);
