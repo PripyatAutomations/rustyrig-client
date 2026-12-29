@@ -2835,6 +2835,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_GOES_IR) map_wms_draw(v,cr,w,h,1);
    if (v->active_layer == MAP_GLOBAL_IR) map_wms_draw(v,cr,w,h,2);
    if (v->active_layer == MAP_SEA_TEMP_GRADIENT) map_wms_draw(v,cr,w,h,3);
+   if (v->active_layer == MAP_SEA_TEMP_POINTS) map_sea_points_draw(v,cr,w,h);
    if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
@@ -6583,8 +6584,11 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_alerts_refresh(NULL);
    if(id==MAP_METAR_OBS && !previous && map_view.layer_visible[id])
       (void)map_metar_refresh(NULL);
-   if((id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR) && !previous && map_view.layer_visible[id])
+   if((id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR ||
+       id==MAP_SEA_TEMP_GRADIENT) && !previous && map_view.layer_visible[id])
       (void)map_wms_refresh(NULL);
+   if(id==MAP_SEA_TEMP_POINTS && !previous && map_view.layer_visible[id])
+      (void)map_sea_points_refresh(NULL);
    if(id==MAP_USGS_QUAKES && !previous && map_view.layer_visible[id])
       (void)map_quakes_refresh(NULL);
 }
@@ -6687,6 +6691,7 @@ static void map_layers_rebuild(MapView *v) {
    v->alerts_status=NULL;
    v->metar_status=NULL;
    v->quakes_status=NULL;
+   v->sea_points_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
@@ -6763,6 +6768,13 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_line_wrap(GTK_LABEL(v->quakes_status),TRUE);
          gtk_box_pack_start(GTK_BOX(group),v->quakes_status,FALSE,FALSE,1);
          map_quakes_status_update(v);
+      }
+      if(id==MAP_SEA_TEMP_POINTS) {
+         v->sea_points_status=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(v->sea_points_status),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(v->sea_points_status),TRUE);
+         gtk_box_pack_start(GTK_BOX(group),v->sea_points_status,FALSE,FALSE,1);
+         map_sea_points_status_update(v);
       }
       if(id==MAP_METAR_OBS) {
          v->metar_status=gtk_label_new(NULL);
@@ -6861,6 +6873,9 @@ void rr_gtk_map_init(void) {
    map_metar_load_cache();
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
+   map_sea_points_load_cache(v);
+   v->sea_points_tick=g_timeout_add_seconds(60,map_sea_points_refresh,NULL);
+   (void)map_sea_points_refresh(NULL);
    map_quakes_load_cache();
    v->quakes_timer=g_timeout_add_seconds(60,map_quakes_refresh,NULL);
    (void)map_quakes_refresh(NULL);
@@ -7856,6 +7871,9 @@ void rr_gtk_map_shutdown(void) {
    MapView *v = &map_view;
    v->alerts_stopping=TRUE;
    v->metar_stopping=TRUE;
+   v->sea_points_stopping=TRUE;
+   if(v->sea_points_tick){g_source_remove(v->sea_points_tick);v->sea_points_tick=0;}
+   if(v->sea_points){g_array_unref(v->sea_points);v->sea_points=NULL;}
    v->quakes_stopping=TRUE;
    if(v->quakes_timer){g_source_remove(v->quakes_timer);v->quakes_timer=0;}
    rr_map_quakes_free(v->quakes_snapshot);
