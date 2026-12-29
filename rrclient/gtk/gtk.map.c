@@ -5181,7 +5181,10 @@ void rr_gtk_map_show(void) {
    gtk_box_pack_start(GTK_BOX(measure_panel),clear,FALSE,FALSE,0);
    gtk_overlay_add_overlay(GTK_OVERLAY(map_overlay),measure_panel);
    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(map_overlay),measure_panel,FALSE);
+   /* The map page calls gtk_widget_show_all() after assembly. Keep this
+    * panel excluded so only the ruler toggle can reveal it. */
    gtk_widget_show_all(measure_panel);
+   gtk_widget_set_no_show_all(measure_panel,TRUE);
    gtk_widget_hide(measure_panel);
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(legend_quick),v->legend_visible);
    g_signal_connect(legend_quick,"toggled",G_CALLBACK(map_legend_toggled),v);
