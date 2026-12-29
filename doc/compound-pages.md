@@ -6,10 +6,14 @@ ICs are a new feature; there are no deployed IC definitions requiring
 legacy migration. The target is one reusable `rr_compound_catalog` model
 for Routing, GStreamer, GNU Radio, and LV2.
 
-Each definition has one logical **INSIDE** master connector. Its exposed
-typed pins and their internal bindings determine the public interface.
-Outside placements mirror that interface but have independent stable IDs,
-runtime state, and user-editable labels. Changing the outside label does
+Each definition has exactly one logical **INSIDE** master connector
+*within its schematic*. Its exposed typed pins and their internal bindings
+determine the public interface. Every placement adds a distinct outside
+**IC block**; any number of instances may reference the same definition.
+Outside placements mirror the shared interface but have independent stable
+IDs, runtime state, and user-editable labels. The old two-connector layout
+referred only to separate virtual INSIDE-input and INSIDE-output blocks,
+not to the number of outside IC instances. Changing the outside label does
 not change the definition, its socket IDs, or any other placement.
 
 The shared GTK compound workbench now paints a single INSIDE connector
