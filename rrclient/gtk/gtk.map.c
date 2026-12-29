@@ -3058,6 +3058,33 @@ static void map_listening_distance_rings(MapView *v,cairo_t *cr,int w,int h,
    }
    cairo_restore(cr);
 }
+static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
+                                const MapListeningSource *items,guint count,
+                                const char *source) {
+   if(!source || !*source)return -1;
+   /* Decoder source IDs can directly name a live receiver or rig. */
+   for(guint k=0;k<count;k++)
+      if(!strcmp(items[k].id,source) ||
+         (items[k].room[0] && !strcmp(items[k].room,source)))
+         return (gint)k;
+   const rr_ag_view_node_t *origin=map_listening_origin(graph,source);
+   if(origin) {
+      for(guint k=0;k<count;k++)
+         if(!strcmp(items[k].id,origin->id) ||
+            (origin->receiver_url[0] &&
+             !strcmp(items[k].id,origin->receiver_url)) ||
+            (origin->stream_room[0] && items[k].room[0] &&
+             !strcmp(items[k].profile,origin->stream_profile) &&
+             !strcmp(items[k].room,origin->stream_room)) ||
+            (origin->rig[0] && items[k].room[0] &&
+             !strcmp(origin->rig,items[k].room)))
+            return (gint)k;
+   }
+   /* A single live receiver is unambiguous when an older modem worker
+    * emits only its worker name, not its graph source UUID. Multiple
+    * receivers require explicit origin identity: never draw fake paths. */
+   return count==1?0:-1;
+}
 static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
    MapListeningSource sources[32]={0};
@@ -3066,35 +3093,34 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(!count)return;
    const double period=w*v->zoom;
    map_listening_distance_rings(v,cr,w,h,sources,count);
-   /* One color belongs to each receiver, from its map pin to all
-    * currently attributable recent spots. No proxy through the client. */
-   if(v->store.spots && v->layer_visible[MAP_DECODES]) {
+   /* Each path is attributed to one connected source. Layer toggles
+    * control paths independently of decoder-marker visibility. */
+   const gboolean paths_all=v->layer_visible[MAP_LOCAL_PATHS];
+   const gboolean paths_wspr=v->layer_visible[MAP_WSPR];
+   const gboolean paths_ft=v->layer_visible[MAP_LOCAL_FT_PATHS];
+   if(v->store.spots && (paths_all || paths_wspr || paths_ft)) {
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
-         "SELECT source,lat,lon,received_at,callsign,grid FROM ("
-         "SELECT source,lat,lon,received_at,callsign,grid,"
-         "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
+         "SELECT source,lat,lon,received_at,callsign,grid,mode FROM ("
+         "SELECT source,lat,lon,received_at,callsign,grid,mode,"
+         "ROW_NUMBER() OVER (PARTITION BY source,callsign COLLATE NOCASE "
          "ORDER BY received_at DESC,id DESC) AS rn "
          "FROM spots WHERE received_at>=?1) "
-         "WHERE rn=1 ORDER BY received_at DESC LIMIT 180",
+         "WHERE rn=1 ORDER BY received_at DESC LIMIT 240",
          -1,&q,NULL)==SQLITE_OK) {
          const gint64 now=(gint64)time(NULL);
          sqlite3_bind_int64(q,1,now-2*3600);
          guint drawn=0;
-         while(sqlite3_step(q)==SQLITE_ROW && drawn<120) {
+         while(sqlite3_step(q)==SQLITE_ROW && drawn<180) {
             const char *source=(const char *)sqlite3_column_text(q,0);
-            const rr_ag_view_node_t *origin=
-               map_listening_origin(graph,source);
-            if(!origin)continue;
-            guint k=0;
-            for(;k<count;k++)
-               if(!strcmp(sources[k].id,origin->id) ||
-                  (origin->receiver_url[0] &&
-                   !strcmp(sources[k].id,origin->receiver_url)) ||
-                  (origin->stream_profile[0] && origin->stream_room[0] &&
-                   !strcmp(sources[k].profile,origin->stream_profile) &&
-                   !strcmp(sources[k].room,origin->stream_room)))break;
-            if(k==count)continue;
+            const char *mode=(const char *)sqlite3_column_text(q,6);
+            const gboolean wspr=mode && !g_ascii_strcasecmp(mode,"wspr");
+            const gboolean ft=mode && (!g_ascii_strcasecmp(mode,"ft8") ||
+                                       !g_ascii_strcasecmp(mode,"ft4"));
+            if(!(paths_all || (paths_wspr && wspr) || (paths_ft && ft)))continue;
+            const gint match=map_listening_match(graph,sources,count,source);
+            if(match<0)continue;
+            const guint k=(guint)match;
             double lat=sqlite3_column_double(q,1);
             double lon=sqlite3_column_double(q,2);
             if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
@@ -3120,8 +3146,6 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
             for(int tile=-2;tile<=2;tile++) {
                const double shift=tile*period;
-               if(MAX(x0+shift,x1+shift)<0. ||
-                  MIN(x0+shift,x1+shift)>w)continue;
                map_great_circle_stroke(v,cr,w,h,
                   sources[k].lat,sources[k].lon,lat,lon,shift);
             }
