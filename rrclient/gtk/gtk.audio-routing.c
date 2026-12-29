@@ -25876,9 +25876,77 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
    rr_compound_catalog_free(cat);
    return handled;
 }
+/* The typed IC faceplates are not PCM snapshot nodes. Own their gesture
+ * before the regular logic/PCM handler can treat a click as blank canvas. */
+static char routing_typed_selected[RR_COMPOUND_NAME_MAX];
+static char routing_typed_drag[RR_COMPOUND_NAME_MAX];
+static double routing_typed_drag_dx,routing_typed_drag_dy;
+static gboolean routing_typed_drag_moved;
+static gboolean routing_typed_block_press(GdkEventButton *event) {
+   if(!event || event->type!=GDK_BUTTON_PRESS ||
+      event->button!=GDK_BUTTON_PRIMARY ||
+      (event->state&GDK_MOD1_MASK)) return FALSE;
+   const guint page=rr_logic_canvas_get_page();
+   const rr_audio_page_type_t type=routing_page_domain(page);
+   if(type==RR_AUDIO_PAGE_ROUTING) return FALSE;
+   double x=0.,y=0.,nx=0.,ny=0.;
+   if(!graph_pointer(event->x,event->y,&x,&y)) return FALSE;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   char hit[RR_COMPOUND_NAME_MAX]={0};
+   const gboolean found=rr_gtk_typed_page_block_hit(
+      saved,page,type,x,y,hit,sizeof(hit),&nx,&ny);
+   g_free(saved);
+   if(!found) {
+      routing_typed_selected[0]=0;
+      if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+      return FALSE;
+   }
+   g_strlcpy(routing_typed_selected,hit,sizeof(routing_typed_selected));
+   g_strlcpy(routing_typed_drag,hit,sizeof(routing_typed_drag));
+   routing_typed_drag_dx=x-nx;
+   routing_typed_drag_dy=y-ny;
+   routing_typed_drag_moved=FALSE;
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   return TRUE;
+}
+static gboolean routing_typed_block_motion(GdkEventMotion *event) {
+   if(!routing_typed_drag[0]) return FALSE;
+   if(!(event->state&GDK_BUTTON1_MASK)) {
+      routing_typed_drag[0]=0;
+      return TRUE;
+   }
+   double x=0.,y=0.;
+   if(!graph_pointer(event->x,event->y,&x,&y)) return TRUE;
+   const guint page=rr_logic_canvas_get_page();
+   const rr_audio_page_type_t type=routing_page_domain(page);
+   if(type==RR_AUDIO_PAGE_ROUTING) {
+      routing_typed_drag[0]=0;
+      return TRUE;
+   }
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   char reason[256]={0};
+   char *updated=rr_gtk_typed_page_block_position(
+      saved,page,type,routing_typed_drag,
+      x-routing_typed_drag_dx,y-routing_typed_drag_dy,
+      reason,sizeof(reason));
+   g_free(saved);
+   if(updated) {
+      rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+      rr_compound_catalog_text_free(updated);
+      routing_typed_drag_moved=TRUE;
+      routing_schematic_refresh_schedule();
+      graph_canvas_update_size();
+      if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   }
+   return TRUE;
+}
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
    if (rr_gtk_block_placement_button(&routing_place, event)) return TRUE;
+   if(routing_typed_block_press(event)) {
+      gtk_widget_grab_focus(widget);
+      return TRUE;
+   }
    /* The SPARE exists on the inside IC Interface only. Clicking it
     * offers compatible internal pins to publish on the external package;
     * it never creates a runtime PCM route by itself. */
@@ -26523,6 +26591,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)widget;
    (void)unused;
+   if(routing_typed_block_motion(event)) return TRUE;
    if(compound_face_gesture.id[0]) {
       if(!(event->state&GDK_BUTTON1_MASK)) {
          routing_compound_face_finish();
@@ -27635,6 +27704,10 @@ static gboolean routing_trunk_attach_host(const char *trunk, const char *pin, gi
 static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)widget;
    (void)unused;
+   if(routing_typed_drag[0] && event->button==GDK_BUTTON_PRIMARY) {
+      routing_typed_drag[0]=0;
+      return TRUE;
+   }
    if (graph_pan_dragging && rrui_patch_pointer_up(&routing_patch_drag,event->button)) {
       graph_pan_dragging=FALSE;
       return TRUE;
