@@ -118,7 +118,9 @@ typedef struct {
    GtkWidget *measure_toggle, *measure_panel, *measure_status;
    guint measure_mode; /* 0: rhumb/straight, 1: short great-circle, 2: long */
    guint measure_points;
-   double measure_lat[2], measure_lon[2];
+#define MAP_MEASURE_MAX_POINTS 64
+   double measure_lat[MAP_MEASURE_MAX_POINTS], measure_lon[MAP_MEASURE_MAX_POINTS];
+   gint measure_drag_point; /* 1-based point index, zero when not dragging */
    gboolean measure_hover;
    double measure_hover_lat, measure_hover_lon;
    gboolean measure_active;
@@ -2378,11 +2380,11 @@ static double map_measure_angle(const double a[3],const double b[3],
    }
    return atan2(norm,dot);
 }
-static double map_measure_distance(const MapView *v,double lat2,double lon2,
-                                   guint mode) {
-   const double lat1=v->measure_lat[0]*M_PI/180.;
+static double map_measure_distance(double lat1_deg,double lon1,
+                                   double lat2,double lon2,guint mode) {
+   const double lat1=lat1_deg*M_PI/180.;
    const double latb=lat2*M_PI/180.;
-   const double dl=map_measure_lon_delta(v->measure_lon[0],lon2);
+   const double dl=map_measure_lon_delta(lon1,lon2);
    if(mode==0) {
       const double dp=latb-lat1;
       const double a=CLAMP(lat1,-M_PI/2+1.e-9,M_PI/2-1.e-9);
@@ -2392,7 +2394,7 @@ static double map_measure_distance(const MapView *v,double lat2,double lon2,
       return MAP_MEASURE_RADIUS_KM*hypot(dp,q*dl);
    }
    double a[3],b[3],axis[3];
-   map_measure_vector(v->measure_lat[0],v->measure_lon[0],a);
+   map_measure_vector(lat1_deg,lon1,a);
    map_measure_vector(lat2,lon2,b);
    const double angle=map_measure_angle(a,b,axis);
    return MAP_MEASURE_RADIUS_KM*(mode==2?2.*M_PI-angle:angle);
@@ -2400,20 +2402,24 @@ static double map_measure_distance(const MapView *v,double lat2,double lon2,
 static void map_measure_refresh(MapView *v) {
    if(!v->measure_status)return;
    if(!v->measure_points) {
-      gtk_label_set_text(GTK_LABEL(v->measure_status),"Click map to select start point");
+      gtk_label_set_text(GTK_LABEL(v->measure_status),
+         "Click map to add points");
       return;
    }
-   if(v->measure_points<2 && !v->measure_hover) {
-      gtk_label_set_text(GTK_LABEL(v->measure_status),"Click map to select destination");
-      return;
-   }
-   const double lat=v->measure_points==2?v->measure_lat[1]:v->measure_hover_lat;
-   const double lon=v->measure_points==2?v->measure_lon[1]:v->measure_hover_lon;
-   const double km=map_measure_distance(v,lat,lon,v->measure_mode);
-   const double mi=km*.621371192;
-   char msg[144];
-   g_snprintf(msg,sizeof(msg),"%.1f km / %.1f mi%s",km,mi,
-      v->measure_points==2?"  • click map for new start":"  • click to finish");
+   double km=0.;
+   for(guint i=1;i<v->measure_points;i++)
+      km+=map_measure_distance(v->measure_lat[i-1],v->measure_lon[i-1],
+         v->measure_lat[i],v->measure_lon[i],v->measure_mode);
+   if(v->measure_active && v->measure_hover &&
+      v->measure_points<MAP_MEASURE_MAX_POINTS)
+      km+=map_measure_distance(v->measure_lat[v->measure_points-1],
+         v->measure_lon[v->measure_points-1],
+         v->measure_hover_lat,v->measure_hover_lon,v->measure_mode);
+   char msg[192];
+   g_snprintf(msg,sizeof(msg),"%u points • %.1f km / %.1f mi%s",
+      v->measure_points,km,km*.621371192,
+      v->measure_points==MAP_MEASURE_MAX_POINTS?" • point limit reached":
+      " • drag to move, right-click point to remove");
    gtk_label_set_text(GTK_LABEL(v->measure_status),msg);
 }
 static void map_measure_pixel_to_geo(MapView *v,double x,double y,
@@ -2429,10 +2435,11 @@ static void map_measure_project(MapView *v,double lat,double lon,
 /* Compute a consistent unwrapped route, then clip copies to the map.
  * This avoids drawing a spurious line across the date line. */
 static void map_measure_route(MapView *v,cairo_t *cr,int w,int h,
+                              double lat1,double lon1,
                               double lat2,double lon2,guint mode) {
    const int steps=mode==0?1:128;
    double a[3],b[3],axis[3];
-   map_measure_vector(v->measure_lat[0],v->measure_lon[0],a);
+   map_measure_vector(lat1,lon1,a);
    map_measure_vector(lat2,lon2,b);
    const double angle=map_measure_angle(a,b,axis);
    const double full=mode==2?angle-2.*M_PI:angle;
@@ -2442,8 +2449,8 @@ static void map_measure_route(MapView *v,cairo_t *cr,int w,int h,
       const double t=(double)i/steps;
       double lat,lon;
       if(mode==0) {
-         lat=v->measure_lat[0]+(lat2-v->measure_lat[0])*t;
-         lon=v->measure_lon[0]+map_measure_lon_delta(v->measure_lon[0],lon2)
+         lat=lat1+(lat2-lat1)*t;
+         lon=lon1+map_measure_lon_delta(lon1,lon2)
             *180./M_PI*t;
       } else {
          const double z=full*t,cz=cos(z),sz=sin(z);
@@ -2481,36 +2488,39 @@ static void map_measure_route(MapView *v,cairo_t *cr,int w,int h,
    (void)first_x;(void)first_y;
 }
 static void map_measure_draw(MapView *v,cairo_t *cr,int w,int h) {
-   if(!v->measure_active || !v->measure_points)return;
+   if(!v->measure_points)return;
    cairo_save(cr);
    cairo_rectangle(cr,0,0,w,h);
    cairo_clip(cr);
-   double lat=v->measure_points==2?v->measure_lat[1]:v->measure_hover_lat;
-   double lon=v->measure_points==2?v->measure_lon[1]:v->measure_hover_lon;
-   if(v->measure_points==2 || v->measure_hover) {
+   const guint segments=(v->measure_points>1?v->measure_points-1:0)+
+      (v->measure_active && v->measure_hover &&
+       v->measure_points<MAP_MEASURE_MAX_POINTS?1:0);
+   for(guint i=0;i<segments;i++) {
+      const gboolean preview=i==v->measure_points-1;
+      const double lat2=preview?v->measure_hover_lat:v->measure_lat[i+1];
+      const double lon2=preview?v->measure_hover_lon:v->measure_lon[i+1];
       cairo_set_source_rgba(cr,.08,.12,.16,.9);
       cairo_set_line_width(cr,4.);
-      map_measure_route(v,cr,w,h,lat,lon,v->measure_mode);
+      map_measure_route(v,cr,w,h,v->measure_lat[i],v->measure_lon[i],
+                        lat2,lon2,v->measure_mode);
       cairo_set_source_rgb(cr,1.,.72,.16);
       cairo_set_line_width(cr,2.);
-      map_measure_route(v,cr,w,h,lat,lon,v->measure_mode);
+      map_measure_route(v,cr,w,h,v->measure_lat[i],v->measure_lon[i],
+                        lat2,lon2,v->measure_mode);
    }
-   for(guint j=0;j<2;j++) {
-      if(j==1 && v->measure_points<2 && !v->measure_hover)break;
-      double py=j==0?v->measure_lat[0]:
-         v->measure_points==2?v->measure_lat[1]:v->measure_hover_lat;
-      double px=j==0?v->measure_lon[0]:
-         v->measure_points==2?v->measure_lon[1]:v->measure_hover_lon;
-      double x,y;map_measure_project(v,py,px,w,h,&x,&y);
-      const double period=w*v->zoom;
+   const double period=w*v->zoom;
+   for(guint j=0;j<v->measure_points;j++) {
+      double x,y;
+      map_measure_project(v,v->measure_lat[j],v->measure_lon[j],w,h,&x,&y);
       for(int tile=-2;tile<=2;tile++) {
          const double xx=x+period*tile;
          if(xx< -8. || xx>w+8.)continue;
          cairo_new_path(cr);
-         cairo_arc(cr,xx,y,5.,0.,2.*M_PI);
-         cairo_set_source_rgb(cr,.08,.12,.16);cairo_set_line_width(cr,3.);
+         cairo_arc(cr,xx,y,v->measure_drag_point==(gint)j+1?7.:5.,0.,2.*M_PI);
+         cairo_set_source_rgb(cr,.08,.12,.16);
+         cairo_set_line_width(cr,3.);
          cairo_stroke_preserve(cr);
-         cairo_set_source_rgb(cr,j?.3:1.,j?.9:.72,j?1.:.16);
+         cairo_set_source_rgb(cr,j==0?1.:.3,j==0?.72:.9,j==0?.16:1.);
          cairo_fill(cr);
       }
    }
