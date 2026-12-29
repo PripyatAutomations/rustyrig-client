@@ -2483,106 +2483,8 @@ static void map_great_circle_stroke(MapView *v,cairo_t *cr,int w,int h,
    }
    cairo_stroke(cr);
 }
-/* Local modem reception paths use only this client's validated station
- * locator and the grids from actual received decodes. They are NOT remote
- * PSKReporter/WSPRNet reception reports. */
-static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height,
-                                 guint mode_filter) {
-   if(!v->station_valid || !v->store.spots)return;
-   sqlite3_stmt *stmt=NULL;
-   const char *sql_all=
-       "SELECT lat,lon,received_at,frequency_hz,callsign,grid FROM ("
-       "SELECT lat,lon,received_at,frequency_hz,callsign,grid,"
-       "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
-       "ORDER BY received_at DESC,id DESC) AS rn "
-       "FROM spots WHERE grid<>'' AND received_at>=?1) "
-       "WHERE rn=1 ORDER BY received_at DESC LIMIT 160";
-   const char *sql_wspr=
-       "SELECT lat,lon,received_at,frequency_hz,callsign,grid FROM ("
-       "SELECT lat,lon,received_at,frequency_hz,callsign,grid,"
-       "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
-       "ORDER BY received_at DESC,id DESC) AS rn "
-       "FROM spots WHERE grid<>'' AND received_at>=?1 "
-       "AND mode COLLATE NOCASE='wspr') "
-       "WHERE rn=1 ORDER BY received_at DESC LIMIT 160";
-   const char *sql_ft=
-       "SELECT lat,lon,received_at,frequency_hz,callsign,grid FROM ("
-       "SELECT lat,lon,received_at,frequency_hz,callsign,grid,"
-       "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
-       "ORDER BY received_at DESC,id DESC) AS rn "
-       "FROM spots WHERE grid<>'' AND received_at>=?1 "
-       "AND (mode COLLATE NOCASE='ft8' OR mode COLLATE NOCASE='ft4')) "
-       "WHERE rn=1 ORDER BY received_at DESC LIMIT 160";
-   const char *sql=mode_filter==1?sql_wspr:mode_filter==2?sql_ft:sql_all;
-   if(sqlite3_prepare_v2(v->store.spots,sql,-1,&stmt,NULL)!=SQLITE_OK)return;
-   const gint64 now=(gint64)time(NULL);
-   sqlite3_bind_int64(stmt,1,now-2*3600);
-   double source_x,source_y;
-   project(v,v->station_lon,v->station_lat,width,height,&source_x,&source_y);
-   guint plotted=0;
-   while(sqlite3_step(stmt)==SQLITE_ROW && plotted<100) {
-      double lat=sqlite3_column_double(stmt,0);
-      double lon=sqlite3_column_double(stmt,1);
-      if(!isfinite(lat) || !isfinite(lon) || lat< -90. || lat>90. ||
-         lon< -180. || lon>180.)continue;
-      map_spot_display_position(
-         (const char *)sqlite3_column_text(stmt,4),
-         (const char *)sqlite3_column_text(stmt,5),&lat,&lon);
-      gint64 received=sqlite3_column_int64(stmt,2);
-      if(received>now+60)continue;
-      double age=MAX((gint64)0,now-received);
-      /* Fade the local path in the same 15/30/60-minute tiers. */
-      double alpha=age>=3600.?.38:age>=1800.?.47:age>=900.?.55:.65;
-      double x,y;
-      project(v,lon,lat,width,height,&x,&y);
-      if(hypot(x-source_x,y-source_y)<5.)continue;
-      GdkRGBA color=map_band_color(v,
-          (guint64)sqlite3_column_int64(stmt,3));
-      cairo_save(cr);
-      map_source(cr,color,alpha);
-      cairo_set_line_width(cr,v->spot_line_width);
-      map_great_circle_stroke(v,cr,width,height,
-         v->station_lat,v->station_lon,lat,lon,0.);
-      cairo_restore(cr);
-      plotted++;
-   }
-   sqlite3_finalize(stmt);
-}
-
-/* Distance rings are true geodesic circles, not constant-latitude shapes.
- * The station grid is approximate and should not imply GPS precision. */
-static void map_distance_rings_draw(MapView *v,cairo_t *cr,int width,int height) {
-   if(!v->station_valid)return;
-   static const double kilometers[]={1000.,3000.,5000.,10000.};
-   const double lat0=v->station_lat*M_PI/180.;
-   const double lon0=v->station_lon*M_PI/180.;
-   const double earth_km=6371.0088;
-   cairo_save(cr);
-   cairo_set_line_width(cr,1.1);
-   for(guint ring=0;ring<G_N_ELEMENTS(kilometers);ring++) {
-      double arc=kilometers[ring]/earth_km;
-      map_source(cr,map_rgb(.8,.78,.28),ring==0?.48:.33);
-      double last_x=0.;
-      gboolean previous=FALSE;
-      for(guint step=0;step<=144;step++) {
-         double bearing=2.*M_PI*step/144.;
-         double lat=asin(CLAMP(sin(lat0)*cos(arc)+
-            cos(lat0)*sin(arc)*cos(bearing),-1.,1.));
-         double lon=lon0+atan2(sin(bearing)*sin(arc)*cos(lat0),
-                                   cos(arc)-sin(lat0)*sin(lat));
-         lon=remainder(lon,2.*M_PI);
-         double x,y;
-         project(v,lon*180./M_PI,lat*180./M_PI,width,height,&x,&y);
-         if(!previous || fabs(x-last_x)>width*v->zoom*.5)
-            cairo_move_to(cr,x,y);
-         else
-            cairo_line_to(cr,x,y);
-         previous=TRUE;last_x=x;
-      }
-      cairo_stroke(cr);
-   }
-   cairo_restore(cr);
-}
+/* Local spot paths and distance rings are rendered with active receiving
+ * sources below, not from this client's unrelated station locator. */
 static void map_antipode_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->station_valid)return;
    double lon=remainder(v->station_lon+180.,360.);
@@ -2700,10 +2602,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_HOUR_LINES) map_solar_hour_lines_draw(v,cr,w,h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
-   if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h,0);
-   if (v->active_layer == MAP_WSPR) map_local_paths_draw(v,cr,w,h,1);
-   if (v->active_layer == MAP_LOCAL_FT_PATHS) map_local_paths_draw(v,cr,w,h,2);
-   if (v->active_layer == MAP_DISTANCE_RINGS) map_distance_rings_draw(v, cr, w, h);
+   /* Active-source paths and rings use the common SDR/rig overlay. */
    if (v->active_layer == MAP_ANTIPODE) map_antipode_draw(v, cr, w, h);
    /* Draw reported APRS station trails underneath current markers.
     * A bounded recent history prevents pathological map queries and
@@ -6171,7 +6070,7 @@ static void map_layers_load(MapView *v) {
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
-         i!=MAP_DISTANCE_RINGS && i!=MAP_ANTIPODE && map_layer_ready(i);
+         i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
    }
