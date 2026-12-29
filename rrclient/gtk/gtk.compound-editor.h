@@ -760,8 +760,15 @@ static void rr_gtk_compound_gst_search(GtkEditable *editable,gpointer user) {
    (void)editable;
    gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(user));
 }
+typedef struct {
+   GtkListStore *store;
+   gboolean lv2_only;
+} rr_gtk_compound_factory_filter_t;
 static bool rr_gtk_compound_gst_collect(const rr_audio_gst_factory_info_t *factory,void *user) {
-   GtkListStore *store=GTK_LIST_STORE(user);
+   rr_gtk_compound_factory_filter_t *selection=user;
+   if(selection->lv2_only &&
+      (!factory->klass || !strstr(factory->klass,"LV2"))) return true;
+   GtkListStore *store=selection->store;
    GtkTreeIter iter;
    gtk_list_store_append(store,&iter);
    gtk_list_store_set(store,&iter,
@@ -770,7 +777,8 @@ static bool rr_gtk_compound_gst_collect(const rr_audio_gst_factory_info_t *facto
       2,factory->description?factory->description:"",-1);
    return true;
 }
-static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
+static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w,
+   gboolean lv2_only) {
    GError *error = NULL;
    GKeyFile *catalog = rr_audio_gst_catalog_snapshot(&error);
    if (!catalog) {
@@ -779,18 +787,21 @@ static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
       return NULL;
    }
    g_key_file_unref(catalog);
-   GtkWidget *dlg=gtk_dialog_new_with_buttons("GStreamer Element",GTK_WINDOW(w->window),
+   GtkWidget *dlg=gtk_dialog_new_with_buttons(
+       lv2_only?"LV2 Effect (GStreamer)":"GStreamer Element",GTK_WINDOW(w->window),
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
    gtk_window_set_default_size(GTK_WINDOW(dlg),620,440);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
    GtkWidget *search=gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search),"Search installed GStreamer elements");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search),
+       lv2_only?"Search installed GStreamer LV2 effects":"Search installed GStreamer elements");
    gtk_box_pack_start(GTK_BOX(area),search,FALSE,FALSE,5);
    GtkListStore *store=gtk_list_store_new(3,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
    /* Identical host-neutral discovery API to rrserver's published
     * element inventory. No separate GTK-side registry interpretation. */
-   rr_audio_gst_factory_foreach(rr_gtk_compound_gst_collect,store);
+   rr_gtk_compound_factory_filter_t selection={.store=store,.lv2_only=lv2_only};
+   rr_audio_gst_factory_foreach(rr_gtk_compound_gst_collect,&selection);
    GtkTreeModel *filter=gtk_tree_model_filter_new(GTK_TREE_MODEL(store),NULL);
    gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(filter),
       rr_gtk_compound_gst_visible,search,NULL);
