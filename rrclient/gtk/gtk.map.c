@@ -58,7 +58,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_WEATHERWISE, MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
@@ -72,7 +72,8 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Sea surface temperature (NOAA CoastWatch)", "Sea temperature stations (NOAA NDBC)",
    "Land air temperature (GFS field + METAR stations)", "Weather condition icons (METAR)",
    "METAR wind directions", "METAR station temperatures",
-   "POTA activators (Parks on the Air)", "Weather Underground PWS"
+   "POTA activators (Parks on the Air)", "Weather Underground PWS",
+   "WeatherWise.app (radar / lightning / storm tracks)"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 
@@ -81,6 +82,7 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
 static const char *map_layer_api_credential(guint id) {
    switch(id) {
    case MAP_WUNDERGROUND: return "weatherunderground";
+   case MAP_WEATHERWISE: return "weatherwise.app";
    case MAP_REPEATERS: return "openrepeater";
    case MAP_LIGHTNING: return "lightning.provider";
    default: return NULL;
@@ -129,6 +131,7 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_REPEATERS: return 1440;
    case MAP_POTA: return 5;
    case MAP_WUNDERGROUND: return 10;
+   case MAP_WEATHERWISE: return 10; /* pending provider API contract */
    case MAP_SATELLITES: return 1; /* live ISS position; not TLE polling */
    default: return 0; /* computed locally or event-driven */
    }
@@ -148,6 +151,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_REPEATERS: return 60;
    case MAP_POTA: return 5;
    case MAP_WUNDERGROUND: return 10;
+   case MAP_WEATHERWISE: return 10; /* no polling until adapter available */
    case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
@@ -9022,7 +9026,7 @@ static void map_layers_rebuild(MapView *v) {
          id==MAP_WUNDERGROUND && !map_wu_has_station()?
          g_strdup_printf("%s — Station ID Required",map_layer_names[id]):
          !map_layer_ready(id)?
-         g_strdup_printf("%s — Source adapter pending",map_layer_names[id]):
+         g_strdup_printf("%s — Adapter pending",map_layer_names[id]):
          g_strdup(map_layer_names[id]);
       GtkWidget *check=gtk_check_button_new_with_label(checkbox_label);
       g_free(checkbox_label);
@@ -9038,7 +9042,9 @@ static void map_layers_rebuild(MapView *v) {
          gtk_widget_set_tooltip_text(check,
             "Enter the PWS Station ID for your Weather Underground subscription.");
       else if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
-            "Source adapter pending. Saving a key does not enable unsupported data.");
+            id==MAP_WEATHERWISE?
+              "WeatherWise.app subscription is not an API credential. A documented, authorized data API is needed before this layer can be enabled.":
+              "Source adapter pending. Saving a key does not enable unsupported data.");
       g_signal_connect(check,"toggled",
          G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
