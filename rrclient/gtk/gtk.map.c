@@ -2808,11 +2808,64 @@ static void map_measure_units_changed(GtkComboBox *combo,gpointer user) {
    map_measure_refresh(v);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
+/* Reorderable waypoint list carries each original index in column zero.
+ * Reordering changes point order but never their geographical positions. */
+static void map_measure_rows_reordered(GtkTreeModel *model,GtkTreePath *path,
+                                      GtkTreeIter *iter,gint *order,gpointer user) {
+   (void)path;(void)iter;(void)order;
+   MapView *v=user;
+   if(v->measure_list_updating || !v->measure_points)return;
+   double lat[MAP_MEASURE_MAX_POINTS],lon[MAP_MEASURE_MAX_POINTS];
+   memcpy(lat,v->measure_lat,sizeof(lat));
+   memcpy(lon,v->measure_lon,sizeof(lon));
+   GtkTreeIter row;
+   gboolean more=gtk_tree_model_get_iter_first(model,&row);
+   guint position=0;
+   while(more && position<v->measure_points) {
+      gint old=-1;
+      gtk_tree_model_get(model,&row,0,&old,-1);
+      if(old<0 || (guint)old>=v->measure_points)return;
+      v->measure_lat[position]=lat[old];
+      v->measure_lon[position]=lon[old];
+      position++;
+      more=gtk_tree_model_iter_next(model,&row);
+   }
+   if(position!=v->measure_points)return;
+   v->measure_drag_point=0;
+   map_measure_refresh(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_measure_list_refresh(MapView *v) {
+   if(!v->measure_store)return;
+   v->measure_list_updating=TRUE;
+   gtk_list_store_clear(v->measure_store);
+   double accumulated=0.;
+   for(guint i=0;i<v->measure_points;i++) {
+      char span[40],total[40],label[180];
+      double km=0.;
+      if(i)km=map_measure_distance(v->measure_lat[i-1],
+          v->measure_lon[i-1],v->measure_lat[i],v->measure_lon[i],
+          v->measure_mode);
+      accumulated+=km;
+      map_measure_format(v,km,span,sizeof(span));
+      map_measure_format(v,accumulated,total,sizeof(total));
+      g_snprintf(label,sizeof(label),
+         "%u  %+.4f°, %+.4f°  · %s / %s",
+         i+1,v->measure_lat[i],v->measure_lon[i],
+         i?span:"start",total);
+      GtkTreeIter row;
+      gtk_list_store_append(v->measure_store,&row);
+      gtk_list_store_set(v->measure_store,&row,0,(gint)i,1,label,-1);
+   }
+   v->measure_list_updating=FALSE;
+}
 static void map_measure_refresh(MapView *v) {
    if(!v->measure_status)return;
+   map_measure_list_refresh(v);
    if(!v->measure_points) {
       gtk_label_set_text(GTK_LABEL(v->measure_status),
-         "Click map to add points");
+         v->measure_active?"Click map to add points":
+                            "Stopped · double-click map to add a point");
       return;
    }
    double km=0.,span_km=0.;
@@ -2834,7 +2887,8 @@ static void map_measure_refresh(MapView *v) {
    g_snprintf(msg,sizeof(msg),"%u points • span %s • total %s%s",
       v->measure_points,span,distance,
       v->measure_points==MAP_MEASURE_MAX_POINTS?" • point limit reached":
-      " • drag to move, right-click point to remove");
+      v->measure_active?" • click to add; double-click to stop":
+        " • drag to move; double-click to add");
    gtk_label_set_text(GTK_LABEL(v->measure_status),msg);
 }
 static void map_measure_pixel_to_geo(MapView *v,double x,double y,
