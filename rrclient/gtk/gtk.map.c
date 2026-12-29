@@ -1786,7 +1786,8 @@ static gboolean map_metar_context(GtkWidget *widget,GdkEventButton *event,
    (void)unused;
    MapView *v=&map_view;
    if(event->button!=GDK_BUTTON_SECONDARY ||
-      !v->layer_visible[MAP_METAR_OBS] || !v->metar_snapshot ||
+      !(v->layer_visible[MAP_METAR_OBS] || v->layer_visible[MAP_LAND_TEMP]) ||
+      !v->metar_snapshot ||
       (gint64)time(NULL)-v->metar_updated>10800)return FALSE;
    int w=gtk_widget_get_allocated_width(widget);
    int h=gtk_widget_get_allocated_height(widget);
@@ -2506,6 +2507,53 @@ static void map_land_temperature_draw(MapView *v,cairo_t *cr,int w,int h) {
       }
    }
    cairo_restore(cr);
+}
+static gboolean map_sea_points_context(GtkWidget *widget,
+                                         GdkEventButton *event,gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      !v->layer_visible[MAP_SEA_TEMP_POINTS] || !v->sea_points ||
+      (gint64)time(NULL)-v->sea_points_updated>21600)return FALSE;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   const MapSeaPoint *best=NULL;
+   double nearest=14.*14.;
+   for(guint i=0;i<v->sea_points->len;i++) {
+      const MapSeaPoint *p=&g_array_index(v->sea_points,MapSeaPoint,i);
+      double x,y;
+      project(v,p->lon,p->lat,w,h,&x,&y);
+      double dx=x-event->x;
+      if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
+      const double dy=y-event->y,dist=dx*dx+dy*dy;
+      if(dist<nearest){nearest=dist;best=p;}
+   }
+   if(!best)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *heading=g_strdup_printf("NOAA NDBC: %s",best->id);
+   GtkWidget *label=gtk_menu_item_new_with_label(heading);
+   gtk_widget_set_sensitive(label,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+   g_free(heading);
+   gchar *temperature=g_strdup_printf("Water: %.1f°C (%.1f°F)",
+                                      best->celsius,best->celsius*1.8+32.);
+   label=gtk_menu_item_new_with_label(temperature);
+   gtk_widget_set_sensitive(label,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+   g_free(temperature);
+   GDateTime *dt=g_date_time_new_from_unix_utc(best->observed_at);
+   gchar *when=dt?g_date_time_format(dt,"%Y-%m-%d %H:%M UTC"):
+                   g_strdup("Unknown observation time");
+   label=gtk_menu_item_new_with_label(when);
+   gtk_widget_set_sensitive(label,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+   if(dt)g_date_time_unref(dt);
+   g_free(when);
+   g_signal_connect_swapped(menu,"selection-done",
+      G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
 }
 /* Public USGS last-24h earthquake epicenters, not ShakeMap intensities.
  * Headless JSON parser and bounded retained cache; surface magnitudes are
@@ -7844,6 +7892,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
