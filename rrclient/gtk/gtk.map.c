@@ -1936,6 +1936,17 @@ static guint map_listening_sources(MapView *v,
    }
    return count;
 }
+static void map_path_distance_bearing(double lat1,double lon1,double lat2,double lon2,
+                                      double *distance_km,double *bearing_deg) {
+   const double p1=lat1*M_PI/180.,p2=lat2*M_PI/180.;
+   const double dl=remainder(lon2-lon1,360.)*M_PI/180.;
+   const double a=pow(sin((p2-p1)*.5),2.)+
+                  cos(p1)*cos(p2)*pow(sin(dl*.5),2.);
+   *distance_km=6371.0088*2.*asin(sqrt(CLAMP(a,0.,1.)));
+   const double east=sin(dl)*cos(p2);
+   const double north=cos(p1)*sin(p2)-sin(p1)*cos(p2)*cos(dl);
+   *bearing_deg=fmod(atan2(east,north)*180./M_PI+360.,360.);
+}
 static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
    MapListeningSource sources[32]={0};
@@ -1974,6 +1985,11 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             double lon=sqlite3_column_double(q,2);
             if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
                continue;
+            /* Bearing and distance use the grid center, never the
+             * display-only jitter used to separate overlapping dots. */
+            double distance_km,bearing_deg;
+            map_path_distance_bearing(sources[k].lat,sources[k].lon,lat,lon,
+                                      &distance_km,&bearing_deg);
             map_spot_display_position(
                (const char *)sqlite3_column_text(q,4),
                (const char *)sqlite3_column_text(q,5),&lat,&lon);
@@ -1995,6 +2011,33 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                cairo_line_to(cr,x1+shift,y1);
             }
             cairo_stroke(cr);
+            /* Limit inline captions to readable spans; dense short paths
+             * stay available as colored lines instead of covering spots. */
+            if(hypot(x1-x0,y1-y0)>110. && age<3600.) {
+               char caption[80],distance[40];
+               if(v->measure_metric) {
+                  if(distance_km<1.)g_snprintf(distance,sizeof(distance),"%.0f m",distance_km*1000.);
+                  else g_snprintf(distance,sizeof(distance),"%.0f km",distance_km);
+               } else g_snprintf(distance,sizeof(distance),"%.0f mi",distance_km*.621371192);
+               g_snprintf(caption,sizeof(caption),"%s • %03.0f°",distance,bearing_deg);
+               cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
+               cairo_set_font_size(cr,map_label_font(v,9.));
+               cairo_text_extents_t ext;
+               cairo_text_extents(cr,caption,&ext);
+               for(int tile=-2;tile<=2;tile++) {
+                  const double cx=(x0+x1)*.5+tile*period;
+                  const double cy=(y0+y1)*.5-7.;
+                  if(cx-ext.x_advance*.5<4.||cx+ext.x_advance*.5>w-4.||
+                     cy<20.||cy>h-6.)continue;
+                  cairo_set_source_rgba(cr,.05,.08,.12,.9);
+                  cairo_rectangle(cr,cx-ext.x_advance*.5-5.,cy-14.,
+                                  ext.x_advance+10.,18.);
+                  cairo_fill(cr);
+                  map_source(cr,sources[k].color,MAX(.55,alpha));
+                  cairo_move_to(cr,cx-ext.x_advance*.5,cy);
+                  cairo_show_text(cr,caption);
+               }
+            }
             /* Match the receiving-source pin and the decoded spot with
              * the same outline, preserving the spot's mode/band glyph. */
             cairo_set_line_width(cr,1.8);
