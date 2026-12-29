@@ -16,6 +16,11 @@ static gboolean number(dict *d,const char *key,double low,double high,double *ou
 }
 rr_map_metar_snapshot_t *rr_map_metar_parse(const char *json,gsize bytes) {
    if(!json || !bytes || bytes>2u*1024u*1024u || memchr(json,0,bytes))return NULL;
+   /* Reject successful-looking error objects and HTML responses. The AWC
+    * observation API contract is a root array of station objects. */
+   const char *p=json;
+   while(*p && g_ascii_isspace(*p))p++;
+   if(*p!='[')return NULL;
    dict *d=json2dict(json);
    if(!d)return NULL;
    rr_map_metar_snapshot_t *s=g_new0(rr_map_metar_snapshot_t,1);
