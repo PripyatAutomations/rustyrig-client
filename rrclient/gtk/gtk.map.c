@@ -4216,8 +4216,7 @@ static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
    map_draw_legend(v, cr, w, h);
    return FALSE;
 }
-/* Session-only decoded spots are pruned on the GTK-owned connection:
- * there is no persistent spots file and no separate writer connection. */
+/* Persistent spot history is pruned on the GTK-owned SQLite connection. */
 static void map_decodes_refresh(MapView *v);
 static gboolean retention_schedule(gpointer unused) {
    (void)unused;
@@ -5674,7 +5673,7 @@ static void station_setup_dialog(gboolean first_run) {
 void rr_gtk_map_station_setup_prompt(void) {
    station_setup_dialog(TRUE);
 }
-/* Retention limits apply to the in-memory session history only. */
+/* Retention limits apply to the persistent spot/decode database. */
 static void map_history_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
@@ -5687,28 +5686,33 @@ static void map_history_clicked(GtkButton *button, gpointer unused) {
    }
    extern GtkWidget *main_window;
    GtkWidget *dlg =
-      gtk_dialog_new_with_buttons("Map history retention", GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+      gtk_dialog_new_with_buttons("Spots database settings", GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
                                   GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
    GtkWidget *grid = gtk_grid_new();
    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
    gtk_grid_set_row_spacing(GTK_GRID(grid), 9);
    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
-   const char *labels[] = {"Located spots kept (days)", "Raw decodes kept (days)", "Maximum located spots", "Maximum raw decodes"};
-   unsigned values[] = {policy.spots_days, policy.raw_days, policy.spots_max_rows, policy.raw_max_rows};
-   GtkWidget *spins[4];
-   for (unsigned i = 0; i < 4; i++) {
+   const char *labels[] = {"Located spots kept (days)", "Raw decodes kept (days)", "Maximum located spots", "Maximum raw decodes",
+                            "Recent decodes kept (days)", "Soft database size limit (MiB)"};
+   unsigned values[] = {policy.spots_days, policy.raw_days, policy.spots_max_rows, policy.raw_max_rows,
+                         policy.observations_days, policy.max_db_mib};
+   GtkWidget *spins[6];
+   for (unsigned i = 0; i < 6; i++) {
       GtkWidget *label = gtk_label_new(labels[i]);
       gtk_label_set_xalign(GTK_LABEL(label), 0);
-      spins[i] = gtk_spin_button_new_with_range(i < 2 ? 1 : 100, i < 2 ? 3650 : 500000, i < 2 ? 1 : 100);
+      double minimum = i == 5 ? 16 : (i == 2 || i == 3 ? 100 : 1);
+      double maximum = i == 5 ? 8192 : (i == 2 || i == 3 ? 500000 : 3650);
+      spins[i] = gtk_spin_button_new_with_range(minimum, maximum, i == 2 || i == 3 ? 100 : 1);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(spins[i]), values[i]);
       gtk_grid_attach(GTK_GRID(grid), label, 0, i, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), spins[i], 1, i, 1, 1);
    }
-   GtkWidget *note = gtk_label_new("Raw logging stays opt-in. Retention runs periodically in the "
-                                   "background; this does not transmit or upload station data.");
+   GtkWidget *note = gtk_label_new("The separate spots.sqlite3 persists across restarts and upgrades. "
+                                   "Size limit is a soft target; SQLite may need VACUUM to reclaim file space. "
+                                   "Cleanup never deletes callsign notes or QSOs. Raw logging stays opt-in.");
    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
    gtk_label_set_xalign(GTK_LABEL(note), 0);
-   gtk_grid_attach(GTK_GRID(grid), note, 0, 4, 2, 1);
+   gtk_grid_attach(GTK_GRID(grid), note, 0, 6, 2, 1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))), grid, TRUE, TRUE, 0);
    gtk_widget_show_all(dlg);
    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
@@ -5717,6 +5721,8 @@ static void map_history_clicked(GtkButton *button, gpointer unused) {
       changed.raw_days = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(spins[1]));
       changed.spots_max_rows = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(spins[2]));
       changed.raw_max_rows = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(spins[3]));
+      changed.observations_days = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(spins[4]));
+      changed.max_db_mib = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(spins[5]));
       if (rr_map_retention_set(&map_view.store, &changed)) {
          retention_schedule(NULL);
       }
@@ -7028,12 +7034,12 @@ void rr_gtk_map_show(void) {
    g_signal_connect(lookup, "clicked", G_CALLBACK(map_lookup_grid_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(options), lookup, FALSE, FALSE, 1);
    GtkWidget *history = gtk_button_new_with_label("History");
-   gtk_widget_set_tooltip_text(history, "Configure retention of session-only APRS and decoder history");
+   gtk_widget_set_tooltip_text(history, "Configure persistent spots.sqlite3 retention, size, and recent decode history");
    g_signal_connect(history, "clicked", G_CALLBACK(map_history_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(options), history, FALSE, FALSE, 1);
    GtkWidget *clear_decodes = gtk_button_new_with_label("Clear Decodes");
    gtk_widget_set_tooltip_text(clear_decodes,
-      "Clear this session's decoded markers, APRS trails and recent-decodes feed without disconnecting the SDR");
+      "Clear stored decoded markers, APRS trails and recent-decodes feed without disconnecting the SDR");
    g_signal_connect(clear_decodes, "clicked",
                     G_CALLBACK(map_clear_decodes_clicked), v);
    gtk_box_pack_start(GTK_BOX(options), clear_decodes, FALSE, FALSE, 1);
@@ -7116,7 +7122,7 @@ void rr_gtk_map_show(void) {
    gtk_box_pack_start(GTK_BOX(decodes_page), hide, FALSE, FALSE, 0);
    GtkWidget *log = gtk_check_button_new_with_label("Log all decodes");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(log), rr_map_log_all_decodes(&v->store));
-   gtk_widget_set_tooltip_text(log, "Full decode log for this session only (not persisted)");
+   gtk_widget_set_tooltip_text(log, "Full raw decoder logging (opt-in, stored in spots.sqlite3)");
    g_signal_connect(log, "toggled", G_CALLBACK(log_toggled), NULL);
    gtk_box_pack_start(GTK_BOX(decodes_page), log, FALSE, FALSE, 0);
    GtkWidget *utc_time=gtk_check_button_new_with_label("Use UTC time");
