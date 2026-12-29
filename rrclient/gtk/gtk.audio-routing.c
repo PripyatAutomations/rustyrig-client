@@ -23226,6 +23226,10 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       routing_block_assign_page("local.ui.ptt", rr_logic_canvas_get_page());
       onair_save();
       routing_graph_select("local.ui.ptt", TRUE);
+   } else if (!strcmp(kind,"control:slew")) {
+      routing_create_position_logic();
+      rr_logic_canvas_add_slew();
+      routing_create_select_logic();
    } else if (g_str_has_prefix(kind, "timer:")) {
       const char *name = kind + 6;
       const char *modes[] = {"duration", "delay", "repeat", "daily", "solar"};
@@ -23769,6 +23773,7 @@ static GtkWidget *routing_add_menu_items(void) {
       g_free(action);
    }
    routing_add_subitem(controls, "Numeric Value", "numeric");
+   routing_add_subitem(controls,"Slew Limiter (CV)","control:slew");
    /* Timer blocks are global control graph sources; keep the palette visible
     * at the Add root instead of burying them in generic widgets. */
    GtkWidget *timers = routing_add_category(menu, "Timers");
