@@ -121,6 +121,7 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `librustyrig` `a809c99e`: regression for paired Remote Trunk MESSAGE IN/OUT socket isolation (no accidental loop into outbound stream). Awaiting test execution.
 - 2026-12-29: `librustyrig` `3f3d0866`: only a configured Remote Trunk can transition active; `9108306e`: graph wiring persists across inactive/reconnect and resumes deliveries, regression coverage.
 - 2026-12-29: `librustyrig` `9b19a44f`: malformed RPC wire frames preserve the previous decoded value (negative tests).
 - 2026-12-29: `librustyrig` `32cdce86` + `b1d0a203`: validate RPC method buffer before service registry lookup, preventing out-of-bounds string reads from malformed in-memory messages. Regression test included.
