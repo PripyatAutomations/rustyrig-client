@@ -1934,6 +1934,16 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                cairo_line_to(cr,x1+shift,y1);
             }
             cairo_stroke(cr);
+            /* Match the receiving-source pin and the decoded spot with
+             * the same outline, preserving the spot's mode/band glyph. */
+            cairo_set_line_width(cr,1.8);
+            for(int tile=-2;tile<=2;tile++) {
+               const double sx=x1+tile*period;
+               if(sx< -12.||sx>w+12.||y1< -12.||y1>h+12.)continue;
+               cairo_new_path(cr);
+               cairo_arc(cr,sx,y1,8.*v->marker_scale,0.,2.*M_PI);
+               cairo_stroke(cr);
+            }
             cairo_restore(cr);
             drawn++;
          }
