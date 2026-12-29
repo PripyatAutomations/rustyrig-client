@@ -1568,6 +1568,16 @@ gboolean rr_logic_gate_pcm_bind(const char *gate_id, const char *source) {
    /* Do not create an implicit cross-page cable or producer self-loop. */
    if (*source && rr_logic_find(source) &&
        rr_logic_page_of(source)!=rr_logic_page_of(gate_id)) return FALSE;
+   /* Reject any cycle, not just A -> A. The PCM publisher is synchronous
+    * and a cycle would recurse indefinitely through fanout. */
+   const char *upstream=source;
+   for(unsigned depth=0;*upstream && depth<=rr_logic_block_count;depth++) {
+      if(!strcmp(upstream,gate_id))return FALSE;
+      gate_view_t *parent=rr_logic_find(upstream);
+      if(!parent)break;
+      upstream=parent->pcm_source;
+   }
+   if(*upstream && rr_logic_find(upstream))return FALSE;
    g_strlcpy(b->pcm_source,source,sizeof(b->pcm_source));
    rr_logic_save();
    return TRUE;
