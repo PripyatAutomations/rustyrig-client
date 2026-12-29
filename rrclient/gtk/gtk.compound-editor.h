@@ -1644,6 +1644,7 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       {"New",G_CALLBACK(rr_gtk_compound_new),TRUE},
       {"Add Primitive",G_CALLBACK(rr_gtk_compound_add_native),TRUE},
       {"GStreamer Element",G_CALLBACK(rr_gtk_compound_add_gstreamer),TRUE},
+      {"LV2 Effect",G_CALLBACK(rr_gtk_compound_add_lv2),TRUE},
       {"Discover GStreamer Pins",G_CALLBACK(rr_gtk_compound_discover_pins),TRUE},
       {"Codec Defaults",G_CALLBACK(rr_gtk_compound_builtin_codecs),TRUE},
       {"Import Saved Codecs…",G_CALLBACK(rr_gtk_compound_import_codecs),TRUE},
@@ -1659,6 +1660,7 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       GtkWidget *b=gtk_button_new_with_label(controls[i].label);
       if(!strcmp(controls[i].label,"Add Primitive")) w->add_native_button=b;
       else if(!strcmp(controls[i].label,"GStreamer Element")) w->add_gst_button=b;
+      else if(!strcmp(controls[i].label,"LV2 Effect")) w->add_lv2_button=b;
       else if(!strcmp(controls[i].label,"Insert Complex Block")) w->insert_compound_button=b;
       else if(!strcmp(controls[i].label,"Expose Property")) w->expose_property_button=b;
       gtk_widget_set_sensitive(b,!controls[i].edit || writable);
