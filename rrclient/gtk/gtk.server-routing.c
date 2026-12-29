@@ -5176,6 +5176,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
             v->titles[n]=g_strdup(native_slew?"Slew Limiter":
                native_cv_source?"CV Source":message?
                local_source?"Message Source":"Message Sink":
+               definition && addon->label[0]?addon->label:
                definition?definition:addon->plugin_id);
          g_free(peer_short);
          /* Observe only committed graph intent. Do not represent a
@@ -12323,6 +12324,71 @@ static gboolean audio_place_trunk_avoid_overlap(void) {
    }
    return moved;
 }
+static void audio_ic_instance_label_menu(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"ic-instance");
+   if(!id || !audio_loaded || !audio_editable || !audio_document ||
+      *audio_pending_kind || !audio_lock_mine) return;
+   const rr_audio_route_addon_t *addon=NULL;
+   for(unsigned i=0;i<audio_document->addon_count;i++) {
+      const rr_audio_route_addon_t *node=&audio_document->addons[i];
+      if(!strcmp(node->id,id) &&
+         rr_audio_route_compound_instance_definition(node)) {
+         addon=node;break;
+      }
+   }
+   if(!addon) return;
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "IC Instance Label",owner,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *entry=gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(entry),95);
+   gtk_entry_set_text(GTK_ENTRY(entry),addon->label);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(
+      GTK_DIALOG(dialog))),entry,FALSE,FALSE,8);
+   gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   gboolean accepted=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),
+      audio_canvas)==GTK_RESPONSE_ACCEPT;
+   gchar *label=accepted?g_strdup(gtk_entry_get_text(GTK_ENTRY(entry))):NULL;
+   gtk_widget_destroy(dialog);
+   if(label && audio_loaded && audio_editable && audio_document &&
+      audio_lock_mine && !*audio_pending_kind) {
+      rr_audio_route_document_t *draft=g_memdup2(audio_document,
+         sizeof(*audio_document));
+      if(draft && rr_audio_route_compound_instance_set_label(draft,id,label)) {
+         audio_history_capture();
+         *audio_document=*draft;
+         audio_dirty=TRUE;
+         audio_history_capture();
+         audio_size_canvas();
+         audio_status_set("IC instance label updated; Apply pending.");
+      }
+      g_free(draft);
+   }
+   g_free(label);
+}
+static void audio_ic_instance_label_popup(GdkEventButton *event,
+   const char *id) {
+   if(!event || !id) return;
+   GtkWidget *menu=gtk_menu_new();
+   GtkWidget *rename=gtk_menu_item_new_with_label("Edit Instance Label…");
+   g_object_set_data_full(G_OBJECT(rename),"ic-instance",
+      g_strdup(id),g_free);
+   g_signal_connect(rename,"activate",
+      G_CALLBACK(audio_ic_instance_label_menu),NULL);
+   gtk_widget_set_sensitive(rename,
+      audio_loaded && audio_editable && audio_lock_mine &&
+      audio_document && !*audio_pending_kind);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),rename);
+   g_signal_connect_swapped(menu,"selection-done",
+      G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+}
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
    if (!audio_canvas_is_active(widget)) return FALSE;
@@ -12802,6 +12868,15 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN);
+         if(!is_message &&
+            rr_audio_route_compound_instance_definition(addon) &&
+            !hit.on_port && event->button==GDK_BUTTON_SECONDARY) {
+            char instance[sizeof(addon->id)];
+            g_strlcpy(instance,addon->id,sizeof(instance));
+            server_audio_view_clear(&v);
+            audio_ic_instance_label_popup(event,instance);
+            return TRUE;
+         }
          if(is_message) {
             if(!hit.on_port && event->button==GDK_BUTTON_PRIMARY &&
                event->type==GDK_2BUTTON_PRESS) {
