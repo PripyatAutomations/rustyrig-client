@@ -352,7 +352,7 @@ static void ic_aux_release_removed(const rr_compound_catalog_t *cat,
          (void)fwdsp_lv2_processor_cv(worker->process,b.node_id,
                                        b.port_id+3,0.);
       else if(old->signal==RR_SIGNAL_MIDI &&
-              !strcmp(b.port_id,"midi")) {
+              g_str_has_prefix(b.port_id,"midi:") && b.port_id[5]) {
          for(unsigned channel=0;channel<16;channel++) {
             const uint8_t release[]={0xB0|(uint8_t)channel,123,0};
             (void)fwdsp_lv2_processor_midi(worker->process,
@@ -885,7 +885,7 @@ static bool ic_native_aux_dispatch(const char *instance,unsigned page,
       if(signal==RR_SIGNAL_NUMBER && g_str_has_prefix(b.port_id,"cv:"))
          authorized|=fwdsp_lv2_processor_cv(worker->process,b.node_id,
                                              b.port_id+3,number);
-      else if(signal==RR_SIGNAL_MIDI && !strcmp(b.port_id,"midi"))
+      else if(signal==RR_SIGNAL_MIDI && g_str_has_prefix(b.port_id,"midi:") && b.port_id[5])
          authorized|=fwdsp_lv2_processor_midi(worker->process,b.node_id,
                                                midi,midi_length);
    }
