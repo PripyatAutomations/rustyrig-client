@@ -13,8 +13,22 @@ runtime state, and user-editable labels. Changing the outside label does
 not change the definition, its socket IDs, or any other placement.
 
 The shared GTK compound workbench now paints a single INSIDE connector
-instead of separate virtual inputs/outputs. Local catalog placements and
+instead of separate virtual inputs/outputs. Specialized typed pages also
+label their single master interface **INSIDE**, with unbound SPARE controls
+for creating public input and output pins. Local catalog placements and
 server document add-on placements both persist independent labels.
+
+**MESSAGE and RPC boundary:** the headless catalog accepts typed MESSAGE
+bindings (including RPC REQUEST/REPLY) on INSIDE and lowers their outside
+instances to explicit typed graph wires. Remote Routing's **Messages
+(Advanced)** menu now stages RPC Client and RPC Service add-on blocks
+with request/reply ports; their saved wiring projects into the shared
+MESSAGE graph. This is **not** a working RPC dispatch service: the host
+must authenticate each caller, check method-level authorization, reject
+expired requests, resolve the service registry, schedule dispatch outside
+the PCM thread, and bind actual mesh delivery before marking the block
+healthy. No remote call, TX/PTT or arbitrary script execution is granted
+by adding or wiring these blocks.
 The existing **Add → Special → Complex Block (IC)** menu is retained as
 the way to insert published definitions.
 
