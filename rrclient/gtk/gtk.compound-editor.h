@@ -1086,10 +1086,10 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
    gchar *node=rr_gtk_compound_ask(w,"Port","Primitive instance ID","filter0");
    if(!node) return;
    gchar *type=rr_gtk_compound_ask(w,"Port",
-      "Signal: 1 bool, 2 number/CV, 3 PCM, 4 serial, 5 spectrum, 6 text, 7 IQ, 8 real, 9 MIDI","3");
+      "Signal ID: 1 BOOL, 2 NUMBER/CV, 3 PCM, 4 SERIAL, 5 SPECTRUM, 6 STRING, 7 IQ, 8 REAL, 9 MIDI; 4097 MESSAGE/RPC. Other registered types use their numeric IDs.","3");
    char *end=NULL;
    unsigned long t=type?strtoul(type,&end,10):0;
-   gboolean ok=type && end && !*end && t>=1 && t<=9;
+   gboolean ok=type && end && !*end && t>=1 && t<=65535;
    gchar *port=rr_gtk_compound_ask(w,"Port",
       t==2 && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2?
         "Stable CV pin ID: cv:<LV2 port symbol>":
@@ -1097,28 +1097,28 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
         "Stable MIDI Atom input pin ID: midi":"Stable pin ID (existing PCM input edits mixing)",
       t==2?"cv:cutoff":t==9?"midi":t==3?"sink":"iq_in");
    gchar *rate=rr_gtk_compound_ask(w,"Port",
-      "Sample rate Hz (0 = unspecified for non-PCM signals)",
-      t==3?"48000":"0");
+      "Sample rate Hz (0 for event, scalar and message signals)",
+      t==3||t==7||t==8?"48000":"0");
    gchar *direction=rr_gtk_compound_ask(w,"Port","Direction: input or output","input");
    unsigned long hz=0;
    if(ok) {
       end=NULL;hz=rate?strtoul(rate,&end,10):0;
       ok=rate && end && !*end && hz<=192000;
-      if(ok && t!=3 && hz)ok=FALSE;
+      if(ok && t!=3 && t!=5 && t!=7 && t!=8 && hz)ok=FALSE;
    }
    gboolean output=direction && !strcmp(direction,"output");
    gboolean input=direction && !strcmp(direction,"input");
    gchar *mix=NULL;
-   if(ok && t==3 && input)mix=rr_gtk_compound_ask(w,"PCM Input",
-      "Allow multiple PCM producers to mix? yes/no","no");
+   if(ok && input)mix=rr_gtk_compound_ask(w,"Input Fan-In",
+      "Allow multiple same-type producers on this pin? yes/no (only if the execution backend supports combining this signal)","no");
    gboolean allow_mix=mix && !strcmp(mix,"yes");
    if(ok && port && (input || output) &&
       (!mix || allow_mix || !strcmp(mix,"no"))) {
       ok=rr_compound_graph_add_port(w->draft,node,port,(guint32)t,
                                     (guint32)hz,output,allow_mix);
-      /* Editing an existing PCM input must not delete/recreate its stable
-       * socket or incident cables. The core refuses unsafe unmix changes. */
-      if(!ok && t==3 && input)
+      /* Editing an input must not delete/recreate its stable socket
+       * or incident cables. The core refuses disabling an active join. */
+      if(!ok && input)
          ok=rr_compound_graph_set_input_mix(w->draft,node,port,allow_mix);
    } else ok=FALSE;
    g_free(mix);
