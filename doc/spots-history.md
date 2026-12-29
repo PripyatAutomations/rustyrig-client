@@ -24,9 +24,11 @@ dialog. Defaults: located spots 90 days/50,000 rows, raw decodes 14 days/
 25,000 rows, recent observations 7 days/5,000 rows, and a 256 MiB soft
 database budget. Age and row-count cleanup runs at startup and hourly.
 The soft budget deletes oldest expendable history first, never notes, QSOs
-or per-callsign summary records. A SQLite file may stay physically larger
-until VACUUM; the limit is not a hard filesystem quota, especially when
-protected records exceed the budget.
+or per-callsign summary records. The settings dialog shows the main SQLite
+file's allocated size (excluding WAL) and offers **Compact now** to run
+VACUUM and a WAL checkpoint on demand; this can pause the GTK UI briefly.
+The limit is not a hard filesystem quota, especially when protected records
+exceed the budget.
 
 **Callsign History** shows lifetime last-heard/CQ data for located spots,
 the operator's local notes and recent manually logged QSOs; it allows
