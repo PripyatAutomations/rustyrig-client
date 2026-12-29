@@ -55,7 +55,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
@@ -68,7 +68,8 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS earthquakes M2.5+",
    "Sea surface temperature (NOAA CoastWatch)", "Sea temperature stations (NOAA NDBC)",
    "Land air temperature (GFS field + METAR stations)", "Weather condition icons (METAR)",
-   "METAR wind directions", "METAR station temperatures"
+   "METAR wind directions", "METAR station temperatures",
+   "POTA activators (Parks on the Air)"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
@@ -78,7 +79,7 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
-          id==MAP_SATELLITES;
+          id==MAP_SATELLITES || id==MAP_POTA;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -97,6 +98,7 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_PSKREPORTER: return 5;
    case MAP_MUF: return 30;
    case MAP_REPEATERS: return 1440;
+   case MAP_POTA: return 5;
    case MAP_SATELLITES: return 1; /* live ISS position; not TLE polling */
    default: return 0; /* computed locally or event-driven */
    }
@@ -114,6 +116,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_SEA_TEMP_POINTS: return 30;
    case MAP_LAND_TEMP: return 60;
    case MAP_REPEATERS: return 60;
+   case MAP_POTA: return 5;
    case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
@@ -8050,7 +8053,7 @@ static void map_layers_load(MapView *v) {
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
          i!=MAP_SEA_TEMP_GRADIENT && i!=MAP_SEA_TEMP_POINTS &&
          i!=MAP_LAND_TEMP && i!=MAP_WEATHER_ICONS &&
-         i!=MAP_ANTIPODE && map_layer_ready(i);
+         i!=MAP_ANTIPODE && i!=MAP_POTA && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
    }
@@ -8418,9 +8421,9 @@ static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
    case MAP_NEXRAD:case MAP_GOES_IR:case MAP_GLOBAL_IR:
    case MAP_SEA_TEMP_GRADIENT:case MAP_LAND_TEMP:
       for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++) {
-         if(map_wms_sources[i].layer!=id)continue;
+         if(map_wms_sources[i].map_id!=id)continue;
          m->source=map_wms_sources[i].title;
-         m->url=map_wms_sources[i].endpoint;
+         m->url=map_wms_sources[i].url;
          m->retrieved_at=v->wms_updated[i];
          m->last_attempt_at=v->wms_attempt[i];
          m->has_data=v->wms_surface[i]!=NULL;
