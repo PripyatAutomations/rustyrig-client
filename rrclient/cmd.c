@@ -326,6 +326,8 @@ client_cmd_t client_cmds[] = {
     .max_args = 2,
     .desc = "GPS services: LIST | SUBSCRIBE <rig|station> | UNSUBSCRIBE <rig|station>"},
    {.cmd = "grid", .help_section = "Radio and discovery", .cb = cmd_grid, .max_args = 1, .desc = "Look up a grid square or coordinates"},
+   {.cmd = "prefix", .help_section = "Radio and discovery", .cb = cmd_prefix,
+    .max_args = 7, .desc = "Offline DXCC prefix/country rules: /prefix CALLSIGN or /prefix COUNTRY"},
    {.cmd = "dcc",
     .help_section = "Chat and rooms",
     .cb = cmd_dcc,
