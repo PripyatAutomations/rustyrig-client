@@ -110,6 +110,16 @@ static void logic_module_bind(rr_control_graph_t *graph) {
    rr_control_graph_set_gate_processor(graph,logic_module_eval,
                                         (void *)&logic_module_api);
 }
+#define LOGIC_STORE "audio.graph.control.v2"
+gate_view_t rr_logic_blocks[MAX_UI_GATES];
+wire_view_t rr_logic_wires[MAX_UI_WIRES];
+unsigned rr_logic_block_count, rr_logic_wire_count;
+static unsigned rr_logic_serial;
+rr_control_graph_t *rr_logic_model;
+/* The mutable editor and its transaction drafts never cross into PCM or
+ * media callbacks. Publish a complete evaluator after each committed edit;
+ * live source changes and readers use only this protected runtime copy. */
+G_LOCK_DEFINE_STATIC(logic_runtime);
 /* Media callbacks never borrow a plugin function pointer past the
  * published generation barrier. The lock drains current callbacks before
  * a module reload retires its lease, and no GTK state is read here. */
@@ -138,16 +148,7 @@ bool rr_logic_signal_process(const char *gate_id,
     G_UNLOCK(logic_runtime);
     return ok;
 }
-#define LOGIC_STORE "audio.graph.control.v2"
-gate_view_t rr_logic_blocks[MAX_UI_GATES];
-wire_view_t rr_logic_wires[MAX_UI_WIRES];
-unsigned rr_logic_block_count, rr_logic_wire_count;
-static unsigned rr_logic_serial;
-rr_control_graph_t *rr_logic_model;
-/* The mutable editor and its transaction drafts never cross into PCM or
- * media callbacks. Publish a complete evaluator after each committed edit;
- * live source changes and readers use only this protected runtime copy. */
-G_LOCK_DEFINE_STATIC(logic_runtime);
+
 static rr_control_graph_t *logic_runtime_graph;
 /* Headless timer module instances: graph IDs, scheduler sources, solar
  * calculations and displayed state remain host-owned. No GTK dependency. */
