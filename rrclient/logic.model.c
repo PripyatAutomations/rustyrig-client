@@ -1039,7 +1039,12 @@ static gboolean logic_wire_remove_raw(unsigned i) {
    }
    wire_view_t w = rr_logic_wires[i];
    gate_view_t *target = rr_logic_find(w.to);
-   if (!(target && target->sign) && !rr_control_graph_disconnect(rr_logic_model, w.from, w.to, w.pin)) {
+   if (target && target->slew) {
+      if(!logic_slew_graph ||
+         !rrpb_slew_graph_connect(logic_slew_graph,w.to,""))return FALSE;
+      rr_control_graph_source_set_voltage(rr_logic_model,w.to,false,0.);
+   } else if (!(target && target->sign) &&
+              !rr_control_graph_disconnect(rr_logic_model,w.from,w.to,w.pin)) {
       return FALSE;
    }
    memmove(&rr_logic_wires[i], &rr_logic_wires[i + 1], (rr_logic_wire_count - i - 1) * sizeof(rr_logic_wires[0]));
@@ -1047,7 +1052,7 @@ static gboolean logic_wire_remove_raw(unsigned i) {
    return TRUE;
 }
 static gboolean logic_gate_block(const gate_view_t *b) {
-   return b && !b->sign && !b->timer;
+   return b && !b->sign && !b->timer && !b->slew;
 }
 static gboolean logic_wire_attached(const wire_view_t *w, const char *id) {
    char parent[RR_CONTROL_NAME_LEN];
@@ -1541,6 +1546,11 @@ gboolean rr_logic_connect(const char *src, const char *dst, unsigned pin, gboole
             return FALSE;
          }
       }
+   } else if(target->slew) {
+      if(pin || !logic_slew_graph || !strcmp(src,dst))return FALSE;
+      for(unsigned i=0;i<rr_logic_wire_count;i++)
+         if(!strcmp(rr_logic_wires[i].to,dst))return FALSE;
+      if(!rrpb_slew_graph_connect(logic_slew_graph,dst,src))return FALSE;
    } else if (!rr_control_graph_connect(rr_logic_model, src, dst, pin)) {
       return FALSE;
    }
@@ -1967,7 +1977,11 @@ gboolean rr_logic_remove(const char *id) {
    if (b->timer && b->timer_mode >= 4 && b->timer_mode <= 6) {
       logic_solar_sources(id, false);
    }
-   if (!b->sign && !(b->constant ? rr_control_graph_source_remove(rr_logic_model, id) : rr_control_graph_gate_remove(rr_logic_model, id))) {
+   if (b->slew && logic_slew_graph)
+      rrpb_slew_graph_remove(logic_slew_graph,id);
+   if (!b->sign && !((b->constant || b->slew) ?
+         rr_control_graph_source_remove(rr_logic_model, id) :
+         rr_control_graph_gate_remove(rr_logic_model, id))) {
       return FALSE;
    }
    unsigned index = (unsigned)(b - rr_logic_blocks);
