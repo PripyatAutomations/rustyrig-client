@@ -10284,6 +10284,21 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->channels = 2;
             node->sample_format = RR_PCM_S16LE;
          }
+         if (g_str_has_prefix(node->id,"gate.") && rr_logic_find(node->id)) {
+            rr_pcm_stream_format_t fmt={0};
+            rr_audio_engine_t *owner=audio_stream_engine(node->id);
+            const gboolean ready=owner &&
+               rr_audio_engine_stream_format(owner,node->id,&fmt) &&
+               (fmt.sample_rate_hz==16000 || fmt.sample_rate_hz==44100 ||
+                fmt.sample_rate_hz==48000);
+            node->pcm_output=ready;
+            node->rate_hz=ready ? fmt.sample_rate_hz : 0;
+            node->downstream_rate_hz=node->rate_hz;
+            node->channels=ready ? fmt.channels : 1;
+            node->sample_format=RR_PCM_S16LE;
+            node->read_only=FALSE;
+            continue;
+         }
          node->pcm_output = !strcmp(node->id,"local.dsp0.mic.lq") ||
                             !strcmp(node->id,"local.dsp0.mic.hq") ||
                             (node->type == RR_AG_PROCESSOR &&
