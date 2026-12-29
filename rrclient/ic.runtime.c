@@ -7,6 +7,7 @@
 #include <rrclient/database.h>
 #include <libfwdspmgr/fwdsp-mgr.h>
 #include <libfwdspmgr/compound.recipe.h>
+#include <libfwdspmgr/lv2.recipe.h>
 #include <librustyrig/compound.graph.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
@@ -314,8 +315,13 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
             continue; /* GNU Radio needs a different execution backend. */
          char error[160]={0};
          unsigned rate=0;
-         char *pipeline=rr_pipeline_compound_gst_compile(cat,node.definition_id,
-                                                        &rate,error,sizeof(error));
+         const gboolean native_lv2=
+            rr_compound_graph_page_type(definition)==RR_COMPOUND_PAGE_LV2;
+         char *pipeline=native_lv2?
+            rr_pipeline_compound_lv2_compile(cat,node.definition_id,
+                                             &rate,error,sizeof(error)):
+            rr_pipeline_compound_gst_compile(cat,node.definition_id,
+                                             &rate,error,sizeof(error));
          if(!pipeline) {
             Log(LOG_WARN,"ic.local","Cannot compile %s: %s",node.instance_id,
                 *error?error:"unsupported GStreamer IC schematic");
@@ -370,8 +376,10 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                if(!w->last_attempt ||
                   now-w->last_attempt>=15*G_TIME_SPAN_SECOND) {
                   w->last_attempt=now;
-                  if(fwdsp_audio_native_processor_start(w->process,pipeline,
-                                                        ic_output,NULL)) {
+                  if((native_lv2?
+                      fwdsp_lv2_processor_start(w->process,pipeline,ic_output,NULL):
+                      fwdsp_audio_native_processor_start(w->process,pipeline,
+                                                         ic_output,NULL))) {
                      w->launched=now;
                      /* A live appsrc may need a buffer to complete the
                       * asynchronous PLAYING transition. Do not wait for
@@ -614,8 +622,13 @@ bool rrclient_ic_runtime_set_property(const char *instance,unsigned page,
    if(placed && definition &&
       rr_compound_catalog_revision(catalog,worker->definition)==worker->revision) {
       unsigned rate=0;
-      char *pipeline=rr_pipeline_compound_gst_compile(catalog,worker->definition,
-                                                     &rate,NULL,0);
+      const gboolean native_lv2=
+         rr_compound_graph_page_type(definition)==RR_COMPOUND_PAGE_LV2;
+      char *pipeline=native_lv2?
+         rr_pipeline_compound_lv2_compile(catalog,worker->definition,
+                                          &rate,NULL,0):
+         rr_pipeline_compound_gst_compile(catalog,worker->definition,
+                                          &rate,NULL,0);
       gchar *fingerprint=pipeline?
          g_compute_checksum_for_string(G_CHECKSUM_SHA256,pipeline,-1):NULL;
       if(pipeline && fingerprint && rate==worker->rate &&
