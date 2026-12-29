@@ -7040,7 +7040,7 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_tooltip_text(lookup, "Drop a persistent marker at the Maidenhead grid center and view nearby place details");
    g_signal_connect(lookup, "clicked", G_CALLBACK(map_lookup_grid_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(options), lookup, FALSE, FALSE, 1);
-   GtkWidget *history = gtk_button_new_with_label("History");
+   GtkWidget *history = gtk_button_new_with_label("Spots DB");
    gtk_widget_set_tooltip_text(history, "Configure persistent spots.sqlite3 retention, size, and recent decode history");
    g_signal_connect(history, "clicked", G_CALLBACK(map_history_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(options), history, FALSE, FALSE, 1);
