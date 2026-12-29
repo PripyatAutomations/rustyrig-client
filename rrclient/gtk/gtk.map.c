@@ -276,13 +276,14 @@ static double map_font_dpi_boost(GtkWidget *widget) {
    const double ratio=dpi>0?(double)dpi/(1024.*96.):1.;
    return CLAMP(MAX(ratio,gtk_widget_get_scale_factor(widget)>1?1.2:1.),1.,1.8);
 }
+/* The recent-decodes feed is a compact text pane, not a geographic
+ * label. Its font must not inherit the map label slider or the extra Cairo
+ * HiDPI boost: GTK/Pango already convert point sizes to scaled text. */
 static void map_decode_font_apply(MapView *v,gboolean attach) {
    if(!v->decodes_view)return;
    if(!v->decode_css)v->decode_css=gtk_css_provider_new();
-   char css[128];
-   const guint pct=(guint)lround(100.*CLAMP(v->label_scale, .75, 2.50)*MAX(1.,v->font_boost));
-   g_snprintf(css,sizeof(css),"textview { font-size: %u%%; }",pct);
-   gtk_css_provider_load_from_data(v->decode_css,css,-1,NULL);
+   gtk_css_provider_load_from_data(v->decode_css,
+      "textview { font-size: 9pt; }",-1,NULL);
    if(attach)gtk_style_context_add_provider(gtk_widget_get_style_context(v->decodes_view),
       GTK_STYLE_PROVIDER(v->decode_css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
