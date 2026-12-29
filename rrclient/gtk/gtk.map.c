@@ -1687,8 +1687,10 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             plotted++;
             int64_t received = sqlite3_column_int64(q, 4);
             double age = (double)MAX((int64_t)0, now - received);
-            /* Keep marker/label sizes constant: aging changes opacity only.
-             * 12-hour e-fold; old history stays faintly visible. */
+            /* Fresh decodes are easier to spot; size and opacity ease
+             * toward a small, faint historical marker as they age. */
+            double freshness=exp(-age / (6. * 3600.));
+            double marker_age_scale=.70 + .90*freshness;
             double opacity = .13 + .87 * exp(-age / (12. * 3600.));
             guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
             const guint rank=map_watch_rank(v,call,mode,frequency,
@@ -1707,14 +1709,14 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                cairo_arc(cr,x,y,10.0*v->marker_scale,0.,2.*M_PI);
                cairo_fill(cr);
                map_source(cr,marker_color,opacity);
-               cairo_set_line_width(cr,2.4*v->marker_scale);
+               cairo_set_line_width(cr,2.4*v->marker_scale*marker_age_scale);
                cairo_new_path(cr);
                cairo_arc(cr,x,y,8.2*v->marker_scale,0.,2.*M_PI);
                cairo_stroke(cr);
                cairo_restore(cr);
             }
             map_source(cr,rank?marker_color:map_band_color(v,frequency),opacity);
-            map_marker(cr,marker_shape,x,y,(rank?5.4:4.8)*v->marker_scale);
+            map_marker(cr,marker_shape,x,y,(rank?5.4:4.8)*v->marker_scale*marker_age_scale);
             /* Small PSKReporter-style badges only at useful zoom, bounded
              * by both viewport area and collision checks. Decoder sync_score
              * is deliberately NOT used as SNR. */
