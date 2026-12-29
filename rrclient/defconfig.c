@@ -242,6 +242,7 @@ defconfig_t defcfg[] = {
 #endif // _WIN32
    {"units.distance", "miles", "Preferred distance units: miles or metric (kilometers/meters)"},
    {"units.temperature", "fahrenheit", "Preferred temperature units: fahrenheit or celsius; applies to future weather views"},
+   {"callsign.prefix-database", "/usr/share/hamradio-files/cty.dat", "Offline DXCC/prefix rules (Debian hamradio-files CTY.DAT)"},
    {"theme", "Stock", "Selected named theme (Stock uses built-in defaults)"},
 #if defined(_WIN32)
    {"theme.font.ui", "Segoe UI 11", "Application controls and menu font", DEFCONFIG_STRING, NULL},
