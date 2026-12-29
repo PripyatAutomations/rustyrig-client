@@ -9455,16 +9455,17 @@ static void audio_add_message(GtkMenuItem *item,gpointer user) {
    (void)item;
    guint kind=GPOINTER_TO_UINT(user);
    if(!audio_document || !audio_editable || !audio_lock_request_for_edit() ||
-      kind<1u || kind>5u || audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS)
+      kind<1u || kind>7u || audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS)
       return;
    const char *plugins[]={
       RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN,
       RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN,
-      RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN
+      RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN,
+      RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN,RR_AUDIO_ROUTE_SLEW_PLUGIN
    };
    const char *prefix[]={
       "message.source","message.sink","message.remote_in","message.remote_out",
-      "message.remote_pair"
+      "message.remote_pair","cv.source","slew"
    };
    rr_audio_route_addon_t node={0};
    g_strlcpy(node.plugin_id,plugins[kind-1u],sizeof(node.plugin_id));
@@ -9476,7 +9477,9 @@ static void audio_add_message(GtkMenuItem *item,gpointer user) {
       if(!taken)break;
       node.id[0]=0;
    }
-   if(!node.id[0] || (kind>2u && !audio_message_settings(&node)))return;
+   if(kind==7u)g_strlcpy(node.state,"500|500",sizeof(node.state));
+   if(!node.id[0] ||
+      (kind>=3u && kind<=5u && !audio_message_settings(&node)))return;
    node.x=audio_add_at_cursor?MAX(0.,audio_add_x):120.;
    node.y=audio_add_at_cursor?MAX(0.,audio_add_y):120.;
    rr_audio_route_document_t *before=g_memdup2(audio_document,sizeof(*audio_document));
@@ -9562,6 +9565,11 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(gpio, "Transistor", G_CALLBACK(srvgpio_add_menu), (gpointer) "transistor");
    rr_gtk_graph_menu_item(gpio, "MOSFET", G_CALLBACK(srvgpio_add_menu), (gpointer) "mosfet");
    rr_gtk_graph_menu_item(gpio, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
+   GtkWidget *cv=rr_gtk_graph_menu_category(menu,"Controls");
+   rr_gtk_graph_menu_item(cv,"CV Source (script-controlled)",
+      G_CALLBACK(audio_add_message),GUINT_TO_POINTER(6u));
+   rr_gtk_graph_menu_item(cv,"Slew Limiter (CV)",
+      G_CALLBACK(audio_add_message),GUINT_TO_POINTER(7u));
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Remote Trunk Pair (MESSAGE)…",
       G_CALLBACK(audio_add_message),GUINT_TO_POINTER(5u));
@@ -12529,7 +12537,9 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN) ||
-            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN);
          if(is_message) {
             if(!hit.on_port && event->button==GDK_BUTTON_PRIMARY &&
                event->type==GDK_2BUTTON_PRESS) {
