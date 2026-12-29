@@ -16,25 +16,32 @@ This is an intentional architecture refinement, **not** a compatibility
 requirement. Small-scale prerelease development should refine the schema
 rather than retain alternate legacy execution paths indefinitely.
 
-The native LV2 editor currently accepts a canonical URI and requires an
-explicit 16/44.1/48 kHz PCM rate. Installed URIs can be listed with
-`rrlv2dsp --list` (normally installed alongside `fwdsp`). This initial
-native worker runs up to **16 mono effects in an explicit DAG per IC**,
-with up to 64 PCM edges and one public PCM IN/OUT. Fan-out is supported,
-and joins require the destination's existing PCM input to opt into mixing
-(use **Add Pin** on an existing input to edit its mixing policy without
-deleting wires). The compiler follows actual graph wires, not placement
-order, and rejects cycles, disconnected effects and unsupported clocks.
+**All supported patchbay wire types can exist inside these pages**, and
+none can cross the page boundary except through the one public **INSIDE**
+connector. An instance of an IC gets its own private block wiring, plugin
+state and subprocess identity; two placements of the same definition do
+not share running signals. The graph editor accepts BOOL, NUMBER/CV, PCM,
+SERIAL, SPECTRUM, STRING, IQ, REAL, MIDI, MESSAGE/RPC and registered
+additional signal IDs. It checks type and clocks rather than forcing
+non-PCM signals into audio.
 
-Native LV2 `NUMBER` input pins named `cv:<LV2 port symbol>` feed
-block-held float CVPort buffers. Typed `MIDI` input pins named `midi`
-feed bounded MIDI Atom event queues with independent per-effect IDs.
-Create these with **Add Pin**, then **Expose Pin** on the INSIDE interface.
-The core has explicit dispatch APIs for those public pins. Automatic
-MIDI device/CV graph-wire subscriptions, inter-effect CV/MIDI cables,
-sample-accurate event timestamps, stereo, native plugin discovery in
-the UI, and server-side worker activation remain unfinished.
-Unsupported plugins fail before READY; no hidden GStreamer fallback occurs.
+Native LV2 pages compile to one `rrlv2dsp` subprocess per placed IC.
+The current **v4** native worker runs a bounded DAG of mono LV2 effects
+with PCM fan-out, explicitly enabled joins, and internal type-safe CV
+and MIDI wires. CV ports use `cv:<LV2 symbol>` and Atom MIDI ports use
+`midi:<LV2 symbol>`, allowing MIDI inputs and outputs on the same effect.
+Internal CV and MIDI edges are scheduled within the same private instance.
+The compiler follows actual wires, not editor placement order, and
+rejects execution cycles and unsupported plugin port contracts.
+
+**Valid graph wiring is not the same as runtime backend support.**
+The native host still requires a mono PCM input/output execution path.
+Other typed signals may be wired and exposed by INSIDE, but their
+subprocess transport or execution adapter must exist before they can be
+activated. Public CV/MIDI *inputs* are connected below; public CV/MIDI
+*outputs*, synth-only nodes, sample-accurate MIDI, stereo, generic
+MESSAGE/RPC and other typed runtime dispatch remain outstanding.
+Unsupported configurations fail explicitly, without hidden conversions.
 
 ### Connecting CV and MIDI to a placed native LV2 IC
 
@@ -44,7 +51,7 @@ name may address a private LV2 effect.
 
 1. On the **native LV2 definition page**, use **Add Pin** to declare the
    effect's NUMBER input as `cv:<LV2 port symbol>` and MIDI input as
-   `midi` (both rate 0). Use **Expose Pin** to publish those under
+   `midi:<actual Atom input symbol>` (both rate 0). Use **Expose Pin** to publish those under
    stable external names such as `CUTOFF` and `NOTES`.
 2. On the outer **Routing** page, place an IC instance of that definition.
    Use **Add → Routing → Numeric CV Source…** to name an **existing**
@@ -66,8 +73,9 @@ The control path is rate independent of PCM: it does not make implicit audio
 wires, change clocks, or grant TX/PTT. A missing CV producer sends a neutral
 zero; deleting a saved CV/MIDI route releases the old value/notes when the
 worker still exists, and disconnecting a MIDI device sends All Notes Off.
-Events are **block-timed**, not sample-accurately timestamped; full
-inter-effect CV/MIDI edges, MIDI outputs, instrument/synth pages without
+Events are **block-timed**, not sample-accurately timestamped.
+Private inter-effect CV/MIDI wiring now executes within the worker;
+publishing auxiliary outputs through INSIDE, instrument/synth pages without
 PCM input, server-side execution and actual device/audio testing remain
 open.
 
