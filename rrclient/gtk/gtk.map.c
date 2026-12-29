@@ -4442,7 +4442,11 @@ static void map_filters_popup_size(GtkWidget *popover,gpointer scroll_widget) {
    GdkRectangle work={0,0,800,700};
    if(monitor)gdk_monitor_get_workarea(monitor,&work);
    const gint width=MIN(MAX(240,work.width-48),root?280:440);
-   const gint height=MIN(MAX(170,work.height-120),root?250:510);
+   const gint desired_height=root?230:
+      !strcmp(page,"layers")?510:
+      !strcmp(page,"appearance")?270:
+      !strcmp(page,"data")?240:230;
+   const gint height=MIN(MAX(170,work.height-120),desired_height);
    /* Fixed logical popup width prevents GTK from making its scroller as
     * wide as all the layer controls' minimum requisitions. */
    gtk_widget_set_size_request(scroll,width,height);
@@ -4461,8 +4465,8 @@ static void map_settings_popup_show(GtkWidget *popover,gpointer scroll) {
    map_filters_popup_size(popover,scroll);
 }
 static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
-   (void)button;
    GtkWidget *popover=GTK_WIDGET(user);
+   gtk_popover_set_relative_to(GTK_POPOVER(popover),GTK_WIDGET(button));
    GtkWidget *scroll=gtk_bin_get_child(GTK_BIN(popover));
    GtkStack *stack=scroll ?
       g_object_get_data(G_OBJECT(scroll),"map-settings-stack") : NULL;
@@ -4472,6 +4476,12 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    gtk_popover_popup(GTK_POPOVER(popover));
    if(stack)gtk_stack_set_visible_child_name(stack,"layers");
    if(scroll)map_filters_popup_size(popover,scroll);
+}
+static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *event,
+                                          gpointer user) {
+   (void)event;
+   gtk_popover_set_relative_to(GTK_POPOVER(user),button);
+   return FALSE;
 }
 /* Tiny embedded legend/key pictogram, independent of icon theme and SVG
  * loader availability: three colored spots with their legend strokes. */
@@ -4708,6 +4718,8 @@ void rr_gtk_map_show(void) {
    map_filters_popup_size(filters_popover,filters_scroll);
    gtk_widget_show_all(filters_scroll);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(filters_button), filters_popover);
+   g_signal_connect(filters_button,"button-press-event",
+      G_CALLBACK(map_settings_button_press),filters_popover);
    gtk_box_pack_end(GTK_BOX(options), filters_button, FALSE, FALSE, 1);
    GtkWidget *layers_shortcut=gtk_button_new_with_label("Layers");
    gtk_widget_set_tooltip_text(layers_shortcut,
