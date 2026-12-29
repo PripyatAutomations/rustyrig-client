@@ -647,6 +647,9 @@ static MapShape map_mode_shape(const char *mode) {
  * routine is used for both map spots and the legend on every platform. */
 static void map_marker(cairo_t *cr, MapShape shape, double x, double y, double radius) {
    cairo_save(cr);
+   /* cairo_arc joins the current point unless the path is reset. Never
+    * connect a marker to an earlier label, circle or map annotation. */
+   cairo_new_path(cr);
    if (shape == MAP_SHAPE_CIRCLE) {
       cairo_arc(cr, x, y, radius, 0, 2 * M_PI);
    } else if (shape == MAP_SHAPE_SQUARE) {
@@ -2294,6 +2297,7 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
       if (gdk_rgba_parse(&color, map_band_colors[i].hex)) {
          cairo_set_source_rgba(cr, color.red, color.green, color.blue, 1.);
       }
+      cairo_new_path(cr);
       cairo_arc(cr, px + 5., py - 4., 4., 0, 2 * M_PI);
       cairo_fill(cr);
       cairo_set_source_rgb(cr, 1., 1., 1.);
@@ -2325,6 +2329,9 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
       GdkRGBA col=i?own:watch;
       cairo_set_source_rgb(cr,col.red,col.green,col.blue);
       cairo_set_line_width(cr,2.);
+      /* Isolate each ring: otherwise Cairo draws a diagonal from the
+       * preceding text label's current point to this arc. */
+      cairo_new_path(cr);
       cairo_arc(cr,px,marks_y-3.,7.,0.,2.*M_PI);
       cairo_stroke(cr);
       cairo_move_to(cr,px+11.,marks_y);
