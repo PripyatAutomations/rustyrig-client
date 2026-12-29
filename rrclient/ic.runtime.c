@@ -32,7 +32,7 @@ typedef struct {
    gboolean wanted, ready;
 } ic_worker_t;
 typedef struct {
-   char source[96], target[96];
+   char source[96], source_pin[64], target[96];
    char worker[80];
    unsigned rate;
    gboolean to_worker;
@@ -178,6 +178,21 @@ static gboolean ic_native_port(const rr_compound_graph_t *root,
          !strcmp(port.node_id,node) && !strcmp(port.port_id,pin) &&
          port.output==output && port.signal_type==3 &&
          port.rate_hz==rate) return TRUE;
+   }
+   return FALSE;
+}
+static gboolean ic_worker_pcm_pin(const rr_compound_catalog_t *cat,
+                                   const ic_worker_t *worker,
+                                   const char *pin,gboolean output) {
+   if(!cat || !worker || !pin)return FALSE;
+   const rr_compound_graph_t *g=
+      rr_compound_catalog_graph(cat,worker->definition);
+   for(size_t i=0;g && i<rr_compound_graph_interface_count(g);i++) {
+      rr_compound_interface_view_t p={0};
+      if(rr_compound_graph_interface_at(g,i,&p) &&
+         p.output==output && p.signal_type==RR_SIGNAL_PCM &&
+         (!p.rate_hz || p.rate_hz==worker->rate) &&
+         !strcmp(p.id,pin))return TRUE;
    }
    return FALSE;
 }
@@ -718,7 +733,9 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          ic_worker_t *to=g_hash_table_lookup(ic_workers,to_id);
          const unsigned rate=from?from->rate:to?to->rate:0;
          if(!rate || (from && !from->ready) || (to && !to->ready) ||
-            (from && to && from->rate!=to->rate)) continue;
+            (from && to && from->rate!=to->rate) ||
+            (from && !ic_worker_pcm_pin(cat,from,wire.output,TRUE)) ||
+            (to && !ic_worker_pcm_pin(cat,to,wire.input,FALSE)))continue;
          if(!from && !ic_native_port(root,wire.source,wire.output,TRUE,rate))
             continue;
          if(!to && (!ic_sink_allowed(wire.target,rate) ||
@@ -727,6 +744,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          ic_route_t *r=&next[count++];
          g_strlcpy(r->source,from?from->process+5:wire.source,
                    sizeof(r->source));
+         g_strlcpy(r->source_pin,wire.output,sizeof(r->source_pin));
          g_strlcpy(r->target,wire.target,sizeof(r->target));
          r->to_worker=to!=NULL;
          r->rate=rate;
@@ -759,6 +777,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
       for(unsigned j=0;j<count;j++)
          if(!next[j].to_worker && old->rate==next[j].rate &&
             !strcmp(old->source,next[j].source) &&
+            !strcmp(old->source_pin,next[j].source_pin) &&
             !strcmp(old->target,next[j].target)) {
             still_wired=TRUE;
             break;
