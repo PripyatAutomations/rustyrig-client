@@ -809,6 +809,22 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    }
    rr_gtk_graph_typed_port_draw(cr, output_x(b), output_y(b), signal, TRUE);
    logic_status_light(cr, output_x(b) - 12., output_y(b), valid, high);
+   /* A normal logic gate also carries an independent typed DATA lane.
+    * The Boolean sockets above still drive the truth function; this pair
+    * routes complete PCM frames without interpreting individual samples. */
+   const double data_y=y+h-9.;
+   rr_gtk_graph_typed_port_draw(cr,x+4.,data_y,
+      RR_GTK_GRAPH_SIGNAL_AUDIO,FALSE);
+   rr_gtk_graph_typed_port_draw(cr,x+w-4.,data_y,
+      RR_GTK_GRAPH_SIGNAL_AUDIO,TRUE);
+   cairo_set_source_rgb(cr,.53,.85,.98);
+   cairo_set_font_size(cr,9.);
+   cairo_move_to(cr,x+12.,data_y-7.);
+   cairo_show_text(cr,"DATA IN");
+   cairo_text_extents(cr,"DATA OUT",&ext);
+   cairo_move_to(cr,x+w-12.-ext.width,data_y-7.);
+   cairo_show_text(cr,"DATA OUT");
+
    if (selected_cb && selected_cb(b->id, selected_user)) {
       cairo_set_source_rgba(cr, .20, .55, .93, .90);
       cairo_set_line_width(cr, 2.);
