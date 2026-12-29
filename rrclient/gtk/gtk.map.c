@@ -1737,12 +1737,15 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
       double x,y;
       project(v,station.longitude,station.latitude,width,height,&x,&y);
       if(x< -25. || x>width+25. || y< -25. || y>height+25.)continue;
-      cairo_arc(cr,x,y,3.8*map_marker_draw_scale(v),0.,2.*M_PI);
-      cairo_set_source_rgba(cr,.09,.68,.86,.87);
-      cairo_fill_preserve(cr);
-      cairo_set_source_rgba(cr,.07,.16,.23,.9);
-      cairo_set_line_width(cr,1.);
-      cairo_stroke(cr);
+      if(!v->layer_visible[MAP_LAND_TEMP]) {
+         cairo_new_path(cr);
+         cairo_arc(cr,x,y,3.8*map_marker_draw_scale(v),0.,2.*M_PI);
+         cairo_set_source_rgba(cr,.09,.68,.86,.87);
+         cairo_fill_preserve(cr);
+         cairo_set_source_rgba(cr,.07,.16,.23,.9);
+         cairo_set_line_width(cr,1.);
+         cairo_stroke(cr);
+      }
       /* METAR wind direction indicates where the wind comes FROM.
        * Draw a small arrow pointed downwind; missing direction (VRB)
        * remains a dot rather than an invented bearing. */
@@ -1763,7 +1766,7 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
          cairo_close_path(cr);
          cairo_fill(cr);
       }
-      if(v->zoom<2.5)continue;
+      if(v->zoom<2.5 || v->layer_visible[MAP_LAND_TEMP])continue;
       cairo_set_source_rgba(cr,.94,.97,.99,.95);
       cairo_set_font_size(cr,map_label_font(v,9.));
       cairo_move_to(cr,x+6,y-4);
@@ -2418,6 +2421,83 @@ static void map_sea_points_draw(MapView *v,cairo_t *cr,int w,int h) {
    }
    cairo_restore(cr);
 }
+/* One integrated land-temperature layer: the global model field is
+ * clipped to Natural Earth land polygons; real METAR thermometer points
+ * share the same layer and never form an invented interpolation surface. */
+static void map_land_temperature_draw(MapView *v,cairo_t *cr,int w,int h) {
+   if(v->wms_surface[4] && v->wms_updated[4] &&
+      (gint64)time(NULL)-v->wms_updated[4]<=7200) {
+      const int edition=v->data[1]?1:v->data[0]?0:-1;
+      if(edition>=0) {
+         char sql[128];
+         g_snprintf(sql,sizeof(sql),"SELECT AsBinary(geometry) FROM ne%d_land",
+                    edition?50:110);
+         sqlite3_stmt *stmt=NULL;
+         if(sqlite3_prepare_v2(v->data[edition],sql,-1,&stmt,NULL)==SQLITE_OK) {
+            cairo_save(cr);
+            cairo_set_fill_rule(cr,CAIRO_FILL_RULE_EVEN_ODD);
+            cairo_new_path(cr);
+            while(sqlite3_step(stmt)==SQLITE_ROW) {
+               const guint8 *blob=sqlite3_column_blob(stmt,0);
+               const int length=sqlite3_column_bytes(stmt,0);
+               if(blob && length>0) {
+                  Reader reader={blob,(size_t)length,0};
+                  (void)geometry(&reader,cr,v,w,h,0);
+               }
+            }
+            sqlite3_finalize(stmt);
+            cairo_clip(cr);
+            map_wms_draw(v,cr,w,h,4);
+            cairo_restore(cr);
+         }
+      }
+   }
+   if(!v->metar_snapshot || !v->metar_updated ||
+      (gint64)time(NULL)-v->metar_updated>10800)return;
+   cairo_save(cr);
+   const double stops[]={-30.,-5.,12.,27.,45.};
+   const GdkRGBA shades[]={
+      {.red=.21,.green=.26,.blue=.76,.alpha=1.},
+      {.red=.14,.green=.66,.blue=.93,.alpha=1.},
+      {.red=.38,.green=.83,.blue=.56,.alpha=1.},
+      {.red=.98,.green=.79,.blue=.22,.alpha=1.},
+      {.red=.91,.green=.24,.blue=.20,.alpha=1.}};
+   for(guint i=0;i<v->metar_snapshot->stations->len;i++) {
+      const rr_map_metar_station_t *station=&g_array_index(
+         v->metar_snapshot->stations,rr_map_metar_station_t,i);
+      if(!station->has_temperature)continue;
+      double x,y;
+      project(v,station->longitude,station->latitude,w,h,&x,&y);
+      if(x< -40.||x>w+40.||y< -40.||y>h+40.)continue;
+      const double t=station->temperature_c;
+      guint k=0;
+      while(k<3 && t>stops[k+1])k++;
+      const double f=CLAMP((t-stops[k])/(stops[k+1]-stops[k]),0.,1.);
+      GdkRGBA color={
+         .red=shades[k].red+(shades[k+1].red-shades[k].red)*f,
+         .green=shades[k].green+(shades[k+1].green-shades[k].green)*f,
+         .blue=shades[k].blue+(shades[k+1].blue-shades[k].blue)*f,
+         .alpha=1.};
+      const double radius=MAX(3.5,5.5*map_marker_draw_scale(v));
+      cairo_new_path(cr);
+      cairo_arc(cr,x,y,radius,0.,2.*M_PI);
+      map_source(cr,color,.98);
+      cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,.06,.11,.15,.95);
+      cairo_set_line_width(cr,1.);
+      cairo_stroke(cr);
+      if(v->zoom>=2.3) {
+         char label[40];
+         if(v->measure_metric)g_snprintf(label,sizeof(label),"%.0f°C",t);
+         else g_snprintf(label,sizeof(label),"%.0f°F",t*1.8+32.);
+         cairo_set_font_size(cr,map_label_font(v,9.));
+         cairo_set_source_rgba(cr,.97,.98,.99,.96);
+         cairo_move_to(cr,x+radius+3.,y+3.);
+         cairo_show_text(cr,label);
+      }
+   }
+   cairo_restore(cr);
+}
 /* Public USGS last-24h earthquake epicenters, not ShakeMap intensities.
  * Headless JSON parser and bounded retained cache; surface magnitudes are
  * labels rather than a prediction of felt shaking. */
@@ -2842,6 +2922,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_GLOBAL_IR) map_wms_draw(v,cr,w,h,2);
    if (v->active_layer == MAP_SEA_TEMP_GRADIENT) map_wms_draw(v,cr,w,h,3);
    if (v->active_layer == MAP_SEA_TEMP_POINTS) map_sea_points_draw(v,cr,w,h);
+   if (v->active_layer == MAP_LAND_TEMP) map_land_temperature_draw(v,cr,w,h);
    if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
