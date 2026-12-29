@@ -1419,13 +1419,38 @@ static void map_drap_load_cache(MapView *v) {
 }
 
 
+/* Grid decodes are AREA estimates, not point fixes. Jitter their drawing
+ * locations deterministically within the reported Maidenhead cell so two
+ * callsigns in FN20 don't obscure one another. APRS fixes remain exact.
+ * The same transform is used for drawing, paths and hit-testing; storage
+ * and detail coordinates remain the original grid center. */
+static void map_spot_display_position(const char *call,const char *grid,
+                                      double *lat,double *lon) {
+   if(!call || !*call || !grid || !*grid || !lat || !lon)return;
+   rr_map_bounds_t box;
+   if(!rr_map_grid_bounds(grid,&box))return;
+   guint32 h=2166136261u;
+   const char *parts[]={grid,call};
+   for(unsigned part=0;part<2;part++) {
+      for(const guchar *p=(const guchar *)parts[part];*p;p++) {
+         h^=(guint32)g_ascii_toupper(*p);
+         h*=16777619u;
+      }
+      h^=0xffu;h*=16777619u;
+   }
+   /* Six by six positions, with a small margin inside the cell. Fixed for
+    * each call/grid regardless of arrival order, zoom or map reload. */
+   const guint cell=h%36u;
+   *lon=box.west+(box.east-box.west)*(.10+.80*((cell%6u)+.5)/6.);
+   *lat=box.south+(box.north-box.south)*(.10+.80*((cell/6u)+.5)/6.);
+}
 /* Local modem reception paths use only this client's validated station
  * locator and the grids from actual received decodes. They are NOT remote
  * PSKReporter/WSPRNet reception reports. */
 static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->station_valid || !v->store.spots)return;
    sqlite3_stmt *stmt=NULL;
-   const char *sql="SELECT lat,lon,received_at,frequency_hz FROM spots "
+   const char *sql="SELECT lat,lon,received_at,frequency_hz,callsign,grid FROM spots "
        "WHERE grid<>'' AND received_at>=?1 "
        "ORDER BY received_at DESC LIMIT 160";
    if(sqlite3_prepare_v2(v->store.spots,sql,-1,&stmt,NULL)!=SQLITE_OK)return;
@@ -1439,6 +1464,9 @@ static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
       double lon=sqlite3_column_double(stmt,1);
       if(!isfinite(lat) || !isfinite(lon) || lat< -90. || lat>90. ||
          lon< -180. || lon>180.)continue;
+      map_spot_display_position(
+         (const char *)sqlite3_column_text(stmt,4),
+         (const char *)sqlite3_column_text(stmt,5),&lat,&lon);
       gint64 received=sqlite3_column_int64(stmt,2);
       if(received>now+60)continue;
       double age=MAX((gint64)0,now-received);
@@ -1666,7 +1694,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                                      "ORDER BY received_at DESC LIMIT 700";
       GHashTable *aprs_seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
       unsigned plotted = 0, shown_labels = 0;
-      MapLabelRect labels[45];
+      MapLabelRect labels[90];
       const int64_t now = (int64_t)time(NULL);
       if (sqlite3_prepare_v2(v->store.spots, sql, -1, &q, NULL) == SQLITE_OK) {
          while (sqlite3_step(q) == SQLITE_ROW && plotted < 300) {
@@ -1683,6 +1711,8 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                g_hash_table_add(aprs_seen, g_strdup(call));
             }
             double lon = sqlite3_column_double(q, 0), lat = sqlite3_column_double(q, 1), x, y;
+            map_spot_display_position(call,
+                (const char *)sqlite3_column_text(q,3),&lat,&lon);
             project(v, lon, lat, w, h, &x, &y);
             if (x + v->render_offset_x < 0 || x + v->render_offset_x > w || y < 0 || y > h) {
                continue;
@@ -1720,52 +1750,61 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             }
             map_source(cr,rank?marker_color:map_band_color(v,frequency),opacity);
             map_marker(cr,marker_shape,x,y,(rank?5.4:4.8)*v->marker_scale*marker_age_scale);
-            /* Small PSKReporter-style badges only at useful zoom, bounded
-             * by both viewport area and collision checks. Decoder sync_score
-             * is deliberately NOT used as SNR. */
-            /* Reserve part of the label budget for watched/own calls.
-             * Highlighted spots get labels even at wide-area map zoom. */
-            if (call && *call && shown_labels < 45u &&
-                (rank || (v->zoom >= 2. && shown_labels < 30u))) {
+            /* Recent labels are important even at the default zoom.
+             * Try all sides instead of silently hiding a 3-minute-old FT8
+             * call because the first placement collides with another call. */
+            if (call && *call && shown_labels < G_N_ELEMENTS(labels)) {
                int64_t minutes = (int64_t)(age / 60.);
                char text[100];
-               if (sqlite3_column_type(q, 7) != SQLITE_NULL) {
-                  g_snprintf(text, sizeof(text), "%s %+.0fdB %" G_GINT64_FORMAT "m", call, sqlite3_column_double(q, 7), minutes);
-               } else {
-                  g_snprintf(text, sizeof(text), "%s %" G_GINT64_FORMAT "m", call, minutes);
-               }
-               cairo_set_font_size(cr, map_label_font(v, 9.));
+               if (sqlite3_column_type(q, 7) != SQLITE_NULL)
+                  g_snprintf(text,sizeof(text),"%s %+.0fdB %" G_GINT64_FORMAT "m",
+                             call,sqlite3_column_double(q,7),minutes);
+               else
+                  g_snprintf(text,sizeof(text),"%s %" G_GINT64_FORMAT "m",
+                             call,minutes);
+               cairo_set_font_size(cr,map_label_font(v,9.));
                cairo_text_extents_t ext;
-               cairo_text_extents(cr, text, &ext);
-               double left = x + (rank ? 12. : 5.)*v->marker_scale;
-               double top = y - ext.height - 7.;
-               double width = ext.x_advance + 8., height = ext.height + 8.;
-               MapLabelRect bounds = {left + v->render_offset_x, top, left + v->render_offset_x + width, top + height};
-               if (bounds.x0 >= 2 && bounds.x1 < w - 2 && bounds.y0 >= 2 && bounds.y1 < h - 2) {
-                  gboolean clash = FALSE;
-                  for (unsigned j = 0; j < shown_labels; j++) {
-                     if (bounds.x0 < labels[j].x1 + 4 && bounds.x1 + 4 > labels[j].x0 && bounds.y0 < labels[j].y1 + 3 && bounds.y1 + 3 > labels[j].y0) {
-                        clash = TRUE;
-                        break;
+               cairo_text_extents(cr,text,&ext);
+               const double width=ext.x_advance+8.,height=ext.height+8.;
+               const double gap=9.*v->marker_scale*marker_age_scale;
+               const double candidates[8][2]={
+                  {x+gap,y-height*.5},{x-gap-width,y-height*.5},
+                  {x-width*.5,y-gap-height},{x-width*.5,y+gap},
+                  {x+gap,y-gap-height},{x-gap-width,y-gap-height},
+                  {x+gap,y+gap},{x-gap-width,y+gap}
+               };
+               for(guint candidate=0;candidate<G_N_ELEMENTS(candidates);candidate++) {
+                  const double left=candidates[candidate][0];
+                  const double top=candidates[candidate][1];
+                  MapLabelRect bounds={left+v->render_offset_x,top,
+                     left+v->render_offset_x+width,top+height};
+                  if(bounds.x0<2.||bounds.x1>w-2.||
+                     bounds.y0<2.||bounds.y1>h-2.)continue;
+                  gboolean clash=FALSE;
+                  for(unsigned j=0;j<shown_labels;j++)
+                     if(bounds.x0<labels[j].x1+4. &&
+                        bounds.x1+4.>labels[j].x0 &&
+                        bounds.y0<labels[j].y1+3. &&
+                        bounds.y1+3.>labels[j].y0) {
+                        clash=TRUE;break;
                      }
+                  if(clash)continue;
+                  labels[shown_labels++]=bounds;
+                  map_source(cr,rank?map_rgb(.08,.09,.13):v->palette.land,
+                             rank?.93:.86*opacity);
+                  cairo_rectangle(cr,left,top,width,height);
+                  cairo_fill(cr);
+                  if(rank) {
+                     map_source(cr,marker_color,opacity);
+                     cairo_set_line_width(cr,1.5);
+                     cairo_rectangle(cr,left+.75,top+.75,width-1.5,height-1.5);
+                     cairo_stroke(cr);
                   }
-                  if (!clash) {
-                     labels[shown_labels++] = bounds;
-                     map_source(cr, rank ? map_rgb(.08,.09,.13) : v->palette.land,
-                                rank ? .93 : .86 * opacity);
-                     cairo_rectangle(cr, left, top, width, height);
-                     cairo_fill(cr);
-                     if(rank) {
-                        map_source(cr,marker_color,opacity);
-                        cairo_set_line_width(cr,1.5);
-                        cairo_rectangle(cr,left+.75,top+.75,width-1.5,height-1.5);
-                        cairo_stroke(cr);
-                     }
-                     map_source(cr, rank ? marker_color :
-                        (aprs ? v->palette.aprs_text : v->palette.spot_text), opacity);
-                     cairo_move_to(cr, left + 4, top + 4. - ext.y_bearing);
-                     cairo_show_text(cr, text);
-                  }
+                  map_source(cr,rank?marker_color:
+                     (aprs?v->palette.aprs_text:v->palette.spot_text),opacity);
+                  cairo_move_to(cr,left+4.,top+4.-ext.y_bearing);
+                  cairo_show_text(cr,text);
+                  break;
                }
             }
          }
@@ -1894,7 +1933,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(v->store.spots && v->layer_visible[MAP_DECODES]) {
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
-         "SELECT source,lat,lon,received_at FROM spots "
+         "SELECT source,lat,lon,received_at,callsign,grid FROM spots "
          "WHERE received_at>=?1 ORDER BY received_at DESC LIMIT 180",
          -1,&q,NULL)==SQLITE_OK) {
          const gint64 now=(gint64)time(NULL);
@@ -1912,10 +1951,13 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                    !strcmp(sources[k].profile,origin->stream_profile) &&
                    !strcmp(sources[k].room,origin->stream_room)))break;
             if(k==count)continue;
-            const double lat=sqlite3_column_double(q,1);
-            const double lon=sqlite3_column_double(q,2);
+            double lat=sqlite3_column_double(q,1);
+            double lon=sqlite3_column_double(q,2);
             if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
                continue;
+            map_spot_display_position(
+               (const char *)sqlite3_column_text(q,4),
+               (const char *)sqlite3_column_text(q,5),&lat,&lon);
             double x0,y0,x1,y1;
             project(v,sources[k].lon,sources[k].lat,w,h,&x0,&y0);
             project(v,lon,lat,w,h,&x1,&y1);
@@ -3662,8 +3704,10 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       }
       double lat = sqlite3_column_double(q, 2);
       double lon = sqlite3_column_double(q, 3);
+      double display_lat=lat,display_lon=lon;
+      map_spot_display_position(call,grid,&display_lat,&display_lon);
       double x, y;
-      project(&map_view, lon, lat, w, h, &x, &y);
+      project(&map_view, display_lon, display_lat, w, h, &x, &y);
       /* Choose the nearest periodic copy, matching the rendered map. */
       double period = w * map_view.zoom;
       double dx = x - event->x, dy = y - event->y;
