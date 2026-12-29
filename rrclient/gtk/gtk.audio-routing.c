@@ -25891,8 +25891,10 @@ static gboolean routing_typed_block_press(GdkEventButton *event) {
    const guint page=rr_logic_canvas_get_page();
    const rr_audio_page_type_t type=routing_page_domain(page);
    if(type==RR_AUDIO_PAGE_ROUTING) return FALSE;
-   double x=0.,y=0.,nx=0.,ny=0.;
-   if(!graph_pointer(event->x,event->y,&x,&y)) return FALSE;
+   if(graph_scale<=0.) return FALSE;
+   const double x=(event->x-graph_offset_x)/graph_scale;
+   const double y=(event->y-graph_offset_y)/graph_scale;
+   double nx=0.,ny=0.;
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
    char hit[RR_COMPOUND_NAME_MAX]={0};
    const gboolean found=rr_gtk_typed_page_block_hit(
@@ -25919,8 +25921,9 @@ static gboolean routing_typed_block_motion(GdkEventMotion *event) {
       routing_typed_drag[0]=0;
       return TRUE;
    }
-   double x=0.,y=0.;
-   if(!graph_pointer(event->x,event->y,&x,&y)) return TRUE;
+   if(graph_scale<=0.) return TRUE;
+   const double x=(event->x-graph_offset_x)/graph_scale;
+   const double y=(event->y-graph_offset_y)/graph_scale;
    const guint page=rr_logic_canvas_get_page();
    const rr_audio_page_type_t type=routing_page_domain(page);
    if(type==RR_AUDIO_PAGE_ROUTING) {
