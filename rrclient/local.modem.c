@@ -1180,6 +1180,12 @@ static gboolean poll_decoders(gpointer unused) {
              i + 1, d->engine, d->received, (guint64)d->drops, d->tx_enabled ? "yes" : "no");
          g_snprintf(last_status, sizeof(last_status), "Decoder %u exited", i + 1);
          stop_one(i);
+         /* The worker and its FDs are gone. Never process TX/control state
+          * against a stopped decoder in this poll tick. The saved RX-only
+          * configuration stays intact for the restore timer. */
+         publish_snapshot();
+         event_emit("client.audio.route.changed",NULL,NULL);
+         continue;
       }
 
       /* TX completion is a control message on fd3, never decoded text on stdout; no text/data race or accidental fabricated decode record. */
