@@ -1108,6 +1108,7 @@ static void local_packet_rx(void *user,uint8_t port,const uint8_t *bytes,size_t 
       pos+=chunk;
    }
 }
+static void publish_snapshot(void);
 static guint64 modem_reported_drops[RR_LOCAL_MODEM_MAX];
 static gboolean poll_decoders(gpointer unused) {
    (void)unused;
