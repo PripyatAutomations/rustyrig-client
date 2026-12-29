@@ -66,6 +66,10 @@ bool rr_logic_module_reload_request(void);
 bool rr_logic_signal_process(const char *gate_id,
     const rrpb_logic_signal_input *in, rrpb_logic_signal_output *out,
     rrpb_logic_signal_ramp *ramp, uint32_t fade_frames);
+/* Core-cached control state, no graph reads on PCM callbacks. */
+bool rr_logic_signal_process_level(bool valid, bool high,
+    const rrpb_logic_signal_input *in, rrpb_logic_signal_output *out,
+    rrpb_logic_signal_ramp *ramp, uint32_t fade_frames);
 /* Borrowed owner-thread-only action registry. GTK uses macro events instead. */
 rrui_actions_t *rr_logic_actions(void);
 void rr_logic_macro_register_events(void);
