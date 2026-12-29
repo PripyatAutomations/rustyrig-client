@@ -236,6 +236,7 @@ gtk_module_objs += gtk/gtk.script-gui.o # GTK renderer for toolkit-neutral scrip
 gtk_module_objs += gtk/gtk.files.o
 gtk_module_objs += gtk/gtk.recordings.o # Client recording browser
 gtk_module_objs += gtk/gtk.recording-player.o # Waveform player and transport controls
+gtk_module_objs += gtk/gtk.remote-config.o # Remote server settings via authenticated admin catalog
 gtk_module_objs += gtk/gtk.file-editor.o gtk/gtk.file-editor.config.o gtk/gtk.file-editor.theme.o gtk/gtk.file-editor.backup.o gtk/gtk.file-editor.watched.o gtk/gtk.file-editor.audio.o gtk/gtk.file-editor.syntax.o gtk/gtk.file-editor.completion.o gtk/gtk.file-editor.actions.o # configuration/editor components
 gtk_module_objs += gtk/gtk.floating-panel.o
 gtk_module_objs += gtk/gtk.scale-container.o # Per-panel native widget zoom wrapper
