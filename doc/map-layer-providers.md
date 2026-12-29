@@ -24,6 +24,17 @@ saved order/visibility/opacity preferences survive upgrades.
   circles and local-solar-hour meridians are calculated locally. All
   are optional and independent of remote feeds. Solar geometry uses
   existing RustyRig subsolar calculations.
+- USGS M2.5+ earthquakes in the last 24 hours: bounded public GeoJSON
+  Point feed, magnitude-scaled markers with 15-minute default refresh and
+  two-hour cache staleness limit. Opt-in; this is epicenter data, not shaking
+  prediction, tsunami warning, or alerting.
+- Locally heard WSPR and FT8/FT4 reception paths: independent filters over
+  locally decoded session spots with valid Maidenhead grids and this station's
+  configured position. These are not remote reception reports or live
+  WSPRnet / PSKReporter feeds, and do not initiate network polling.
+- NOAA global infrared mosaic: third WMS raster source, broader geographic
+  coverage and approximately hourly nominal refresh. Available as a separate
+  opt-in, independent of the regional GOES layer.
 - Existing locally calculated Maidenhead and greyline, NOAA OVATION and
   D-RAP, KP and solar X-ray continue on existing paths.
 
