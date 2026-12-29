@@ -2419,6 +2419,58 @@ static void map_spot_display_position(const char *call,const char *grid,
    *lon=box.west+(box.east-box.west)*(.10+.80*((cell%6u)+.5)/6.);
    *lat=box.south+(box.north-box.south)*(.10+.80*((cell/6u)+.5)/6.);
 }
+/* Sample a true short great-circle route. Longitude is unwrapped between
+ * samples; the existing map tiling keeps date-line crossings continuous.
+ * For listening overlays, shift duplicates by integral world periods. */
+static void map_great_circle_stroke(MapView *v,cairo_t *cr,int w,int h,
+      double lat0,double lon0,double lat1,double lon1,double shift) {
+   if(!isfinite(lat0)||!isfinite(lon0)||!isfinite(lat1)||!isfinite(lon1))return;
+   const double p0=lat0*M_PI/180.,p1=lat1*M_PI/180.;
+   const double l0=lon0*M_PI/180.,l1=lon1*M_PI/180.;
+   const double a[3]={cos(p0)*cos(l0),cos(p0)*sin(l0),sin(p0)};
+   const double b[3]={cos(p1)*cos(l1),cos(p1)*sin(l1),sin(p1)};
+   const double dot=CLAMP(a[0]*b[0]+a[1]*b[1]+a[2]*b[2],-1.,1.);
+   const double angle=acos(dot);
+   if(angle<1.e-9)return;
+   double axis[3]={a[1]*b[2]-a[2]*b[1],
+                   a[2]*b[0]-a[0]*b[2],
+                   a[0]*b[1]-a[1]*b[0]};
+   double norm=hypot(hypot(axis[0],axis[1]),axis[2]);
+   if(norm<1.e-9) {
+      /* Stable fallback for the otherwise ambiguous antipodal route. */
+      const double ref[3]={0.,fabs(a[2])>.95?1.:0.,
+                           fabs(a[2])>.95?0.:1.};
+      axis[0]=a[1]*ref[2]-a[2]*ref[1];
+      axis[1]=a[2]*ref[0]-a[0]*ref[2];
+      axis[2]=a[0]*ref[1]-a[1]*ref[0];
+      norm=hypot(hypot(axis[0],axis[1]),axis[2]);
+   }
+   if(norm<1.e-9)return;
+   for(unsigned k=0;k<3;k++)axis[k]/=norm;
+   const double tangent[3]={
+      axis[1]*a[2]-axis[2]*a[1],
+      axis[2]*a[0]-axis[0]*a[2],
+      axis[0]*a[1]-axis[1]*a[0]};
+   const unsigned steps=MAX(12,MIN(96,(unsigned)ceil(angle*90./M_PI)));
+   const double period=w*v->zoom;
+   double previous_x=0.;
+   cairo_new_path(cr);
+   for(unsigned i=0;i<=steps;i++) {
+      const double z=angle*(double)i/steps;
+      const double x3=a[0]*cos(z)+tangent[0]*sin(z);
+      const double y3=a[1]*cos(z)+tangent[1]*sin(z);
+      const double z3=a[2]*cos(z)+tangent[2]*sin(z);
+      const double lat=atan2(z3,hypot(x3,y3))*180./M_PI;
+      const double lon=atan2(y3,x3)*180./M_PI;
+      double x,y;
+      project(v,lon,lat,w,h,&x,&y);
+      if(i && period>0.)x+=round((previous_x-x)/period)*period;
+      if(!i)cairo_move_to(cr,x+shift,y);
+      else cairo_line_to(cr,x+shift,y);
+      previous_x=x;
+   }
+   cairo_stroke(cr);
+}
 /* Local modem reception paths use only this client's validated station
  * locator and the grids from actual received decodes. They are NOT remote
  * PSKReporter/WSPRNet reception reports. */
