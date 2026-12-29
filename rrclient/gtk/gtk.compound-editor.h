@@ -1094,8 +1094,8 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
       t==2 && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2?
         "Stable CV pin ID: cv:<LV2 port symbol>":
       t==9 && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2?
-        "Stable MIDI Atom input pin ID: midi":"Stable pin ID (existing PCM input edits mixing)",
-      t==2?"cv:cutoff":t==9?"midi":t==3?"sink":"iq_in");
+        "Stable MIDI pin ID: midi:<LV2 Atom port symbol>":"Stable pin ID (existing PCM input edits mixing)",
+      t==2?"cv:cutoff":t==9?"midi:input":t==3?"sink":"iq_in");
    gchar *rate=rr_gtk_compound_ask(w,"Port",
       "Sample rate Hz (0 for event, scalar and message signals)",
       t==3||t==7||t==8?"48000":"0");
