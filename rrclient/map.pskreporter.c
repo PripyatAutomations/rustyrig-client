@@ -15,8 +15,8 @@ static const char *attr(const gchar **names,const gchar **values,const char *key
 static gboolean grid_position(const char *grid,double *lat,double *lon) {
    rr_map_bounds_t box={0};
    if(!grid || !rr_map_grid_bounds(grid,&box))return FALSE;
-   *lat=(box.lat_min+box.lat_max)*.5;
-   *lon=(box.lon_min+box.lon_max)*.5;
+   *lat=box.lat;
+   *lon=box.lon;
    return TRUE;
 }
 static void begin(GMarkupParseContext *context,const gchar *name,
