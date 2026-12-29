@@ -10,6 +10,7 @@
 #include <rrclient/map.providers.h>
 #include <rrclient/map.alerts.h>
 #include <rrclient/map.metar.h>
+#include <rrclient/sgp4.h>
 #include <rrclient/map.wms.h>
 #include <rrclient/map.quakes.h>
 #include <rrclient/space.weather.h>
@@ -2001,6 +2002,9 @@ typedef struct {
    double mean_motion, eccentricity, inclination, raan, arg_perigee;
    double mean_anomaly, bstar, mean_motion_dot, mean_motion_ddot;
    gint64 epoch_unix;
+   double epoch_seconds;
+   sgp4_state_t orbit;
+   gboolean orbit_ready;
 } MapOmmElement;
 static const char *const map_tle_groups[]={"amateur","stations"};
 static gchar *map_tle_path(guint group) {
@@ -2133,6 +2137,8 @@ static GArray *map_omm_parse(const char *data,gsize len) {
          map_omm_double(fields,col[8],&e.mean_anomaly);
       if(row_ok) {
          e.epoch_unix=g_date_time_to_unix(date);
+         e.epoch_seconds=(double)e.epoch_unix+
+            g_date_time_get_microsecond(date)/1000000.;
          row_ok=e.mean_motion>0. && e.mean_motion<20. &&
             e.eccentricity>=0. && e.eccentricity<1. &&
             e.inclination>=0. && e.inclination<=180. &&
@@ -2151,6 +2157,19 @@ static GArray *map_omm_parse(const char *data,gsize len) {
             row_ok=FALSE;
       }
       if(row_ok) {
+         /* OMM GP columns are degrees and revolutions/day, while SGP4
+          * requires radians and radians/minute. Do not approximate Kepler. */
+         sgp4_elements_t orbit={
+            .epoch_jd=sgp4_unix_to_jd(e.epoch_seconds),
+            .bstar=e.bstar,
+            .inclination=sgp4_deg_to_rad(e.inclination),
+            .raan=sgp4_deg_to_rad(e.raan),
+            .eccentricity=e.eccentricity,
+            .arg_perigee=sgp4_deg_to_rad(e.arg_perigee),
+            .mean_anomaly=sgp4_deg_to_rad(e.mean_anomaly),
+            .mean_motion=e.mean_motion*SGP4_TWO_PI/1440.
+         };
+         e.orbit_ready=sgp4_init(&e.orbit,&orbit)==SGP4_SUCCESS;
          g_strlcpy(e.name,name,sizeof(e.name));
          g_strlcpy(e.epoch,epoch,sizeof(e.epoch));
          g_array_append_val(elements,e);
@@ -2171,7 +2190,7 @@ static void map_tle_status_update(MapView *v) {
    const gint64 now=(gint64)time(NULL);
    gchar *message=g_strdup_printf(
       "CelesTrak OMM: amateur %u (%s), stations %u (%s). "
-      "Legacy TLE: %u / %u. SGP4 integration pending.",
+      "Legacy TLE: %u / %u. Native SGP4 enabled.",
       v->omm_count[0],v->omm_updated[0]?
          (now-v->omm_updated[0]>7*86400?"stale":"cached"):"pending",
       v->omm_count[1],v->omm_updated[1]?
@@ -2355,6 +2374,41 @@ static gboolean map_iss_refresh(gpointer unused) {
    g_clear_error(&error);
    return G_SOURCE_CONTINUE;
 }
+
+/* SGP4 positions are produced in TEME. Convert via sidereal Earth rotation
+ * into ECEF, then geodetic WGS84; reject stale epochs and failed orbits. */
+static gboolean map_sgp4_position(const MapOmmElement *sat,double unix_time,
+                                  double *lat,double *lon,double *alt) {
+   if(!sat || !sat->orbit_ready ||
+      fabs(unix_time-sat->epoch_seconds)>7.*86400.)return FALSE;
+   sgp4_result_t state={0};
+   if(sgp4_propagate(&sat->orbit,
+       (unix_time-sat->epoch_seconds)/60.,&state)!=SGP4_SUCCESS)return FALSE;
+   sgp4_vec3_t teme={state.r[0],state.r[1],state.r[2]},ecef={0};
+   const double jd=sgp4_unix_to_jd(unix_time);
+   sgp4_eci_to_ecef(&teme,sgp4_gmst(jd),&ecef);
+   sgp4_geodetic_t geo={0};
+   sgp4_ecef_to_geodetic(&ecef,&geo);
+   if(!isfinite(geo.lat_rad) || !isfinite(geo.lon_rad) ||
+      !isfinite(geo.alt_km) || geo.alt_km<100. ||
+      geo.alt_km>100000.)return FALSE;
+   if(lat)*lat=sgp4_rad_to_deg(geo.lat_rad);
+   if(lon)*lon=remainder(sgp4_rad_to_deg(geo.lon_rad),360.);
+   if(alt)*alt=geo.alt_km;
+   return TRUE;
+}
+static const MapOmmElement *map_sgp4_find(MapView *v,guint64 norad_id) {
+   for(guint group=0;group<2;group++) {
+      GArray *catalog=v->omm_elements[group];
+      if(!catalog)continue;
+      for(guint i=0;i<catalog->len;i++) {
+         const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
+         if(sat->norad_id==norad_id)return sat;
+      }
+   }
+   return NULL;
+}
+
 static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(!v->iss_updated || (gint64)time(NULL)-v->iss_updated>180)return;
    const double earth=6371.0088;
