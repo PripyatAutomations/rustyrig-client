@@ -23579,6 +23579,96 @@ static void routing_typed_expose_pin(GtkMenuItem *item,gpointer unused) {
    graph_canvas_update_size();
    if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
+/* All changes to the public IC pin inventory originate on the INSIDE
+ * schematic. Outside IC placements have no add/remove-pin controls. */
+static void routing_typed_unexpose_pin(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *node=g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-node");
+   const char *port=g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-port");
+   const char *external=g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-external");
+   const gboolean output=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(item),"rr-ic-unexpose-output"))!=0;
+   const guint page=rr_logic_canvas_get_page();
+   if(routing_page_domain(page)==RR_AUDIO_PAGE_ROUTING ||
+      !node || !port || !external) return;
+   char id[RR_COMPOUND_NAME_MAX],reason[256]={0};
+   g_snprintf(id,sizeof(id),"page.%u",page);
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *cat=saved && *saved?
+      rr_compound_catalog_parse(saved,reason,sizeof(reason)):NULL;
+   g_free(saved);
+   const rr_compound_graph_t *definition=cat?
+      rr_compound_catalog_graph(cat,id):NULL;
+   rr_compound_graph_t *candidate=definition?
+      rr_compound_graph_clone(definition):NULL;
+   const uint64_t revision=cat?rr_compound_catalog_revision(cat,id):0;
+   gboolean ok=candidate && revision && revision<UINT64_MAX &&
+      rr_compound_graph_unexpose(candidate,external,output,node,port);
+   if(ok) {
+      ok=rr_compound_catalog_publish(cat,id,revision+1,candidate,
+         reason,sizeof(reason));
+      if(ok) candidate=NULL; /* catalog owns the published candidate */
+   }
+   char *updated=ok?rr_compound_catalog_format(cat):NULL;
+   if(updated) {
+      rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+      rr_compound_catalog_text_free(updated);
+      routing_schematic_refresh_schedule();
+      graph_canvas_update_size();
+      if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   } else {
+      Log(LOG_WARN,"gtk.routing",
+         "Cannot remove public IC pin %s (%s.%s) on page %u: %s",
+         external,node,port,page,
+         *reason?reason:"dependent IC instances or invalid definition");
+   }
+   rr_compound_graph_free(candidate);
+   rr_compound_catalog_free(cat);
+}
+static void routing_typed_inside_interface_menu(GtkWidget *menu) {
+   const guint page=rr_logic_canvas_get_page();
+   if(routing_page_domain(page)==RR_AUDIO_PAGE_ROUTING) return;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *cat=saved && *saved?
+      rr_compound_catalog_parse(saved,NULL,0):NULL;
+   g_free(saved);
+   char id[RR_COMPOUND_NAME_MAX];
+   g_snprintf(id,sizeof(id),"page.%u",page);
+   const rr_compound_graph_t *definition=cat?
+      rr_compound_catalog_graph(cat,id):NULL;
+   if(!definition) { rr_compound_catalog_free(cat); return; }
+   GtkWidget *root=gtk_menu_item_new_with_label("IC Inside Interface");
+   GtkWidget *submenu=gtk_menu_new();
+   GtkWidget *remove=gtk_menu_item_new_with_label("Remove Exposed Binding");
+   GtkWidget *bindings=gtk_menu_new();
+   guint count=0;
+   for(size_t i=0;i<rr_compound_graph_binding_count(definition);i++) {
+      rr_compound_binding_view_t v={0};
+      if(!rr_compound_graph_binding_at(definition,i,&v)) continue;
+      char *label=g_strdup_printf("%s %s → %s.%s",
+         v.output?"OUT":"IN",v.external_id,v.node_id,v.port_id);
+      GtkWidget *choice=gtk_menu_item_new_with_label(label);
+      g_free(label);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-unexpose-node",
+         g_strdup(v.node_id),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-unexpose-port",
+         g_strdup(v.port_id),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-unexpose-external",
+         g_strdup(v.external_id),g_free);
+      g_object_set_data(G_OBJECT(choice),"rr-ic-unexpose-output",
+         GUINT_TO_POINTER(v.output));
+      g_signal_connect(choice,"activate",
+         G_CALLBACK(routing_typed_unexpose_pin),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(bindings),choice);
+      count++;
+   }
+   gtk_widget_set_sensitive(remove,count>0);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(remove),bindings);
+   gtk_menu_shell_append(GTK_MENU_SHELL(submenu),remove);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(root),submenu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),root);
+   rr_compound_catalog_free(cat);
+}
 static void routing_typed_connect_pins(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    const guint page=rr_logic_canvas_get_page();
@@ -23975,6 +24065,7 @@ static gboolean routing_canvas_add_menu(GdkEventButton *event, double x, double 
    GtkWidget *add = gtk_menu_item_new_with_label("Add");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(add), routing_add_menu_items());
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), add);
+   routing_typed_inside_interface_menu(menu);
    GtkWidget *check = gtk_menu_item_new_with_label("Check Routing… (read-only)");
    gtk_widget_set_tooltip_text(check,
       "Inspect device, RX and TX connections without altering experimental routes");
