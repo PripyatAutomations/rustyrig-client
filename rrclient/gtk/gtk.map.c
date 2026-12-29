@@ -108,7 +108,7 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
-          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER || id==MAP_WUNDERGROUND;
+          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER; /* WU awaits validated fetch adapter */
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -8610,6 +8610,11 @@ static void map_layers_load(MapView *v) {
          g_free(refresh);
       }
    }
+   /* Never retain an enabled credential-gated layer after a key is removed,
+    * including when restoring previously saved settings. */
+   for(guint id=0;id<MAP_LAYER_COUNT;id++)
+      if(map_layer_api_credential(id) && !map_layer_has_key(id))
+         v->layer_visible[id]=FALSE;
    v->enabled[0]=v->layer_visible[MAP_LAND110];
    v->enabled[1]=v->layer_visible[MAP_LAND50];
    v->grid=v->layer_visible[MAP_GRID];
@@ -8638,7 +8643,11 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
    if(id>=MAP_LAYER_COUNT)return;
    gboolean previous=map_view.layer_visible[id];
-   map_view.layer_visible[id]=gtk_toggle_button_get_active(button);
+   const gboolean allow=map_layer_ready(id) && map_layer_has_key(id) &&
+      (id!=MAP_WUNDERGROUND || map_wu_has_station());
+   map_view.layer_visible[id]=allow && gtk_toggle_button_get_active(button);
+   if(!allow && gtk_toggle_button_get_active(button))
+      gtk_toggle_button_set_active(button,FALSE);
    map_layers_apply(&map_view);
    if(id==MAP_AURORA && !previous && map_view.layer_visible[id])
       (void)map_aurora_refresh(NULL);
@@ -9009,7 +9018,7 @@ static void map_layers_rebuild(MapView *v) {
          (!required || has_key) &&
          (id!=MAP_WUNDERGROUND || map_wu_has_station());
       gchar *checkbox_label=required && !has_key?
-         g_strdup_printf("%s — API Key Required",map_layer_names[id]):
+         g_strdup_printf("%s — API Key Reqd",map_layer_names[id]):
          id==MAP_WUNDERGROUND && !map_wu_has_station()?
          g_strdup_printf("%s — Station ID Required",map_layer_names[id]):
          !map_layer_ready(id)?
@@ -9019,11 +9028,12 @@ static void map_layers_rebuild(MapView *v) {
       g_free(checkbox_label);
       gtk_widget_set_hexpand(check,TRUE);
       gtk_widget_set_halign(check,GTK_ALIGN_FILL);
+      if(!can_enable)v->layer_visible[id]=FALSE;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),
          can_enable && v->layer_visible[id]);
       gtk_widget_set_sensitive(check,can_enable);
       if(!has_key && required)gtk_widget_set_tooltip_text(check,
-         "API Key Required. Set this credential in the API Keys manager.");
+         "API Key Reqd — configure this provider in API Keys.");
       else if(id==MAP_WUNDERGROUND && !map_wu_has_station())
          gtk_widget_set_tooltip_text(check,
             "Enter the PWS Station ID for your Weather Underground subscription.");
