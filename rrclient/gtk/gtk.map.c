@@ -6623,7 +6623,23 @@ static void map_layers_load(MapView *v) {
       if(valid && count>0 && (!parts[count] || !*parts[count])) {
          custom_layer_order=TRUE;
          for(guint id=0;id<MAP_LAYER_COUNT;id++) {
-            if(!seen[id])order[count++]=id;
+            if(seen[id])continue;
+            /* Newly introduced temperature fields go behind decoder/SDR
+             * markers even for existing saved stacks. Preserve every
+             * operator-defined relative order among older layers. */
+            if(id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS ||
+               id==MAP_LAND_TEMP) {
+               guint where=0;
+               while(where<count && order[where]!=MAP_APRS_TRAILS)where++;
+               if(where<count) {
+                  memmove(&order[where+1],&order[where],
+                          (count-where)*sizeof(order[0]));
+                  order[where]=id;
+                  count++;
+                  continue;
+               }
+            }
+            order[count++]=id;
          }
          for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
             guint id=order[i];
