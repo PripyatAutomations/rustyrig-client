@@ -4156,8 +4156,13 @@ static void map_draw_scale(MapView *v, cairo_t *cr, int w, int h) {
       v->legend_visible && map_legend_rect(v,w,h,&legend_x,&legend_y) &&
       legend_x<265. && legend_y+MAP_LEGEND_HEIGHT>h-60.;
    const double x = legend_bottom_left && w >= 490 ? 270. : 17., base = h - 19.;
+   cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
+   cairo_set_font_size(cr,map_label_font(v,12.));
+   cairo_text_extents_t label_extents;
+   cairo_text_extents(cr,label,&label_extents);
    cairo_set_source_rgba(cr, 0., 0., 0., .68);
-   cairo_rectangle(cr, x - 8., base - 32., pixels + 25., 43.);
+   cairo_rectangle(cr, x - 8., base - 32.,
+      MAX(pixels + 25.,label_extents.x_advance + 22.),43.);
    cairo_fill(cr);
    cairo_set_source_rgb(cr, 1., 1., 1.);
    cairo_set_line_width(cr, 2.);
