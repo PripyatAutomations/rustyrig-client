@@ -43,25 +43,3 @@ rendering, data-quality checks and a graceful offline/cache policy.
 Source-level integration changes on `v1.2.1-pre` only. A full GTK build,
 runtime review of each online endpoint, and the map interaction test pass
 remain necessary before claiming the work is production-ready.
-
-## WeatherWise.app integration status
-
-The map catalog includes **WeatherWise.app (radar / lightning / storm
-tracks)** as a disabled, credential-gated provider entry; its optional
-`weatherwise.app` credential slot is managed through RustyRig's private
-API Keys dialog, not ordinary map settings. A saved value does not enable
-the layer because no supported third-party WeatherWise.app API contract has
-been established. A WeatherWise Plus/Pro subscription by itself does not
-prove third-party API access or authorize reusing internal app endpoints.
-Do not scrape authenticated app traffic, republish licensed radar or
-lightning data, or infer API credentials from a user subscription.
-
-Before enabling this provider, confirm the official service endpoint,
-authentication method, rate limits, attribution and cache policy, data
-redistribution/usage terms, and an actual schema fixture. Then add an
-isolated headless parser, a rate-limited authenticated fetcher, source/age
-status and a legend. NOAA's existing public radar and warning layers
-remain independent of WeatherWise access.
-
-This provider is **WeatherWise.app**, the severe-weather/radar application;
-it is **not** the unrelated `weatherwise.fr` forecasting simulation API.
