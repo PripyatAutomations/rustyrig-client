@@ -1437,13 +1437,14 @@ static void map_drap_load_cache(MapView *v) {
 /* Public active alerts are GeoJSON FeatureCollections. The headless parser
  * is shared with future server/TUI views; GTK only owns Cairo rendering. */
 #define MAP_NWS_URL "https://api.weather.gov/alerts/active"
-#define MAP_NWS_MAX_BYTES (2u * 1024u * 1024u)
+#define MAP_NWS_MAX_BYTES (8u * 1024u * 1024u)
 static gchar *map_alerts_cache_path(void) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
                            "nws-active-alerts.geojson",NULL);
 }
 static void map_alerts_draw(MapView *v,cairo_t *cr,int width,int height) {
-   if(!v->alerts_snapshot)return;
+   if(!v->alerts_snapshot || !v->alerts_updated ||
+      (gint64)time(NULL)-v->alerts_updated>7200)return;
    rr_map_alerts_t *s=v->alerts_snapshot;
    const gint64 now=(gint64)time(NULL);
    guint previous_feature=G_MAXUINT,previous_polygon=G_MAXUINT;
@@ -1528,7 +1529,7 @@ static gboolean map_alerts_refresh(gpointer unused) {
       return G_SOURCE_CONTINUE;
    if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
    const char *const argv[]={"curl","--fail","--silent","--show-error",
-      "--location","--max-time","25","--max-filesize","2097152",
+      "--location","--max-time","25","--max-filesize","8388608",
       "--header","Accept: application/geo+json",
       "--header","User-Agent: RustyRig/1.2.1 (https://github.com/PripyatAutomations/rustyrig-client)",
       MAP_NWS_URL,NULL};
