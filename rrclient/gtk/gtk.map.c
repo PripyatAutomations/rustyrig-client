@@ -116,7 +116,9 @@ typedef struct {
    gint64 hf_checked_at;
    gboolean hf_cached;
    double hf_sfi,hf_k,hf_a;
-   guint legend_corner;     /* 0=TL, 1=TR, 2=BL, 3=BR */
+   double legend_x, legend_y; /* Normalized [0,1] position within movable map area. */
+   gboolean legend_dragging;
+   double legend_drag_offset_x, legend_drag_offset_y;
    GPtrArray *user_markers; /* Persisted in client.db, never session spot DB. */
    rr_receiver_directory_snapshot_row_t *receivers;
    size_t receiver_count;
@@ -2264,7 +2266,11 @@ static void map_draw_scale(MapView *v, cairo_t *cr, int w, int h) {
    }
    cairo_save(cr);
    /* Keep the scale clear of a legend snapped to the bottom-left. */
-   const double x = (v->legend_visible && v->legend_corner == 2 && w >= 490) ? 270. : 17., base = h - 19.;
+   double legend_x=0.,legend_y=0.;
+   const gboolean legend_bottom_left =
+      v->legend_visible && map_legend_rect(v,w,h,&legend_x,&legend_y) &&
+      legend_x<265. && legend_y+MAP_LEGEND_HEIGHT>h-60.;
+   const double x = legend_bottom_left && w >= 490 ? 270. : 17., base = h - 19.;
    cairo_set_source_rgba(cr, 0., 0., 0., .68);
    cairo_rectangle(cr, x - 8., base - 32., pixels + 25., 43.);
    cairo_fill(cr);
@@ -2309,13 +2315,29 @@ static void map_hf_conditions_refresh(MapView *v) {
 }
 
 /* Overlay legend stays on the map, outside repeated world tiles. */
+/* A map-relative position survives window resizes and HiDPI changes.
+ * Clamp to the drawable map viewport: the entire legend stays reachable. */
+#define MAP_LEGEND_WIDTH 244.
+#define MAP_LEGEND_HEIGHT 373.
+#define MAP_LEGEND_MARGIN 12.
+static gboolean map_legend_rect(MapView *v,int w,int h,double *x,double *y) {
+   if(w<260 || h<380)return FALSE;
+   const double max_x=MAX(0.,w-MAP_LEGEND_WIDTH);
+   const double max_y=MAX(0.,h-MAP_LEGEND_HEIGHT);
+   *x=CLAMP(v->legend_x,0.,1.)*max_x;
+   *y=CLAMP(v->legend_y,0.,1.)*max_y;
+   return TRUE;
+}
+static gboolean map_legend_hit(MapView *v,int w,int h,double px,double py) {
+   double x,y;
+   return v->legend_visible && map_legend_rect(v,w,h,&x,&y) &&
+      px>=x && py>=y && px<x+MAP_LEGEND_WIDTH && py<y+MAP_LEGEND_HEIGHT;
+}
+static void map_legend_save(MapView *v);
 static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
-   if (!v->legend_visible || w < 260 || h < 380) {
-      return;
-   }
-   const double width = 244., height = 373., margin = 12.;
-   const double x = (v->legend_corner & 1) ? w - width - margin : margin;
-   const double y = (v->legend_corner & 2) ? h - height - margin : margin;
+   double x,y;
+   if(!v->legend_visible || !map_legend_rect(v,w,h,&x,&y))return;
+   const double width=MAP_LEGEND_WIDTH, height=MAP_LEGEND_HEIGHT;
    cairo_save(cr);
    cairo_set_source_rgba(cr, 0.07, 0.09, 0.12, 0.87);
    cairo_rectangle(cr, x, y, width, height);
@@ -2571,6 +2593,16 @@ static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer unused)
    if (event->button != 1) {
       return FALSE;
    }
+   int w=gtk_widget_get_allocated_width(widget);
+   int h=gtk_widget_get_allocated_height(widget);
+   if(map_legend_hit(&map_view,w,h,event->x,event->y)) {
+      double x,y;
+      map_legend_rect(&map_view,w,h,&x,&y);
+      map_view.legend_dragging=TRUE;
+      map_view.legend_drag_offset_x=event->x-x;
+      map_view.legend_drag_offset_y=event->y-y;
+      return TRUE;
+   }
    map_view.dragging = TRUE;
    map_view.manual_pan = TRUE;
    map_view.drag_x = event->x;
@@ -2579,6 +2611,18 @@ static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer unused)
 }
 static gboolean motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)unused;
+   if(map_view.legend_dragging) {
+      int w=gtk_widget_get_allocated_width(widget);
+      int h=gtk_widget_get_allocated_height(widget);
+      const double available_x=MAX(0.,w-MAP_LEGEND_WIDTH);
+      const double available_y=MAX(0.,h-MAP_LEGEND_HEIGHT);
+      map_view.legend_x=available_x>0. ?
+         CLAMP((event->x-map_view.legend_drag_offset_x)/available_x,0.,1.) : 0.;
+      map_view.legend_y=available_y>0. ?
+         CLAMP((event->y-map_view.legend_drag_offset_y)/available_y,0.,1.) : 0.;
+      gtk_widget_queue_draw(widget);
+      return TRUE;
+   }
    if (!map_view.dragging) {
       return FALSE;
    }
@@ -2596,6 +2640,11 @@ static gboolean release(GtkWidget *widget, GdkEventButton *event, gpointer unuse
    (void)unused;
    if (event->button != 1) {
       return FALSE;
+   }
+   if(map_view.legend_dragging) {
+      map_view.legend_dragging=FALSE;
+      map_legend_save(&map_view);
+      return TRUE;
    }
    map_view.dragging = FALSE;
    return TRUE;
@@ -4022,7 +4071,8 @@ void rr_gtk_map_init(void) {
    v->aurora_refresh=g_timeout_add_seconds(60,map_aurora_refresh,NULL);
    (void)map_aurora_refresh(NULL);
    v->legend_visible = FALSE;
-   v->legend_corner = 1;
+   v->legend_x = 1.;
+   v->legend_y = 0.;
    v->label_scale = 1.;
    v->spot_line_width = 1.5;
    v->marker_scale = 1.;
@@ -4052,10 +4102,20 @@ void rr_gtk_map_init(void) {
    }
    char *legend_settings = rrclient_database_setting_get(MAP_LEGEND_SETTINGS_KEY);
    if (legend_settings) {
-      unsigned shown = 0, corner = 1;
-      if (sscanf(legend_settings, "%u %u", &shown, &corner) == 2 && corner < 4) {
-         v->legend_visible = shown != 0;
-         v->legend_corner = corner;
+      unsigned shown=0,corner=1;
+      double x=0.,y=0.;
+      if(sscanf(legend_settings,"%u %lf %lf",&shown,&x,&y)==3 &&
+         isfinite(x) && isfinite(y) &&
+         x>=0. && x<=1. && y>=0. && y<=1.) {
+         v->legend_visible=shown!=0;
+         v->legend_x=x;
+         v->legend_y=y;
+      } else if(sscanf(legend_settings,"%u %u",&shown,&corner)==2 &&
+                corner<4) {
+         /* Import legacy corner preference once; next save uses position. */
+         v->legend_visible=shown!=0;
+         v->legend_x=(corner&1)?1.:0.;
+         v->legend_y=(corner&2)?1.:0.;
       }
       g_free(legend_settings);
    }
@@ -4108,6 +4168,7 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.dataset_notice = NULL;
    map_view.dataset_label = NULL;
    map_view.dragging = FALSE;
+   map_view.legend_dragging = FALSE;
 }
 /* A locator is an area. Show a nearby populated place and only confirmed
  * enclosing administrative divisions, never claim a precise city fix. */
@@ -4172,8 +4233,10 @@ static void map_lookup_grid_clicked(GtkButton *button, gpointer unused) {
    gtk_widget_destroy(dlg);
 }
 static void map_legend_save(MapView *v) {
-   char data[24];
-   g_snprintf(data, sizeof(data), "%u %u", v->legend_visible ? 1u : 0u, v->legend_corner);
+   char data[80];
+   g_snprintf(data,sizeof(data),"%u %.6f %.6f",
+      v->legend_visible?1u:0u,CLAMP(v->legend_x,0.,1.),
+      CLAMP(v->legend_y,0.,1.));
    (void)rrclient_database_setting_set(MAP_LEGEND_SETTINGS_KEY, data);
 }
 static void map_legend_toggled(GtkToggleButton *toggle, gpointer user) {
@@ -4195,19 +4258,6 @@ static void map_legend_toggled(GtkToggleButton *toggle, gpointer user) {
                                v->layer_refresh_min[MAP_XRAY]);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
-static void map_legend_corner_changed(GtkComboBox *combo, gpointer user) {
-   MapView *v = user;
-   gint corner = gtk_combo_box_get_active(combo);
-   if (corner < 0 || corner > 3) {
-      return;
-   }
-   v->legend_corner = (guint)corner;
-   map_legend_save(v);
-   if (v->canvas) {
-      gtk_widget_queue_draw(v->canvas);
-   }
-}
-
 /* Preserve the visible feed width across hide/show and map page recreation. */
 static void map_decodes_splitter_positioned(GObject *object, GParamSpec *pspec, gpointer user) {
    (void)pspec;
@@ -4574,17 +4624,11 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_tooltip_text(legend_toggle, "Draw the RF-band color and decode-shape legend over the map");
    g_signal_connect(legend_toggle, "toggled", G_CALLBACK(map_legend_toggled), v);
    gtk_box_pack_start(GTK_BOX(appearance_page), legend_toggle, FALSE, FALSE, 0);
-   GtkWidget *corner_label = gtk_label_new("Legend corner");
-   gtk_label_set_xalign(GTK_LABEL(corner_label), 0.);
-   gtk_box_pack_start(GTK_BOX(appearance_page), corner_label, FALSE, FALSE, 0);
-   GtkWidget *corner = gtk_combo_box_text_new();
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(corner), "Top left");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(corner), "Top right");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(corner), "Bottom left");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(corner), "Bottom right");
-   gtk_combo_box_set_active(GTK_COMBO_BOX(corner), (gint)v->legend_corner);
-   g_signal_connect(corner, "changed", G_CALLBACK(map_legend_corner_changed), v);
-   gtk_box_pack_start(GTK_BOX(appearance_page), corner, FALSE, FALSE, 0);
+   GtkWidget *legend_hint=gtk_label_new(
+      "Drag the legend anywhere on the map to reposition it.");
+   gtk_label_set_xalign(GTK_LABEL(legend_hint),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(legend_hint),TRUE);
+   gtk_box_pack_start(GTK_BOX(appearance_page),legend_hint,FALSE,FALSE,0);
    gtk_stack_add_named(GTK_STACK(settings_stack),decodes_page,"decodes");
    gtk_stack_add_named(GTK_STACK(settings_stack),appearance_page,"appearance");
 
