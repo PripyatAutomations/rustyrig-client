@@ -3777,12 +3777,14 @@ static void map_draw_scale(MapView *v, cairo_t *cr, int w, int h) {
    if (!isfinite(pixels) || pixels < 1.) {
       return;
    }
-   char label[64];
-   if (km >= 1.) {
-      g_snprintf(label, sizeof(label), "%.0f km", km);
-   } else {
-      g_snprintf(label, sizeof(label), "%.0f m", km * 1000.);
-   }
+   char metric[32],imperial[32],label[80];
+   if(km>=1.)g_snprintf(metric,sizeof(metric),"%.0f km",km);
+   else g_snprintf(metric,sizeof(metric),"%.0f m",km*1000.);
+   const double miles=km*.621371192;
+   if(miles>=.1)g_snprintf(imperial,sizeof(imperial),"%.1f mi",miles);
+   else g_snprintf(imperial,sizeof(imperial),"%.0f ft",km*3280.839895);
+   g_snprintf(label,sizeof(label),"%s / %s",
+      v->measure_metric?metric:imperial,v->measure_metric?imperial:metric);
    cairo_save(cr);
    /* Keep the scale clear of a legend snapped to the bottom-left. */
    double legend_x=0.,legend_y=0.;
