@@ -163,6 +163,7 @@ typedef struct {
    double iss_lat,iss_lon,iss_alt_km;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
+   GtkWidget *iss_status;
    rr_map_quakes_t *quakes_snapshot;
    gint64 quakes_updated,quakes_attempt;
    guint quakes_timer;
@@ -2028,9 +2029,21 @@ static void map_iss_received(GObject *source,GAsyncResult *result,gpointer unuse
    }
    g_free(body);g_free(errors);g_clear_error(&error);
 }
+static void map_iss_status_update(MapView *v) {
+   if(!v->iss_status)return;
+   const gint64 age=v->iss_updated?
+      (gint64)time(NULL)-v->iss_updated:INT64_MAX;
+   gchar *message=age<=180?
+      g_strdup_printf("ISS: %lld seconds old · %.0f km altitude",
+         (long long)MAX((gint64)0,age),v->iss_alt_km):
+      g_strdup("ISS: awaiting fresh position (stale data hidden)");
+   gtk_label_set_text(GTK_LABEL(v->iss_status),message);
+   g_free(message);
+}
 static gboolean map_iss_refresh(gpointer unused) {
    (void)unused;
    MapView *v=&map_view;
+   map_iss_status_update(v);
    if(v->iss_stopping || v->iss_fetching ||
       !v->layer_visible[MAP_SATELLITES])return G_SOURCE_CONTINUE;
    const gint64 now=(gint64)time(NULL);
@@ -2105,12 +2118,30 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->metar_snapshot || !v->metar_updated ||
       (gint64)time(NULL)-v->metar_updated>10800)return;
    cairo_save(cr);
+   GHashTable *occupied=(wind_only || temp_only)?
+      g_hash_table_new(g_direct_hash,g_direct_equal):NULL;
+   guint displayed=0;
    for(guint i=0;i<v->metar_snapshot->stations->len;i++) {
+      if(occupied && displayed>=250)break;
       rr_map_metar_station_t station=g_array_index(
          v->metar_snapshot->stations,rr_map_metar_station_t,i);
       double x,y;
       project(v,station.longitude,station.latitude,width,height,&x,&y);
+      const double period=width*v->zoom;
+      if(occupied && period>0.)x+=round((width*.5-x)/period)*period;
       if(x< -25. || x>width+25. || y< -25. || y>height+25.)continue;
+      if(occupied) {
+         if((wind_only && (!station.has_wind ||
+              !isfinite(station.wind_degrees) || station.wind_knots<2.)) ||
+            (temp_only && !station.has_temperature))continue;
+         const gint spacing=v->zoom<2.?85:v->zoom<5.?60:45;
+         const guint col=(guint)MAX(0.,floor((x+25.)/spacing));
+         const guint row=(guint)MAX(0.,floor((y+25.)/spacing));
+         const guint key=row*65536u+col+1u;
+         if(g_hash_table_contains(occupied,GUINT_TO_POINTER(key)))continue;
+         g_hash_table_add(occupied,GUINT_TO_POINTER(key));
+         displayed++;
+      }
       if(!wind_only && !temp_only && !v->layer_visible[MAP_LAND_TEMP]) {
          cairo_new_path(cr);
          cairo_arc(cr,x,y,3.8*map_marker_draw_scale(v),0.,2.*M_PI);
@@ -2157,6 +2188,7 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
          cairo_show_text(cr,temperature);
       }
    }
+   if(occupied)g_hash_table_unref(occupied);
    cairo_restore(cr);
 }
 static gboolean map_metar_context(GtkWidget *widget,GdkEventButton *event,
@@ -2164,7 +2196,8 @@ static gboolean map_metar_context(GtkWidget *widget,GdkEventButton *event,
    (void)unused;
    MapView *v=&map_view;
    if(event->button!=GDK_BUTTON_SECONDARY ||
-      !(v->layer_visible[MAP_METAR_OBS] || v->layer_visible[MAP_LAND_TEMP]) ||
+      !(v->layer_visible[MAP_METAR_OBS] || v->layer_visible[MAP_LAND_TEMP] ||
+        v->layer_visible[MAP_METAR_WIND] || v->layer_visible[MAP_METAR_TEMP_LABELS]) ||
       !v->metar_snapshot ||
       (gint64)time(NULL)-v->metar_updated>10800)return FALSE;
    int w=gtk_widget_get_allocated_width(widget);
@@ -7432,6 +7465,7 @@ static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
    v->metar_status=NULL;
+   v->iss_status=NULL;
    v->quakes_status=NULL;
    v->sea_points_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
@@ -7502,6 +7536,13 @@ static void map_layers_rebuild(MapView *v) {
             G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
          gtk_box_pack_start(GTK_BOX(group),refresh_row,FALSE,FALSE,0);
+      }
+      if(id==MAP_SATELLITES) {
+         v->iss_status=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(v->iss_status),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(v->iss_status),TRUE);
+         gtk_box_pack_start(GTK_BOX(group),v->iss_status,FALSE,FALSE,1);
+         map_iss_status_update(v);
       }
       if(id==MAP_NWS_ALERTS) {
          v->alerts_status=gtk_label_new(NULL);
