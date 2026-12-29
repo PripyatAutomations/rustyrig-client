@@ -14,6 +14,8 @@
 #include <rrclient/sgp4.h>
 #include <rrclient/map.wms.h>
 #include <rrclient/map.quakes.h>
+#include <rrclient/map.cache-meta.h>
+#include <rrclient/map.pota.h>
 #include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
@@ -147,6 +149,9 @@ typedef struct {
    gboolean layer_visible[MAP_LAYER_COUNT];
    guint layer_opacity[MAP_LAYER_COUNT], layer_order[MAP_LAYER_COUNT], active_layer;
    guint layer_refresh_min[MAP_LAYER_COUNT]; /* 0: locally computed / event driven */
+   rr_map_cache_meta_t cache_meta[MAP_LAYER_COUNT];
+   GtkWidget *cache_status[MAP_LAYER_COUNT];
+   guint cache_status_tick;
    gint64 aurora_last_attempt;
    gboolean aurora_fetching;
    GtkWidget *layer_list, *layers_window, *layers_scroll;
@@ -179,11 +184,15 @@ typedef struct {
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
    GtkWidget *iss_status;
+   rr_map_pota_t *pota_snapshot;
+   gint64 pota_updated,pota_attempt;
+   gboolean pota_fetching,pota_stopping;
+   guint pota_timer;
    rr_map_quakes_t *quakes_snapshot;
    gint64 quakes_updated,quakes_attempt;
    guint quakes_timer;
    gboolean quakes_fetching,quakes_stopping;
-   GtkWidget *quakes_status;
+   GtkWidget *quakes_status,*pota_status;
    GArray *sea_points;
    gint64 sea_points_updated,sea_points_attempt;
    guint sea_points_tick;
@@ -8358,6 +8367,159 @@ static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
  * label, scale, refresh spin and two move buttons forces the entire GTK
  * settings popover wider than the monitor and creates a horizontal scrollbar.
  * Allow vertical scrolling, never horizontal scrolling. */
+
+/* One provenance/freshness model shared by *all* network overlays.
+ * Cache age is download time; observed_at is taken from individual records,
+ * never invented from the cache file's mtime or the HTTP request time. */
+static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
+   memset(m,0,sizeof(*m));
+   switch(id) {
+   case MAP_AURORA:
+      m->source="NOAA SWPC · OVATION";
+      m->url="https://services.swpc.noaa.gov/";
+      m->retrieved_at=v->aurora_updated;
+      m->last_attempt_at=v->aurora_last_attempt;
+      m->has_data=v->aurora_surface!=NULL;
+      m->fetching=v->aurora_fetching;m->stale_after_seconds=3600;break;
+   case MAP_DRAP:
+      m->source="NOAA SWPC · D-RAP";
+      m->url="https://services.swpc.noaa.gov/";
+      m->retrieved_at=v->drap_updated;m->last_attempt_at=v->drap_last_attempt;
+      m->has_data=v->drap_surface!=NULL;m->fetching=v->drap_fetching;
+      m->stale_after_seconds=3600;break;
+   case MAP_NWS_ALERTS:
+      m->source="NOAA National Weather Service · alerts";
+      m->url="https://api.weather.gov/alerts/active";
+      m->retrieved_at=v->alerts_updated;
+      m->last_attempt_at=v->alerts_last_attempt;
+      m->has_data=v->alerts_snapshot!=NULL;m->fetching=v->alerts_fetching;
+      m->error=v->alerts_error;
+      m->stale_after_seconds=7200;break;
+   case MAP_METAR_OBS:case MAP_WEATHER_ICONS:
+   case MAP_METAR_WIND:case MAP_METAR_TEMP_LABELS:
+      m->source="NOAA Aviation Weather Center · METAR";
+      m->url="https://aviationweather.gov/";
+      m->retrieved_at=v->metar_updated;m->last_attempt_at=v->metar_last_attempt;
+      m->has_data=v->metar_snapshot!=NULL;m->fetching=v->metar_fetching;
+      m->stale_after_seconds=10800;
+      if(v->metar_snapshot && v->metar_snapshot->stations) {
+         m->records=v->metar_snapshot->stations->len;
+         for(guint i=0;i<v->metar_snapshot->stations->len;i++) {
+            const rr_map_metar_station_t *item=&g_array_index(
+               v->metar_snapshot->stations,rr_map_metar_station_t,i);
+            if(item->observed_at<=0)continue;
+            if(!m->oldest_observed_at || item->observed_at<m->oldest_observed_at)
+               m->oldest_observed_at=item->observed_at;
+            if(item->observed_at>m->newest_observed_at)
+               m->newest_observed_at=item->observed_at;
+         }
+      }
+      break;
+   case MAP_NEXRAD:case MAP_GOES_IR:case MAP_GLOBAL_IR:
+   case MAP_SEA_TEMP_GRADIENT:case MAP_LAND_TEMP:
+      for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++) {
+         if(map_wms_sources[i].layer!=id)continue;
+         m->source=map_wms_sources[i].title;
+         m->url=map_wms_sources[i].endpoint;
+         m->retrieved_at=v->wms_updated[i];
+         m->last_attempt_at=v->wms_attempt[i];
+         m->has_data=v->wms_surface[i]!=NULL;
+         m->fetching=v->wms_fetching[i];
+         m->error=v->wms_error[i];
+         m->stale_after_seconds=i==3?172800:i==4?43200:7200;
+         return TRUE;
+      }
+      return FALSE;
+   case MAP_SEA_TEMP_POINTS:
+      m->source="NOAA NDBC · sea temperature stations";
+      m->url="https://www.ndbc.noaa.gov/";
+      m->retrieved_at=v->sea_points_updated;
+      m->last_attempt_at=v->sea_points_attempt;
+      m->has_data=v->sea_points!=NULL;m->fetching=v->sea_points_fetching;
+      m->stale_after_seconds=7200;
+      if(v->sea_points) {
+         m->records=v->sea_points->len;
+         for(guint i=0;i<v->sea_points->len;i++) {
+            const MapSeaPoint *p=&g_array_index(v->sea_points,MapSeaPoint,i);
+            if(p->observed_at<=0)continue;
+            if(!m->oldest_observed_at || p->observed_at<m->oldest_observed_at)
+               m->oldest_observed_at=p->observed_at;
+            if(p->observed_at>m->newest_observed_at)
+               m->newest_observed_at=p->observed_at;
+         }
+      }
+      break;
+   case MAP_USGS_QUAKES:
+      m->source="USGS · earthquakes (M2.5+)";
+      m->url="https://earthquake.usgs.gov/earthquakes/feed/v1.0/";
+      m->retrieved_at=v->quakes_updated;m->last_attempt_at=v->quakes_attempt;
+      m->has_data=v->quakes_snapshot!=NULL;m->fetching=v->quakes_fetching;
+      m->stale_after_seconds=7200;
+      if(v->quakes_snapshot && v->quakes_snapshot->events) {
+         m->records=v->quakes_snapshot->events->len;
+         for(guint i=0;i<v->quakes_snapshot->events->len;i++) {
+            const rr_map_quake_t *q=&g_array_index(
+               v->quakes_snapshot->events,rr_map_quake_t,i);
+            if(q->origin_utc<=0)continue;
+            if(!m->oldest_observed_at || q->origin_utc<m->oldest_observed_at)
+               m->oldest_observed_at=q->origin_utc;
+            if(q->origin_utc>m->newest_observed_at)
+               m->newest_observed_at=q->origin_utc;
+         }
+      }
+      break;
+   case MAP_SATELLITES:
+      m->source="CelesTrak · GP OMM/CSV (orbital epochs)";
+      m->url="https://celestrak.org/NORAD/elements/";
+      m->stale_after_seconds=7*86400;
+      for(guint i=0;i<MAP_SAT_GROUP_COUNT;i++) {
+         if(v->omm_updated[i]>m->retrieved_at)m->retrieved_at=v->omm_updated[i];
+         if(v->tle_attempt[i]>m->last_attempt_at)
+            m->last_attempt_at=v->tle_attempt[i];
+         m->records+=v->omm_count[i];
+         if(v->omm_elements[i])m->has_data=TRUE;
+         if(v->tle_fetching[i])m->fetching=TRUE;
+      }
+      break;
+   case MAP_POTA:
+      m->source="Parks on the Air · live activator spots";
+      m->url="https://api.pota.app/spot/activator";
+      m->retrieved_at=v->pota_updated;m->last_attempt_at=v->pota_attempt;
+      m->has_data=v->pota_snapshot!=NULL;m->fetching=v->pota_fetching;
+      m->stale_after_seconds=900;
+      if(v->pota_snapshot && v->pota_snapshot->spots) {
+         m->records=v->pota_snapshot->spots->len;
+         for(guint i=0;i<v->pota_snapshot->spots->len;i++) {
+            const rr_map_pota_spot_t *p=&g_array_index(
+               v->pota_snapshot->spots,rr_map_pota_spot_t,i);
+            if(!m->oldest_observed_at || p->observed_at<m->oldest_observed_at)
+               m->oldest_observed_at=p->observed_at;
+            if(p->observed_at>m->newest_observed_at)
+               m->newest_observed_at=p->observed_at;
+         }
+      }
+      break;
+   default: return FALSE; /* local and event-driven layers have no HTTP cache */
+   }
+   return TRUE;
+}
+static gboolean map_cache_status_refresh(gpointer user) {
+   MapView *v=user;
+   for(guint id=0;id<MAP_LAYER_COUNT;id++) {
+      rr_map_cache_meta_t meta={0};
+      if(!map_cache_metadata(v,id,&meta))continue;
+      v->cache_meta[id]=meta;
+      if(v->cache_status[id]) {
+         gchar *status=rr_map_cache_meta_format(&meta,(gint64)time(NULL));
+         gtk_label_set_text(GTK_LABEL(v->cache_status[id]),status);
+         gtk_widget_set_tooltip_text(v->cache_status[id],
+           meta.url?meta.url:meta.source);
+         g_free(status);
+      }
+   }
+   return G_SOURCE_CONTINUE;
+}
+
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
@@ -8371,6 +8533,8 @@ static void map_layers_rebuild(MapView *v) {
    v->satellite_elevation=NULL;
    v->quakes_status=NULL;
    v->sea_points_status=NULL;
+   v->pota_status=NULL;
+   memset(v->cache_status,0,sizeof(v->cache_status));
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
@@ -8439,6 +8603,17 @@ static void map_layers_rebuild(MapView *v) {
             G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
          gtk_box_pack_start(GTK_BOX(group),refresh_row,FALSE,FALSE,0);
+      }
+      rr_map_cache_meta_t cache_info={0};
+      if(map_cache_metadata(v,id,&cache_info)) {
+         GtkWidget *provenance=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(provenance),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(provenance),TRUE);
+         gtk_label_set_line_wrap_mode(GTK_LABEL(provenance),PANGO_WRAP_WORD_CHAR);
+         gtk_widget_set_tooltip_text(provenance,
+            cache_info.url?cache_info.url:cache_info.source);
+         gtk_box_pack_start(GTK_BOX(group),provenance,FALSE,FALSE,1);
+         v->cache_status[id]=provenance;
       }
       if(id==MAP_SATELLITES) {
          v->iss_status=gtk_label_new(NULL);
