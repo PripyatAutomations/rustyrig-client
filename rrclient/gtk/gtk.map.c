@@ -1727,6 +1727,232 @@ static gchar *map_metar_cache_path(void) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
                            "awc-metar.json",NULL);
 }
+/* Compact weather pictograms, drawn in Cairo logical units. Unlike the
+ * METAR station-model layer these show only reported conditions. */
+typedef struct { guint index; double x,y; } MapWeatherPin;
+static const char *map_weather_name(rr_map_metar_weather_t weather) {
+   switch(weather) {
+   case RR_MAP_METAR_WEATHER_CLEAR:return "Clear";
+   case RR_MAP_METAR_WEATHER_PARTLY_CLOUDY:return "Partly cloudy";
+   case RR_MAP_METAR_WEATHER_CLOUDY:return "Cloudy / overcast";
+   case RR_MAP_METAR_WEATHER_RAIN:return "Rain / showers";
+   case RR_MAP_METAR_WEATHER_SNOW:return "Snow / frozen precipitation";
+   case RR_MAP_METAR_WEATHER_THUNDER:return "Thunderstorms";
+   case RR_MAP_METAR_WEATHER_FOG:return "Fog / mist / haze";
+   default:return "Condition unavailable";
+   }
+}
+static GArray *map_weather_pins(MapView *v,int w,int h) {
+   GArray *pins=g_array_new(FALSE,FALSE,sizeof(MapWeatherPin));
+   if(!v->metar_snapshot || !v->metar_updated ||
+      (gint64)time(NULL)-v->metar_updated>10800)return pins;
+   const unsigned cap=v->zoom<1.5?24:v->zoom<3.?42:v->zoom<6.?80:140;
+   const double spacing=v->zoom<1.5?85.:v->zoom<3.?64.:v->zoom<6.?53.:43.;
+   const gint64 now=(gint64)time(NULL);
+   for(guint i=0;i<v->metar_snapshot->stations->len && pins->len<cap;i++) {
+      const rr_map_metar_station_t *p=&g_array_index(
+         v->metar_snapshot->stations,rr_map_metar_station_t,i);
+      if(p->weather==RR_MAP_METAR_WEATHER_UNKNOWN ||
+         (p->observed_at &&
+          (p->observed_at>now+600 || now-p->observed_at>10800)))continue;
+      double x,y;
+      project(v,p->longitude,p->latitude,w,h,&x,&y);
+      if(x<10.||x>w-10.||y<10.||y>h-10.)continue;
+      gboolean blocked=FALSE;
+      for(guint j=0;j<pins->len;j++) {
+         const MapWeatherPin *other=&g_array_index(pins,MapWeatherPin,j);
+         if(fabs(other->x-x)<spacing && fabs(other->y-y)<spacing) {
+            blocked=TRUE;break;
+         }
+      }
+      if(blocked)continue;
+      MapWeatherPin pin={i,x,y};
+      g_array_append_val(pins,pin);
+   }
+   return pins;
+}
+static void map_weather_cloud(cairo_t *cr) {
+   cairo_new_path(cr);
+   cairo_arc(cr,-5.,1.,3.6,M_PI*.5,M_PI*1.5);
+   cairo_arc(cr,-1.8,-2.,4.,M_PI,2.*M_PI);
+   cairo_arc(cr,4.,0.,3.7,M_PI*1.5,M_PI*2.5);
+   cairo_close_path(cr);
+   cairo_set_source_rgba(cr,.87,.92,.97,1.);
+   cairo_fill(cr);
+   cairo_set_source_rgba(cr,.27,.40,.53,.92);
+   cairo_set_line_width(cr,.8);
+   cairo_new_path(cr);
+   cairo_move_to(cr,-6.,4.);
+   cairo_line_to(cr,6.,4.);
+   cairo_stroke(cr);
+}
+static void map_weather_sun(cairo_t *cr,double cx,double cy) {
+   cairo_set_source_rgb(cr,1.,.82,.25);
+   cairo_new_path(cr);
+   cairo_arc(cr,cx,cy,3.2,0.,2.*M_PI);
+   cairo_fill(cr);
+   cairo_set_line_width(cr,1.3);
+   for(int j=0;j<8;j++) {
+      const double a=j*M_PI/4.;
+      cairo_move_to(cr,cx+5.*cos(a),cy+5.*sin(a));
+      cairo_line_to(cr,cx+7.*cos(a),cy+7.*sin(a));
+   }
+   cairo_stroke(cr);
+}
+static void map_weather_symbol(cairo_t *cr,double x,double y,
+                               rr_map_metar_weather_t weather,double scale) {
+   cairo_save(cr);
+   cairo_translate(cr,x,y);
+   cairo_scale(cr,scale,scale);
+   cairo_set_source_rgba(cr,.06,.12,.19,.88);
+   cairo_new_path(cr);
+   cairo_arc(cr,0.,0.,12.5,0.,2.*M_PI);
+   cairo_fill(cr);
+   cairo_set_line_width(cr,1.);
+   cairo_set_source_rgba(cr,.44,.64,.75,.72);
+   cairo_new_path(cr);
+   cairo_arc(cr,0.,0.,12.1,0.,2.*M_PI);
+   cairo_stroke(cr);
+   if(weather==RR_MAP_METAR_WEATHER_CLEAR)map_weather_sun(cr,0.,0.);
+   else if(weather==RR_MAP_METAR_WEATHER_FOG) {
+      cairo_set_line_width(cr,1.9);
+      cairo_set_source_rgba(cr,.80,.90,.95,.96);
+      for(int j=-1;j<=1;j++) {
+         cairo_new_path(cr);
+         cairo_move_to(cr,-7.,j*4.);
+         cairo_curve_to(cr,-3.,j*4.-1.8,2.,j*4.+1.8,7.,j*4.);
+         cairo_stroke(cr);
+      }
+   } else {
+      if(weather==RR_MAP_METAR_WEATHER_PARTLY_CLOUDY)
+         map_weather_sun(cr,-4.5,-4.);
+      map_weather_cloud(cr);
+      if(weather==RR_MAP_METAR_WEATHER_RAIN) {
+         cairo_set_source_rgb(cr,.28,.71,1.);
+         cairo_set_line_width(cr,1.8);
+         for(int j=-1;j<=1;j++) {
+            cairo_move_to(cr,j*5.-1.,6.);
+            cairo_line_to(cr,j*5.-3.,9.);
+         }
+         cairo_stroke(cr);
+      } else if(weather==RR_MAP_METAR_WEATHER_SNOW) {
+         cairo_set_source_rgb(cr,.76,.93,1.);
+         cairo_set_line_width(cr,1.);
+         for(int j=-1;j<=1;j++) {
+            const double cx=j*5.,cy=8.;
+            cairo_move_to(cr,cx-2.,cy);cairo_line_to(cr,cx+2.,cy);
+            cairo_move_to(cr,cx,cy-2.);cairo_line_to(cr,cx,cy+2.);
+            cairo_move_to(cr,cx-1.5,cy-1.5);cairo_line_to(cr,cx+1.5,cy+1.5);
+         }
+         cairo_stroke(cr);
+      } else if(weather==RR_MAP_METAR_WEATHER_THUNDER) {
+         cairo_set_source_rgb(cr,1.,.80,.20);
+         cairo_new_path(cr);
+         cairo_move_to(cr,1.,4.);
+         cairo_line_to(cr,-3.,9.);
+         cairo_line_to(cr,1.,9.);
+         cairo_line_to(cr,-1.,12.);
+         cairo_line_to(cr,6.,7.);
+         cairo_line_to(cr,2.,7.);
+         cairo_close_path(cr);
+         cairo_fill(cr);
+      }
+   }
+   cairo_restore(cr);
+}
+static void map_weather_icons_draw(MapView *v,cairo_t *cr,int w,int h) {
+   GArray *pins=map_weather_pins(v,w,h);
+   cairo_save(cr);
+   for(guint i=0;i<pins->len;i++) {
+      const MapWeatherPin *pin=&g_array_index(pins,MapWeatherPin,i);
+      const rr_map_metar_station_t *station=&g_array_index(
+         v->metar_snapshot->stations,rr_map_metar_station_t,pin->index);
+      map_weather_symbol(cr,pin->x,pin->y,station->weather,
+                         CLAMP(.68+.12*(v->zoom-1.),.68,1.));
+   }
+   cairo_restore(cr);
+   g_array_unref(pins);
+}
+static gboolean map_weather_icons_hit(MapView *v,GtkWidget *widget,
+                                       double px,double py,
+                                       rr_map_metar_station_t *out) {
+   if(!v->layer_visible[MAP_WEATHER_ICONS] || !v->metar_snapshot)return FALSE;
+   GArray *pins=map_weather_pins(v,gtk_widget_get_allocated_width(widget),
+                                 gtk_widget_get_allocated_height(widget));
+   gboolean found=FALSE;
+   for(guint i=0;i<pins->len;i++) {
+      const MapWeatherPin *pin=&g_array_index(pins,MapWeatherPin,i);
+      if(hypot(pin->x-px,pin->y-py)<=14.) {
+         *out=g_array_index(v->metar_snapshot->stations,
+                            rr_map_metar_station_t,pin->index);
+         found=TRUE;
+         break;
+      }
+   }
+   g_array_unref(pins);
+   return found;
+}
+static gboolean map_weather_icons_tooltip(GtkWidget *widget,gint px,gint py,
+                                         gboolean keyboard,GtkTooltip *tip,
+                                         gpointer unused) {
+   (void)unused;
+   if(keyboard)return FALSE;
+   rr_map_metar_station_t station={0};
+   if(!map_weather_icons_hit(&map_view,widget,px,py,&station))return FALSE;
+   gchar *label=g_strdup_printf("%s — %s%s%s",
+      station.icao,map_weather_name(station.weather),
+      station.weather_code[0]?" · ":"",
+      station.weather_code[0]?station.weather_code:"");
+   gtk_tooltip_set_text(tip,label);
+   g_free(label);
+   return TRUE;
+}
+static gboolean map_weather_icons_context(GtkWidget *widget,
+                                           GdkEventButton *event,gpointer unused) {
+   (void)unused;
+   if(event->button!=GDK_BUTTON_SECONDARY)return FALSE;
+   rr_map_metar_station_t station={0};
+   if(!map_weather_icons_hit(&map_view,widget,event->x,event->y,&station))
+      return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *heading=g_strdup_printf("%s — %s",station.icao,
+                                   map_weather_name(station.weather));
+   GtkWidget *label=gtk_menu_item_new_with_label(heading);
+   gtk_widget_set_sensitive(label,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+   g_free(heading);
+   if(station.weather_code[0]) {
+      gchar *code=g_strdup_printf("METAR weather: %s",station.weather_code);
+      label=gtk_menu_item_new_with_label(code);
+      gtk_widget_set_sensitive(label,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+      g_free(code);
+   }
+   if(station.has_temperature) {
+      gchar *temp=g_strdup_printf("Air: %.1f °C (%.1f °F)",
+                    station.temperature_c,station.temperature_c*1.8+32.);
+      label=gtk_menu_item_new_with_label(temp);
+      gtk_widget_set_sensitive(label,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+      g_free(temp);
+   }
+   if(station.observed_at) {
+      GDateTime *dt=g_date_time_new_from_unix_utc(station.observed_at);
+      if(dt) {
+         gchar *stamp=g_date_time_format(dt,"%Y-%m-%d %H:%M UTC");
+         label=gtk_menu_item_new_with_label(stamp);
+         gtk_widget_set_sensitive(label,FALSE);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+         g_free(stamp);
+         g_date_time_unref(dt);
+      }
+   }
+   g_signal_connect_swapped(menu,"selection-done",
+                            G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
 static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->metar_snapshot || !v->metar_updated ||
       (gint64)time(NULL)-v->metar_updated>10800)return;
