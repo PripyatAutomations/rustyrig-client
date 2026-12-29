@@ -2521,22 +2521,16 @@ static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height,
       double age=MAX((gint64)0,now-received);
       /* Fade the local path in the same 15/30/60-minute tiers. */
       double alpha=age>=3600.?.38:age>=1800.?.47:age>=900.?.55:.65;
-      double shortest=lon-v->station_lon;
-      if(shortest>180.)lon-=360.;
-      if(shortest< -180.)lon+=360.;
       double x,y;
       project(v,lon,lat,width,height,&x,&y);
       if(hypot(x-source_x,y-source_y)<5.)continue;
-      double mx=(source_x+x)*.5, my=(source_y+y)*.5;
-      double rise=MIN(65.,hypot(x-source_x,y-source_y)*.12);
       GdkRGBA color=map_band_color(v,
           (guint64)sqlite3_column_int64(stmt,3));
       cairo_save(cr);
       map_source(cr,color,alpha);
       cairo_set_line_width(cr,v->spot_line_width);
-      cairo_move_to(cr,source_x,source_y);
-      cairo_curve_to(cr,mx,my-rise,mx,my-rise,x,y);
-      cairo_stroke(cr);
+      map_great_circle_stroke(v,cr,width,height,
+         v->station_lat,v->station_lon,lat,lon,0.);
       cairo_restore(cr);
       plotted++;
    }
@@ -2728,11 +2722,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                continue;
             }
             if (!strcmp(previous, call) && when >= old_when && when - old_when <= 7200 && fabs(lon - old_lon) < 180. && fabs(lat - old_lat) < 20.) {
-               double x0, y0, x1, y1;
-               project(v, old_lon, old_lat, w, h, &x0, &y0);
-               project(v, lon, lat, w, h, &x1, &y1);
-               cairo_move_to(cr, x0, y0);
-               cairo_line_to(cr, x1, y1);
+               map_great_circle_stroke(v,cr,w,h,old_lat,old_lon,lat,lon,0.);
             }
             g_strlcpy(previous, call, sizeof(previous));
             old_lon = lon;
@@ -3124,10 +3114,9 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                const double shift=tile*period;
                if(MAX(x0+shift,x1+shift)<0. ||
                   MIN(x0+shift,x1+shift)>w)continue;
-               cairo_move_to(cr,x0+shift,y0);
-               cairo_line_to(cr,x1+shift,y1);
+               map_great_circle_stroke(v,cr,w,h,
+                  sources[k].lat,sources[k].lon,lat,lon,shift);
             }
-            cairo_stroke(cr);
             /* Limit inline captions to readable spans; dense short paths
              * stay available as colored lines instead of covering spots. */
             if(hypot(x1-x0,y1-y0)>110. && age<3600.) {
