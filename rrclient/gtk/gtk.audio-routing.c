@@ -14513,10 +14513,19 @@ static void lv2_search(GtkEditable *entry, gpointer data) {
 }
 
 static void lv2_activate(GtkTreeView *v, GtkTreePath *path, GtkTreeViewColumn *col, gpointer data) {
-   (void)v;
-   (void)path;
    (void)col;
-   gtk_dialog_response(GTK_DIALOG(((lv2_picker_t *)data)->dialog), GTK_RESPONSE_ACCEPT);
+   lv2_picker_t *picker=data;
+   GtkTreeModel *model=gtk_tree_view_get_model(v);
+   GtkTreeIter iter;
+   if(!model || !gtk_tree_model_get_iter(model,&iter,path))return;
+   gchar *factory=NULL;
+   gtk_tree_model_get(model,&iter,LV2_NAME,&factory,-1);
+   /* Row activation bypasses the dialog's disabled Add button. Refuse
+    * effects without an actual fwdsp-compatible PCM I/O contract. */
+   const gboolean supported=factory && routing_lv2_audio_channels(factory)!=0;
+   g_free(factory);
+   if(supported)
+      gtk_dialog_response(GTK_DIALOG(picker->dialog),GTK_RESPONSE_ACCEPT);
 }
 
 /* Async processor creation: position the first new node after core ack. */
