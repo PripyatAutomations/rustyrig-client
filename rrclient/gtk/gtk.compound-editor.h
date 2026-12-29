@@ -487,6 +487,79 @@ static gchar *rr_gtk_compound_ask(rr_gtk_compound_workbench_t *w,
    gtk_widget_destroy(dlg);
    return result;
 }
+/* LV2 discovery stays in rrlv2dsp: GTK never loads plugin code or
+ * links Lilv. URI entry remains editable for plugins on remote hosts. */
+static gchar *rr_gtk_compound_choose_native_lv2(
+   rr_gtk_compound_workbench_t *w) {
+   const gchar *configured=cfg_get("lv2:path");
+   const gchar *candidates[]={
+      (configured && *configured && strcmp(configured,"auto"))?
+          configured:NULL,
+      "rrlv2dsp",
+      "/usr/libexec/rustyrig/rrlv2dsp",
+      "/usr/local/libexec/rustyrig/rrlv2dsp",
+      "./rrlv2dsp",NULL
+   };
+   gchar *text=NULL;
+   for(unsigned i=0;i<G_N_ELEMENTS(candidates)-1 && !text;i++) {
+      const gchar *exe=candidates[i];
+      if(!exe)continue;
+      gchar *found=g_path_is_absolute(exe)?g_strdup(exe):
+          g_find_program_in_path(exe);
+      if(!found || !g_file_test(found,G_FILE_TEST_IS_EXECUTABLE)) {
+         g_free(found);continue;
+      }
+      gchar *argv[]={found,"--list",NULL};
+      gchar *out=NULL,*err=NULL;
+      int status=0;
+      GError *error=NULL;
+      gboolean ran=g_spawn_sync(NULL,argv,NULL,0,NULL,NULL,
+                                &out,&err,&status,&error);
+      g_clear_error(&error);g_free(err);g_free(found);
+      if(ran && g_spawn_check_wait_status(status,NULL) && out && *out)
+         text=out;
+      else g_free(out);
+   }
+   if(!text)return rr_gtk_compound_ask(w,"Native LV2 Plugin",
+      "Canonical LV2 plugin URI (rrlv2dsp --list unavailable)","");
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Native LV2 Plugin",
+      GTK_WINDOW(w->window),GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *caption=gtk_label_new(
+      "Select an installed LV2 plugin, or enter its canonical URI:");
+   GtkWidget *combo=gtk_combo_box_text_new_with_entry();
+   GtkWidget *entry=gtk_bin_get_child(GTK_BIN(combo));
+   if(GTK_IS_ENTRY(entry))gtk_entry_set_width_chars(GTK_ENTRY(entry),48);
+   gtk_widget_set_margin_start(caption,12);
+   gtk_widget_set_margin_end(caption,12);
+   gtk_widget_set_margin_top(caption,12);
+   gtk_widget_set_margin_start(combo,12);
+   gtk_widget_set_margin_end(combo,12);
+   gtk_widget_set_margin_bottom(combo,12);
+   gtk_box_pack_start(GTK_BOX(area),caption,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(area),combo,FALSE,FALSE,0);
+   gchar **lines=g_strsplit(text,"\n",-1);
+   unsigned count=0;
+   for(unsigned i=0;lines[i] && count<2048;i++) {
+      gchar *uri=g_strstrip(lines[i]);
+      if(g_str_has_prefix(uri,"http://") ||
+         g_str_has_prefix(uri,"https://") ||
+         g_str_has_prefix(uri,"urn:")) {
+         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo),uri);
+         count++;
+      }
+   }
+   if(count)gtk_combo_box_set_active(GTK_COMBO_BOX(combo),0);
+   gtk_widget_show_all(dialog);
+   gchar *selection=NULL;
+   if(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT &&
+      GTK_IS_ENTRY(entry))
+      selection=g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
+   gtk_widget_destroy(dialog);
+   g_strfreev(lines);g_free(text);
+   return selection;
+}
 static gboolean rr_gtk_compound_publish_draft(rr_gtk_compound_workbench_t *w) {
    if(!w->modified || !w->draft || !*w->current) return TRUE;
    rr_compound_graph_t *copy=rr_compound_graph_clone(w->draft);
@@ -928,8 +1001,7 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
    const gboolean native_lv2=lv2_only &&
       rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2;
    gchar *factory=native_lv2?
-      rr_gtk_compound_ask(w,"Native LV2 Plugin",
-         "Canonical LV2 plugin URI (not a GStreamer factory)",""):
+      rr_gtk_compound_choose_native_lv2(w):
       w->remote_host?
       rr_gtk_compound_ask(w,
          lv2_only?"Remote LV2 Effect":"Remote GStreamer Element",
