@@ -2214,9 +2214,16 @@ static void map_tle_status_update(MapView *v) {
    GString *message=g_string_new("CelesTrak GP OMM/CSV catalogs (native SGP4):");
    for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       const char *status=v->omm_updated[group]?
-         (now-v->omm_updated[group]>7*86400?"stale":"cached"):"pending";
-      g_string_append_printf(message,"\n%s: %u objects (%s)",
-         map_tle_groups[group],v->omm_count[group],status);
+         (now-v->omm_updated[group]>7*86400?"old cache":"cached"):"pending";
+      guint usable=0;
+      GArray *catalog=v->omm_elements[group];
+      if(catalog)for(guint i=0;i<catalog->len;i++) {
+         const MapOmmElement *e=&g_array_index(catalog,MapOmmElement,i);
+         if(e->orbit_ready && llabs(now-e->epoch_unix)<=7*86400)usable++;
+      }
+      g_string_append_printf(message,
+         "\n%s: %u objects · %u usable epochs (%s)",
+         map_tle_groups[group],v->omm_count[group],usable,status);
    }
    gtk_label_set_text(GTK_LABEL(v->tle_status),message->str);
    g_string_free(message,TRUE);
@@ -8703,6 +8710,16 @@ static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
          m->records+=v->omm_count[i];
          if(v->omm_elements[i])m->has_data=TRUE;
          if(v->tle_fetching[i])m->fetching=TRUE;
+         GArray *catalog=v->omm_elements[i];
+         if(catalog)for(guint j=0;j<catalog->len;j++) {
+            const MapOmmElement *e=&g_array_index(catalog,MapOmmElement,j);
+            if(e->epoch_unix<=0)continue;
+            if(!m->oldest_observed_at ||
+               e->epoch_unix<m->oldest_observed_at)
+               m->oldest_observed_at=e->epoch_unix;
+            if(e->epoch_unix>m->newest_observed_at)
+               m->newest_observed_at=e->epoch_unix;
+         }
       }
       break;
    case MAP_POTA:
