@@ -173,7 +173,6 @@ typedef struct {
    gboolean tle_fetching[MAP_SAT_GROUP_COUNT],tle_stopping;
    GtkWidget *tle_status, *satellite_search, *satellite_pass_status;
    guint satellite_pass_tick, satellite_alert_tick;
-   rr_event_token_t satellite_alert_token;
    guint64 satellite_selected;
    GArray *satellite_alerts; /* MapSatelliteAlert; persisted per client. */
    GtkWidget *satellite_alert_rows, *satellite_lead, *satellite_elevation;
@@ -2698,54 +2697,6 @@ static void map_sat_alert_publish(const MapOmmElement *sat,
    event_emit(RRCLIENT_SATELLITE_PASS_ALERT_EVENT,NULL,json);
    g_free(json);g_free(id);g_free(event_id);
    g_free(observer);g_free(name);
-}
-/* Default builtin event subscriber. Does not decide whether an alert fires.
- * Scripts can subscribe to the same event independently, and disabling this
- * presentation handler will not alter pass prediction or event publication. */
-static void map_sat_alert_builtin(const char *event,const char *data,
-                                  rrconn_t *client,void *unused) {
-   (void)event;(void)client;(void)unused;
-   if(!data || !*data)return;
-   dict *d=json2dict(data);
-   if(!d)return;
-   const char *kind=dict_get(d,"kind","");
-   if(strcmp(kind,"aos_warning")){dict_free(d);return;}
-   const char *name=dict_get(d,"name","Satellite");
-   const char *id=dict_get(d,"norad_id","0");
-   const char *aos=dict_get(d,"aos_unix","0");
-   const char *max=dict_get(d,"maximum_elevation_deg","0");
-   gchar *end=NULL;
-   gint64 when=g_ascii_strtoll(aos,&end,10);
-   if(end==aos || *end || when<=0){dict_free(d);return;}
-   GDateTime *dt=g_date_time_new_from_unix_local(when);
-   gchar *time=dt?g_date_time_format(dt,"%H:%M"):g_strdup("soon");
-   gchar *title=g_strdup_printf("%s passing your station",name);
-   gchar *body=g_strdup_printf("AOS %s local · max elevation %s° · NORAD %s",
-                               time,max,id);
-   GApplication *app=g_application_get_default();
-   if(app && g_application_get_is_registered(app) &&
-      g_application_get_application_id(app)) {
-      GNotification *notification=g_notification_new(title);
-      g_notification_set_body(notification,body);
-      gchar *notification_id=g_strdup_printf("rustyrig-satellite-%s",id);
-      g_application_send_notification(app,notification_id,notification);
-      g_free(notification_id);g_object_unref(notification);
-   } else {
-      if(g_find_program_in_path("notify-send")) {
-         const gchar *argv[]={"notify-send","--app-name=RustyRig",
-                               "--icon=satellite",title,body,NULL};
-         GError *error=NULL;
-         GSubprocess *proc=g_subprocess_newv(argv,G_SUBPROCESS_FLAGS_NONE,&error);
-         if(proc)g_object_unref(proc);
-         g_clear_error(&error);
-      }
-      g_message("Satellite pass alert: %s — %s",title,body);
-      GdkDisplay *display=gdk_display_get_default();
-      if(display)gdk_display_beep(display);
-   }
-   g_free(title);g_free(body);g_free(time);
-   if(dt)g_date_time_unref(dt);
-   dict_free(d);
 }
 static void map_sat_alerts_rebuild(MapView *v);
 static gboolean map_sat_alerts_tick(gpointer user) {
@@ -8681,8 +8632,6 @@ void rr_gtk_map_init(void) {
    }
    v->tle_timer=g_timeout_add_seconds(300,map_tle_refresh,NULL);
    v->satellite_pass_tick=g_timeout_add_seconds(120,map_sgp4_pass_refresh,v);
-   v->satellite_alert_token=event_on_domain_token(
-      RRCLIENT_SATELLITE_PASS_ALERT_EVENT,map_sat_alert_builtin,NULL,"gtk");
    v->satellite_alert_tick=g_timeout_add_seconds(30,map_sat_alerts_tick,v);
    (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
@@ -9789,7 +9738,6 @@ void rr_gtk_map_shutdown(void) {
    if(v->tle_timer)g_source_remove(v->tle_timer);
    if(v->satellite_pass_tick)g_source_remove(v->satellite_pass_tick);
    if(v->satellite_alert_tick)g_source_remove(v->satellite_alert_tick);
-   if(v->satellite_alert_token)event_off_token(v->satellite_alert_token);
    if(v->satellite_alerts)g_array_unref(v->satellite_alerts);
    v->satellite_alerts=NULL;
    for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
