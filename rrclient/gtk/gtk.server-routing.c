@@ -9663,7 +9663,11 @@ static void audio_message_action(GtkMenuItem *item,gpointer user) {
       if(!rr_audio_route_document_addon_remove(audio_document,id))return;
       memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
    } else {
-      rr_audio_route_addon_t next=audio_document->addons[index];
+      const rr_audio_route_addon_t *current=&audio_document->addons[index];
+      if(!strcmp(current->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) ||
+         !strcmp(current->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN))
+         return; /* RPC service registry is managed by the owning host. */
+      rr_audio_route_addon_t next=*current;
       if(!audio_message_settings(&next) ||
          !rr_audio_route_document_addon_put(audio_document,&next))return;
    }
@@ -9674,8 +9678,13 @@ static void audio_message_action(GtkMenuItem *item,gpointer user) {
 static void audio_message_menu(GdkEventButton *event,guint index) {
    GtkWidget *menu=gtk_menu_new();
    const char *labels[]={"Properties","Delete MESSAGE Block"};
+   const gboolean rpc=index<audio_document->addon_count &&
+      (!strcmp(audio_document->addons[index].plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN) ||
+       !strcmp(audio_document->addons[index].plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN));
    for(guint i=0;i<2u;i++) {
-      GtkWidget *entry=gtk_menu_item_new_with_label(labels[i]);
+      GtkWidget *entry=gtk_menu_item_new_with_label(
+         rpc && !i?"Service properties (host-managed)":labels[i]);
+      if(rpc && !i)gtk_widget_set_sensitive(entry,FALSE);
       g_object_set_data(G_OBJECT(entry),"message-index",GUINT_TO_POINTER(index));
       g_signal_connect(entry,"activate",G_CALLBACK(audio_message_action),GUINT_TO_POINTER(i));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
