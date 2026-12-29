@@ -56,7 +56,7 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
    "Grayline / twilight", "HF absorption (D-RAP)", "Ionosphere foF2",
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
-   "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
+   "Locally heard WSPR paths", "PSKReporter paths", "Repeaters", "ISS live position & footprint",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
    "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians", "Global infrared mosaic", "Locally heard FT8/FT4 paths", "USGS earthquakes M2.5+",
@@ -71,7 +71,8 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
-          id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS;
+          id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
+          id==MAP_SATELLITES;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -90,7 +91,7 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_PSKREPORTER: return 5;
    case MAP_MUF: return 30;
    case MAP_REPEATERS: return 1440;
-   case MAP_SATELLITES: return 60;
+   case MAP_SATELLITES: return 1; /* live ISS position; not TLE polling */
    default: return 0; /* computed locally or event-driven */
    }
 }
@@ -107,7 +108,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_SEA_TEMP_POINTS: return 30;
    case MAP_LAND_TEMP: return 60;
    case MAP_REPEATERS: return 60;
-   case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
+   case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: case MAP_MUF: return 15;
@@ -156,6 +157,10 @@ typedef struct {
    rr_map_metar_snapshot_t *metar_snapshot;
    guint metar_refresh;
    gint64 metar_last_attempt,metar_updated;
+   guint iss_refresh_tick;
+   gint64 iss_updated,iss_attempt;
+   gboolean iss_fetching,iss_stopping;
+   double iss_lat,iss_lon,iss_alt_km;
    gboolean metar_fetching,metar_stopping;
    GtkWidget *metar_status;
    rr_map_quakes_t *quakes_snapshot;
@@ -1975,6 +1980,125 @@ static gboolean map_weather_icons_context(GtkWidget *widget,
    gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
    return TRUE;
 }
+
+/* Live ISS-only overlay. This does NOT claim to provide multi-satellite SGP4
+ * orbit prediction. Observed timestamp is checked before display. */
+static gboolean map_iss_number(const char *json,const char *key,double *out) {
+   gchar *pattern=g_strdup_printf("\\\"%s\\\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)",key);
+   GRegex *regex=g_regex_new(pattern,0,0,NULL);
+   g_free(pattern);
+   if(!regex)return FALSE;
+   GMatchInfo *match=NULL;
+   gboolean found=g_regex_match(regex,json,0,&match);
+   if(found) {
+      gchar *number=g_match_info_fetch(match,1);
+      gchar *end=NULL;
+      double value=g_ascii_strtod(number,&end);
+      found=end!=number && !*end && isfinite(value);
+      if(found)*out=value;
+      g_free(number);
+   }
+   if(match)g_match_info_free(match);
+   g_regex_unref(regex);
+   return found;
+}
+static void map_iss_received(GObject *source,GAsyncResult *result,gpointer unused) {
+   (void)unused;
+   gchar *body=NULL,*errors=NULL;
+   GError *error=NULL;
+   const gboolean ok=g_subprocess_communicate_utf8_finish(
+      G_SUBPROCESS(source),result,&body,&errors,&error);
+   MapView *v=&map_view;
+   v->iss_fetching=FALSE;
+   if(!v->iss_stopping && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(source)) &&
+      body && strlen(body)<8192) {
+      double lat,lon,alt,stamp;
+      if(map_iss_number(body,"latitude",&lat) &&
+         map_iss_number(body,"longitude",&lon) &&
+         map_iss_number(body,"altitude",&alt) &&
+         map_iss_number(body,"timestamp",&stamp) &&
+         lat>=-90. && lat<=90. && lon>=-180. && lon<=180. &&
+         alt>=100. && alt<=2000. &&
+         fabs((double)time(NULL)-stamp)<=300.) {
+         v->iss_lat=lat;v->iss_lon=lon;v->iss_alt_km=alt;
+         v->iss_updated=(gint64)stamp;
+         if(v->canvas)gtk_widget_queue_draw(v->canvas);
+      }
+   }
+   g_free(body);g_free(errors);g_clear_error(&error);
+}
+static gboolean map_iss_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(v->iss_stopping || v->iss_fetching ||
+      !v->layer_visible[MAP_SATELLITES])return G_SOURCE_CONTINUE;
+   const gint64 now=(gint64)time(NULL);
+   if(v->iss_attempt && now-v->iss_attempt<
+      (gint64)v->layer_refresh_min[MAP_SATELLITES]*60)
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","15","--max-filesize","8192",
+      "https://api.wheretheiss.at/v1/satellites/25544",NULL};
+   GError *error=NULL;
+   GSubprocess *proc=g_subprocess_newv(argv,
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   v->iss_attempt=now;
+   if(proc) {
+      v->iss_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(proc,NULL,NULL,map_iss_received,NULL);
+      g_object_unref(proc);
+   }
+   g_clear_error(&error);
+   return G_SOURCE_CONTINUE;
+}
+static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
+   if(!v->iss_updated || (gint64)time(NULL)-v->iss_updated>180)return;
+   const double earth=6371.0088;
+   const double radius=acos(earth/(earth+v->iss_alt_km));
+   const double lat0=v->iss_lat*M_PI/180.;
+   const double lon0=v->iss_lon*M_PI/180.;
+   const double period=w*v->zoom;
+   double px,py;
+   project(v,v->iss_lon,v->iss_lat,w,h,&px,&py);
+   cairo_save(cr);
+   /* Draw separate segments across the date line, never a horizontal
+    * wraparound line crossing the entire viewport. */
+   for(int tile=-2;tile<=2;tile++) {
+      gboolean started=FALSE;
+      double last_x=0.;
+      cairo_set_source_rgba(cr,.98,.67,.24,.88);
+      cairo_set_line_width(cr,1.5);
+      for(int i=0;i<=180;i++) {
+         const double theta=2.*M_PI*i/180.;
+         const double lat=asin(sin(lat0)*cos(radius)+
+                        cos(lat0)*sin(radius)*cos(theta));
+         const double lon=lon0+atan2(sin(theta)*sin(radius)*cos(lat0),
+                            cos(radius)-sin(lat0)*sin(lat));
+         double x,y;
+         project(v,remainder(lon*180./M_PI,360.),lat*180./M_PI,w,h,&x,&y);
+         x+=tile*period;
+         if(!started || fabs(x-last_x)>period*.5) {
+            if(started)cairo_stroke(cr);
+            cairo_new_path(cr);cairo_move_to(cr,x,y);
+            started=TRUE;
+         } else cairo_line_to(cr,x,y);
+         last_x=x;
+      }
+      if(started)cairo_stroke(cr);
+   }
+   cairo_set_source_rgba(cr,1.,.72,.22,.95);
+   cairo_arc(cr,px,py,5.*map_marker_draw_scale(v),0.,2.*M_PI);
+   cairo_fill(cr);
+   cairo_set_source_rgba(cr,.99,.98,.88,1.);
+   cairo_set_font_size(cr,map_label_font(v,11.));
+   cairo_move_to(cr,px+9.,py-7.);
+   cairo_show_text(cr,"ISS");
+   cairo_restore(cr);
+}
+
 static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
    const gboolean wind_only=v->active_layer==MAP_METAR_WIND;
    const gboolean temp_only=v->active_layer==MAP_METAR_TEMP_LABELS;
@@ -3234,6 +3358,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       }
    }
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
+   if (v->active_layer == MAP_SATELLITES)map_iss_draw(v,cr,w,h);
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
@@ -7496,6 +7621,8 @@ void rr_gtk_map_init(void) {
    map_metar_load_cache();
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
+   v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
+   (void)map_iss_refresh(NULL);
    map_sea_points_load_cache(v);
    v->sea_points_tick=g_timeout_add_seconds(60,map_sea_points_refresh,NULL);
    (void)map_sea_points_refresh(NULL);
@@ -8583,6 +8710,8 @@ void rr_gtk_map_shutdown(void) {
       g_source_remove(v->receiver_status_tick);
    }
    g_free(v->receivers);
+   v->iss_stopping=TRUE;
+   if(v->iss_refresh_tick)g_source_remove(v->iss_refresh_tick);
    if(v->follow_tick)g_source_remove(v->follow_tick);
    g_free(v->follow_choices);
    if (v->page) {
