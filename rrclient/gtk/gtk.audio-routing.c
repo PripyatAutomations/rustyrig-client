@@ -13439,8 +13439,7 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
       GtkWidget *menu = gtk_menu_new();
       if (!strcmp(n->id,"local.mix.rx.hq")) routing_hq_output_menu(menu);
       if (graph_missing_since[i]) {
-         if (g_str_has_prefix(n->id,"proc.utility.") ||
-             g_str_has_prefix(n->id,"proc.lv2.")) {
+         if (g_str_has_prefix(n->id,"proc.utility.")) {
             GtkWidget *rescan=gtk_menu_item_new_with_label(
                "Rescan / Reload Native Modules");
             gtk_widget_set_tooltip_text(rescan,
