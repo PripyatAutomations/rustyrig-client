@@ -2135,7 +2135,7 @@ static void map_solar_hour_lines_draw(MapView *v,cairo_t *cr,int w,int h) {
       project(v,lon,90.,w,h,&x,&y1);
       cairo_set_line_width(cr,hour==12 || hour==0?1.4:.6);
       cairo_set_source_rgba(cr,hour==12?1.:.78,
-           hour==12?.79:.79,hour==12?.22:.85,
+           .79,hour==12?.22:.85,
            hour==12?.52:.30);
       cairo_move_to(cr,x,y0);
       cairo_line_to(cr,x,y1);
