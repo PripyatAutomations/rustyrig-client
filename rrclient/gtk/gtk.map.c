@@ -4120,18 +4120,22 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
    /* Global measurements belong in a status strip, not geographic rasters.
     * Reuse the cached /hf feed without polling HAMQSL from map draws. */
    map_hf_conditions_refresh(v);
+   rr_space_weather_snapshot_t weather={0};
+   rr_space_weather_snapshot(&weather);
    cairo_set_font_size(cr,11.);
    cairo_set_source_rgb(cr,.85,.88,.94);
    char hf[100];
-   if(v->hf_cached)
+   if(weather.sfi_valid) {
+      const gint64 age=MAX((gint64)0,(gint64)time(NULL)-weather.sfi_observed)/60;
+      g_snprintf(hf,sizeof(hf),"NOAA SFI %.0f sfu · %lldm%s",
+         weather.sfi_sfu,(long long)age,age>1440?" stale":"");
+   } else if(v->hf_cached)
       g_snprintf(hf,sizeof(hf),"HF  SFI %.0f   K %.1f   A %.0f",
                  v->hf_sfi,v->hf_k,v->hf_a);
    else
       g_strlcpy(hf,"HF  Open /hf for conditions",sizeof(hf));
    cairo_move_to(cr,x+11.,y+305.);
    cairo_show_text(cr,hf);
-   rr_space_weather_snapshot_t weather={0};
-   rr_space_weather_snapshot(&weather);
    const gint64 now=(gint64)time(NULL);
    char global[100];
    if(weather.kp_valid) {
