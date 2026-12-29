@@ -1450,9 +1450,12 @@ static void map_spot_display_position(const char *call,const char *grid,
 static void map_local_paths_draw(MapView *v,cairo_t *cr,int width,int height) {
    if(!v->station_valid || !v->store.spots)return;
    sqlite3_stmt *stmt=NULL;
-   const char *sql="SELECT lat,lon,received_at,frequency_hz,callsign,grid FROM spots "
-       "WHERE grid<>'' AND received_at>=?1 "
-       "ORDER BY received_at DESC LIMIT 160";
+   const char *sql="SELECT lat,lon,received_at,frequency_hz,callsign,grid FROM ("
+       "SELECT lat,lon,received_at,frequency_hz,callsign,grid,"
+       "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
+       "ORDER BY received_at DESC,id DESC) AS rn "
+       "FROM spots WHERE grid<>'' AND received_at>=?1) "
+       "WHERE rn=1 ORDER BY received_at DESC LIMIT 160";
    if(sqlite3_prepare_v2(v->store.spots,sql,-1,&stmt,NULL)!=SQLITE_OK)return;
    const gint64 now=(gint64)time(NULL);
    sqlite3_bind_int64(stmt,1,now-24*3600);
@@ -1944,8 +1947,12 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(v->store.spots && v->layer_visible[MAP_DECODES]) {
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
-         "SELECT source,lat,lon,received_at,callsign,grid FROM spots "
-         "WHERE received_at>=?1 ORDER BY received_at DESC LIMIT 180",
+         "SELECT source,lat,lon,received_at,callsign,grid FROM ("
+         "SELECT source,lat,lon,received_at,callsign,grid,"
+         "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
+         "ORDER BY received_at DESC,id DESC) AS rn "
+         "FROM spots WHERE received_at>=?1) "
+         "WHERE rn=1 ORDER BY received_at DESC LIMIT 180",
          -1,&q,NULL)==SQLITE_OK) {
          const gint64 now=(gint64)time(NULL);
          sqlite3_bind_int64(q,1,now-24*3600);
