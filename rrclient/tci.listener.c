@@ -232,17 +232,18 @@ static bool ws_header_token(const char *request,const char *header,
    size_t len=0;
    if(!ws_header_value(request,header,&value,&len))return false;
    const size_t toklen=strlen(token);
-   const char *end=value+len;
-   while(value<end) {
-      while(value<end && (*value==',' || *value==' ' || *value=='\t'))
-         value++;
-      const char *next=memchr(value,',',(size_t)(end-value));
-      if(!next)next=end;
-      const char *last=next;
-      while(last>value && (last[-1]==' ' || last[-1]=='\t'))last--;
-      if((size_t)(last-value)==toklen &&
-         !g_ascii_strncasecmp(value,token,toklen))return true;
-      value=next<end?next+1:end;
+   size_t pos=0;
+   while(pos<len) {
+      while(pos<len && (value[pos]==',' || value[pos]==' ' ||
+                        value[pos]=='\t'))pos++;
+      const size_t start=pos;
+      while(pos<len && value[pos]!=',')pos++;
+      size_t last=pos;
+      while(last>start && (value[last-1]==' ' || value[last-1]=='\t'))
+         last--;
+      if(last-start==toklen &&
+         !g_ascii_strncasecmp(value+start,token,toklen))return true;
+      if(pos<len)pos++;
    }
    return false;
 }
