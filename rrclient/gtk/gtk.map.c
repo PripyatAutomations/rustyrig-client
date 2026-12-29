@@ -3311,6 +3311,7 @@ static gboolean scroll_event(GtkWidget *widget, GdkEventScroll *event, gpointer 
 static void map_measure_reset(GtkButton *button,gpointer user) {
    MapView *v=user;
    v->measure_points=0;
+   v->measure_last_added=-1;
    v->measure_drag_point=0;
    v->measure_hover=FALSE;
    map_measure_refresh(v);
@@ -3334,8 +3335,12 @@ static void map_measure_mode_changed(GtkComboBox *combo,gpointer user) {
 static void map_measure_toggled(GtkToggleButton *toggle,gpointer user) {
    MapView *v=user;
    v->measure_active=gtk_toggle_button_get_active(toggle);
-   if(v->measure_panel)gtk_widget_set_visible(v->measure_panel,v->measure_active);
+   /* Stopping drawing must not dismiss the measurement dialog. */
+   if(v->measure_panel)
+      gtk_widget_set_visible(v->measure_panel,
+         v->measure_active || v->measure_points>0);
    if(!v->measure_active) {
+      v->measure_last_added=-1;
       v->measure_hover=FALSE;
       v->measure_drag_point=0;
    }
