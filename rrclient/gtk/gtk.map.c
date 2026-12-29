@@ -47,7 +47,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -56,13 +56,14 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
    "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
-   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles"
+   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles", "Local solar-hour meridians"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
-          id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES;
+          id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
+          id==MAP_SOLAR_HOUR_LINES;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -2096,6 +2097,40 @@ static void map_solar_marker_draw(MapView *v,cairo_t *cr,int w,int h,
    cairo_show_text(cr,opposite?"Solar midnight":"Solar noon");
    cairo_restore(cr);
 }
+static void map_solar_hour_lines_draw(MapView *v,cairo_t *cr,int w,int h) {
+   double solar_lat=0.,solar_lon=0.;
+   map_solar_subpoint(time(NULL),&solar_lat,&solar_lon);
+   (void)solar_lat;
+   cairo_save(cr);
+   for(int hour=0;hour<24;hour++) {
+      /* Local solar noon is under the Sun; each 15 degrees east gains
+       * one hour. Wrap to the canonical [-180,180] longitude interval. */
+      double lon=solar_lon+(hour-12)*15.;
+      while(lon>180.)lon-=360.;
+      while(lon< -180.)lon+=360.;
+      double x,y0,y1;
+      project(v,lon,-90.,w,h,&x,&y0);
+      project(v,lon,90.,w,h,&x,&y1);
+      cairo_set_line_width(cr,hour==12 || hour==0?1.4:.6);
+      cairo_set_source_rgba(cr,hour==12?1.:.78,
+           hour==12?.79:.79,hour==12?.22:.85,
+           hour==12?.52:.30);
+      cairo_move_to(cr,x,y0);
+      cairo_line_to(cr,x,y1);
+      cairo_stroke(cr);
+      if(v->zoom>=1.5) {
+         char label[16];
+         g_snprintf(label,sizeof(label),"%02d solar",hour);
+         cairo_set_source_rgba(cr,.95,.96,.99,.85);
+         cairo_set_font_size(cr,map_label_font(v,9.));
+         double y;
+         project(v,lon,65.,w,h,&x,&y);
+         cairo_move_to(cr,x+3.,y);
+         cairo_show_text(cr,label);
+      }
+   }
+   cairo_restore(cr);
+}
 static void map_reference_latitudes_draw(MapView *v,cairo_t *cr,int w,int h) {
    static const struct {double lat;const char *label;} lines[]={
       {0.,"Equator"},{23.436,"Tropic of Cancer"},
@@ -2349,6 +2384,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
+   if (v->active_layer == MAP_SOLAR_HOUR_LINES) map_solar_hour_lines_draw(v,cr,w,h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
    if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h);
    if (v->active_layer == MAP_DISTANCE_RINGS) map_distance_rings_draw(v, cr, w, h);
@@ -5740,6 +5776,7 @@ static void map_layers_load(MapView *v) {
       v->layer_order[i]=i;
       v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_SOLAR_SUBPOINT &&
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
+          i!=MAP_SOLAR_HOUR_LINES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_LOCAL_PATHS &&
          i!=MAP_DISTANCE_RINGS && i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
