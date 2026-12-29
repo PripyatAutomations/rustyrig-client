@@ -1730,14 +1730,25 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             if (x + v->render_offset_x < 0 || x + v->render_offset_x > w || y < 0 || y > h) {
                continue;
             }
-            plotted++;
             int64_t received = sqlite3_column_int64(q, 4);
             double age = (double)MAX((int64_t)0, now - received);
-            /* Fresh decodes are easier to spot; size and opacity ease
-             * toward a small, faint historical marker as they age. */
-            double freshness=exp(-age / (6. * 3600.));
-            double marker_age_scale=.70 + .90*freshness;
-            double opacity = .13 + .87 * exp(-age / (12. * 3600.));
+            /* Station decodes are intentionally ephemeral, unlike APRS
+             * position history. Each age tier changes both symbol and text;
+             * at two hours the decode disappears from the map entirely.
+             * Keep the newest receptions ahead of older ones when assigning
+             * the finite label budget and resolving collisions. */
+            if(!aprs && age>=120.*60.)continue;
+            plotted++;
+            double marker_age_scale=1.6,opacity=1.;
+            if(!aprs) {
+               if(age>=60.*60.) {
+                  marker_age_scale=1.0;opacity=.60;
+               } else if(age>=30.*60.) {
+                  marker_age_scale=1.2;opacity=.73;
+               } else if(age>=15.*60.) {
+                  marker_age_scale=1.4;opacity=.86;
+               }
+            }
             guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
             const guint rank=map_watch_rank(v,call,mode,frequency,
                      (const char *)sqlite3_column_text(q,6));
@@ -1752,12 +1763,12 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                cairo_save(cr);
                map_source(cr,map_rgb(.05,.08,.11),opacity);
                cairo_new_path(cr);
-               cairo_arc(cr,x,y,10.0*v->marker_scale,0.,2.*M_PI);
+               cairo_arc(cr,x,y,10.0*v->marker_scale*marker_age_scale,0.,2.*M_PI);
                cairo_fill(cr);
                map_source(cr,marker_color,opacity);
                cairo_set_line_width(cr,2.4*v->marker_scale*marker_age_scale);
                cairo_new_path(cr);
-               cairo_arc(cr,x,y,8.2*v->marker_scale,0.,2.*M_PI);
+               cairo_arc(cr,x,y,8.2*v->marker_scale*marker_age_scale,0.,2.*M_PI);
                cairo_stroke(cr);
                cairo_restore(cr);
             }
