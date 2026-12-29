@@ -6312,7 +6312,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
     * Remote definitions come from the revisioned server document. */
    if(audio_document && audio_typed_domain()!=RR_AUDIO_PAGE_ROUTING)
       rr_gtk_typed_page_draw(cr,audio_document->compound_catalog,
-         audio_active_page,audio_typed_domain(),TRUE);
+         audio_active_page,audio_typed_domain(),TRUE,
+          audio_typed_selected);
    /* Shared CAT health badge on every rig backend (not just flrig).
     * Part of the graph face, not the wiring or stored layout. */
    if (audio_rigs) for (guint i = 0; i < audio_rigs->len; i++) {
