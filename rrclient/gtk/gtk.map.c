@@ -3991,77 +3991,93 @@ static void map_layer_move(GtkButton *button,gpointer user) {
    map_layers_rebuild(&map_view);
    (void)button;
 }
+/* Layer rows deliberately use two lines. A one-line row with a long
+ * label, scale, refresh spin and two move buttons forces the entire GTK
+ * settings popover wider than the monitor and creates a horizontal scrollbar.
+ * Allow vertical scrolling, never horizontal scrolling. */
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
    g_list_free(children);
    for(guint position=0;position<MAP_LAYER_COUNT;position++) {
-      guint id=v->layer_order[position];
-      if(id==MAP_KP || id==MAP_XRAY)continue; /* Global indices are legend feeds. */
-      GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+      const guint id=v->layer_order[position];
+      if(id==MAP_KP || id==MAP_XRAY)continue;
+      GtkWidget *group=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
+      GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
       GtkWidget *check=gtk_check_button_new_with_label(map_layer_names[id]);
-      gtk_widget_set_size_request(check,122,-1);
+      gtk_widget_set_hexpand(check,TRUE);
+      gtk_widget_set_halign(check,GTK_ALIGN_FILL);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),v->layer_visible[id]);
       gtk_widget_set_sensitive(check,map_layer_ready(id));
       if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
-        "Source adapter not yet implemented; available in a future build.");
-      g_signal_connect(check,"toggled",G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
-      gtk_box_pack_start(GTK_BOX(row),check,FALSE,FALSE,0);
-      GtkWidget *scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,0,100,5);
-      gtk_widget_set_size_request(scale,75,-1);
+         "Source adapter not yet implemented; available in a future build.");
+      g_signal_connect(check,"toggled",
+         G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
+      gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
+      for(guint n=0;n<2;n++) {
+         GtkWidget *move=gtk_button_new_with_label(n?"▼":"▲");
+         gtk_widget_set_tooltip_text(move,n?"Move layer down":"Move layer up");
+         gtk_widget_set_sensitive(move,
+            map_layer_neighbor(v,(gint)position,n?1:-1)>=0);
+         g_signal_connect(move,"clicked",G_CALLBACK(map_layer_move),
+            GUINT_TO_POINTER((position<<1)|n));
+         gtk_box_pack_end(GTK_BOX(header),move,FALSE,FALSE,0);
+      }
+      gtk_box_pack_start(GTK_BOX(group),header,FALSE,FALSE,0);
+
+      GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+      GtkWidget *opacity=gtk_label_new("Opacity");
+      gtk_box_pack_start(GTK_BOX(controls),opacity,FALSE,FALSE,0);
+      GtkWidget *scale=gtk_scale_new_with_range(
+         GTK_ORIENTATION_HORIZONTAL,0,100,5);
       gtk_scale_set_digits(GTK_SCALE(scale),0);
       gtk_scale_set_value_pos(GTK_SCALE(scale),GTK_POS_RIGHT);
+      gtk_widget_set_hexpand(scale,TRUE);
+      gtk_widget_set_size_request(scale,70,-1);
       gtk_range_set_value(GTK_RANGE(scale),v->layer_opacity[id]);
-      g_signal_connect(scale,"value-changed",G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
-      gtk_box_pack_start(GTK_BOX(row),scale,TRUE,TRUE,0);
+      g_signal_connect(scale,"value-changed",
+         G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
+      gtk_box_pack_start(GTK_BOX(controls),scale,TRUE,TRUE,0);
+      gtk_box_pack_start(GTK_BOX(group),controls,FALSE,FALSE,0);
+
       if(map_layer_refresh_floor(id)) {
+         GtkWidget *refresh_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+         gtk_box_pack_start(GTK_BOX(refresh_row),
+            gtk_label_new("Refresh (min)"),FALSE,FALSE,0);
          GtkWidget *refresh=gtk_spin_button_new_with_range(
             map_layer_refresh_floor(id),MAP_AURORA_MAX_REFRESH,5);
          gtk_spin_button_set_value(GTK_SPIN_BUTTON(refresh),
-                                  v->layer_refresh_min[id]);
+            v->layer_refresh_min[id]);
          gtk_widget_set_tooltip_text(refresh,
             "Minimum minutes between upstream requests; provider floor enforced.");
          gtk_widget_set_sensitive(refresh,map_layer_ready(id));
          g_signal_connect(refresh,"value-changed",
-                          G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
-         gtk_box_pack_start(GTK_BOX(row),refresh,FALSE,FALSE,0);
-         GtkWidget *unit=gtk_label_new("min");
-         gtk_box_pack_start(GTK_BOX(row),unit,FALSE,FALSE,0);
-      } else {
-         GtkWidget *local=gtk_label_new("Local");
-         gtk_widget_set_tooltip_text(local,
-            "Offline geography or event-driven data; no upstream refresh interval.");
-         gtk_box_pack_start(GTK_BOX(row),local,FALSE,FALSE,0);
+            G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
+         gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
+         gtk_box_pack_start(GTK_BOX(group),refresh_row,FALSE,FALSE,0);
       }
-      for(guint n=0;n<2;n++) {
-         GtkWidget *move=gtk_button_new_with_label(n?"▼":"▲");
-         gtk_widget_set_sensitive(move,
-            map_layer_neighbor(v,(gint)position,n?1:-1)>=0);
-         g_signal_connect(move,"clicked",G_CALLBACK(map_layer_move),GUINT_TO_POINTER((position<<1)|n));
-         gtk_box_pack_start(GTK_BOX(row),move,FALSE,FALSE,0);
-      }
-      gtk_box_pack_start(GTK_BOX(v->layer_list),row,FALSE,FALSE,1);
+      gtk_box_pack_start(GTK_BOX(v->layer_list),group,FALSE,FALSE,3);
+      gtk_box_pack_start(GTK_BOX(v->layer_list),
+         gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,0);
    }
-   /* Global conditions are not geospatial rasters; expose their independent
-    * fetch ceilings below the geographic layer stack. */
    GtkWidget *heading=gtk_label_new("Global legend feeds (minimum refresh)");
    gtk_label_set_xalign(GTK_LABEL(heading),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(heading),TRUE);
    gtk_box_pack_start(GTK_BOX(v->layer_list),heading,FALSE,FALSE,5);
    for(guint k=0;k<2;k++) {
       const guint id=k?MAP_XRAY:MAP_KP;
       GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
       GtkWidget *label=gtk_label_new(k?"GOES X-ray":"NOAA planetary Kp");
-      gtk_widget_set_size_request(label,122,-1);
       gtk_label_set_xalign(GTK_LABEL(label),0.);
-      gtk_box_pack_start(GTK_BOX(row),label,FALSE,FALSE,1);
+      gtk_widget_set_hexpand(label,TRUE);
+      gtk_box_pack_start(GTK_BOX(row),label,TRUE,TRUE,0);
       GtkWidget *spin=gtk_spin_button_new_with_range(
          map_layer_refresh_floor(id),MAP_AURORA_MAX_REFRESH,5);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin),v->layer_refresh_min[id]);
       g_signal_connect(spin,"value-changed",
-          G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
-      gtk_box_pack_start(GTK_BOX(row),spin,FALSE,FALSE,1);
-      gtk_box_pack_start(GTK_BOX(row),gtk_label_new("min"),FALSE,FALSE,1);
+         G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
+      gtk_box_pack_end(GTK_BOX(row),spin,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(v->layer_list),row,FALSE,FALSE,2);
    }
    gtk_widget_show_all(v->layer_list);
@@ -4425,9 +4441,11 @@ static void map_filters_popup_size(GtkWidget *popover,gpointer scroll_widget) {
       gdk_display_get_primary_monitor(display);
    GdkRectangle work={0,0,800,700};
    if(monitor)gdk_monitor_get_workarea(monitor,&work);
-   gint width=MIN(work.width-32,root?270:460);
-   gint height=MIN(work.height-100,root?260:470);
-   gtk_widget_set_size_request(scroll,MAX(200,width),MAX(150,height));
+   const gint width=MIN(MAX(240,work.width-48),root?280:440);
+   const gint height=MIN(MAX(170,work.height-120),root?250:510);
+   /* Fixed logical popup width prevents GTK from making its scroller as
+    * wide as all the layer controls' minimum requisitions. */
+   gtk_widget_set_size_request(scroll,width,height);
 }
 static void map_settings_visible_changed(GObject *stack,GParamSpec *pspec,
                                           gpointer popover) {
@@ -4675,8 +4693,9 @@ void rr_gtk_map_show(void) {
     * visible. No nested scrollers or giant all-settings popup. */
    GtkWidget *filters_scroll=gtk_scrolled_window_new(NULL,NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(filters_scroll),
-      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+      GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(filters_scroll),FALSE);
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(filters_scroll),1);
    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(filters_scroll),FALSE);
    gtk_container_add(GTK_CONTAINER(filters_scroll),settings_stack);
    gtk_container_add(GTK_CONTAINER(filters_popover),filters_scroll);
