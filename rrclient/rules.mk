@@ -142,6 +142,7 @@ rrclient_objs += map.store.o # Separate local map/spot databases and Maidenhead 
 rrclient_objs += map.providers.o # Headless overlay provider catalog and source policies
 rrclient_objs += map.cache-meta.o # Headless provenance, source and freshness summaries
 rrclient_objs += map.pota.o # Age-limited POTA park activation spots
+rrclient_objs += map.pskreporter.o # Headless PSK Reporter XML parser, used by GTK map
 rrclient_objs += sgp4.o # Native SGP4/SDP4 orbit propagation (MIT, vendored source)
 rrclient_objs += map.alerts.o # NWS GeoJSON alert snapshot adapter
 rrclient_objs += map.metar.o # Aviation Weather Center observation parser
