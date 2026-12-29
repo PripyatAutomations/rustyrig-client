@@ -1782,9 +1782,37 @@ static void audio_source_mute_apply_all(void) {
       audio_source_mute_apply_one(audio_mute_nodes[i]);
    }
 }
+static void audio_logic_gate_poll(void);
 void audio_mute_controls_poll(void) {
    audio_source_mute_apply_all();
    audio_speaker_mute_poll();
+   audio_logic_gate_poll();
+}
+#define RRCLIENT_AUDIO_GATE_PCM_BIND "client.audio.logic-gate.pcm-bind"
+typedef struct { char gate[64], source[64]; } rr_logic_pcm_bind_request_t;
+void audio_request_logic_gate_pcm_binding(const char *gate_id, const char *source) {
+   if (!gate_id || !g_str_has_prefix(gate_id,"gate.") ||
+       strlen(gate_id)>=64 || !source || strlen(source)>=64) return;
+   rr_logic_pcm_bind_request_t req={0};
+   g_strlcpy(req.gate,gate_id,sizeof(req.gate));
+   g_strlcpy(req.source,source,sizeof(req.source));
+   event_emit_message(&(rr_event_message_t){
+      .name=RRCLIENT_AUDIO_GATE_PCM_BIND,.payload=&req,.length=sizeof(req)});
+}
+static void audio_logic_gate_bind_core(const rr_event_message_t *message,
+                                      void *unused) {
+   (void)unused;
+   if(!message || !message->payload ||
+      message->length!=sizeof(rr_logic_pcm_bind_request_t))return;
+   const rr_logic_pcm_bind_request_t *req=message->payload;
+   if(!memchr(req->gate,0,sizeof(req->gate)) ||
+      !memchr(req->source,0,sizeof(req->source)))return;
+   if(!rr_logic_gate_pcm_bind(req->gate,req->source)) {
+      Log(LOG_WARN,"audio.routing","Logic gate DATA IN refused: %s <- %s",
+          req->gate,req->source);
+      return;
+   }
+   event_emit("client.audio.route.changed",NULL,NULL);
 }
 void audio_request_source_mute_binding(const char *source, const char *controller) {
    if (!audio_mute_source_id_valid(source) ||
@@ -2709,6 +2737,7 @@ static void audio_voice_tx_capture_publish(const char *id, const void *pcm,
                                            const rr_pcm_stream_format_t *format);
 static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
                                           size_t frames, const rr_pcm_stream_format_t *format);
+#include "audio.logic-gates.inc"
 static void script_pcm_sample_event(const rr_event_message_t *message, void *user) {
    (void)user;
    if (!message || !message->payload || message->length != sizeof(rrscript_audio_pcm_message_t)) {
@@ -2996,6 +3025,7 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
          }
       }
    }
+   audio_logic_gate_feed(id,pcm,frames,format);
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
    const int16_t *samples = pcm;
@@ -6202,6 +6232,18 @@ bool audio_set_rx_stream_route(const char *id, char output) {
 
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
+   }
+   /* Same gate.N identity for Boolean logic and routable PCM output. */
+   if (g_str_has_prefix(id,"gate.") && rr_logic_find(id)) {
+      rr_audio_engine_t *engine=audio_stream_engine(id);
+      if(!engine || !rr_audio_engine_route(engine,id,output))return false;
+      char *key=g_strdup_printf("audio.graph.%s.route",id);
+      const char value[2]={output,0};
+      const bool saved=rrclient_database_setting_set(key,value);
+      g_free(key);
+      if(!saved){(void)rr_audio_engine_route(engine,id,'M');return false;}
+      event_emit("client.audio.route.changed",NULL,NULL);
+      return true;
    }
    /* A 1->8 switch has eight real RX stream identities. They are not
     * generic room/SDR routes, and must not fall through to the decoder
@@ -10176,6 +10218,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                                       source_pin, RR_AG_CHANNEL_LEFT);
       }
    }
+   audio_logic_gate_graph(graph);
    /* Snapshot the two real post-mixer pin gain stages. */
    rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
 
@@ -12190,6 +12233,8 @@ bool audio_init(void) {
    memset(osc_numeric, 0, sizeof(osc_numeric));
    audio_osc_control_restore();
    audio_cv_restore();
+   event_on_message_domain_token(RRCLIENT_AUDIO_GATE_PCM_BIND,
+      audio_logic_gate_bind_core,NULL,"core");
    audio_mic_rate_binding_restore();
    audio_tx_transport_bind_restore();
    audio_iq_restore();
