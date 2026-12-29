@@ -53,6 +53,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
        MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_LAYER_COUNT };
+#define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -163,12 +164,12 @@ typedef struct {
    gint64 iss_updated,iss_attempt;
    gboolean iss_fetching,iss_stopping;
    double iss_lat,iss_lon,iss_alt_km;
-   guint tle_timer, tle_count[2];
-   GArray *omm_elements[2];
-   guint omm_count[2];
-   gint64 omm_updated[2];
-   gint64 tle_updated[2],tle_attempt[2];
-   gboolean tle_fetching[2],tle_stopping;
+   guint tle_timer, tle_count[MAP_SAT_GROUP_COUNT];
+   GArray *omm_elements[MAP_SAT_GROUP_COUNT];
+   guint omm_count[MAP_SAT_GROUP_COUNT];
+   gint64 omm_updated[MAP_SAT_GROUP_COUNT];
+   gint64 tle_updated[MAP_SAT_GROUP_COUNT],tle_attempt[MAP_SAT_GROUP_COUNT];
+   gboolean tle_fetching[MAP_SAT_GROUP_COUNT],tle_stopping;
    GtkWidget *tle_status, *satellite_search, *satellite_pass_status;
    guint satellite_pass_tick, satellite_alert_tick;
    guint64 satellite_selected;
@@ -2011,14 +2012,18 @@ typedef struct {
    sgp4_state_t orbit;
    gboolean orbit_ready;
 } MapOmmElement;
-static const char *const map_tle_groups[]={"amateur","stations"};
+static const char *const map_tle_groups[MAP_SAT_GROUP_COUNT]={
+   "amateur","stations","weather","science"};
 static gchar *map_tle_path(guint group) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
-       group?"celestrak-stations.tle":"celestrak-amateur.tle",NULL);
+       group==0?"celestrak-amateur.tle":group==1?"celestrak-stations.tle":
+       group==2?"celestrak-weather.tle":"celestrak-science.tle",NULL);
 }
 static gchar *map_omm_path(guint group) {
    return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
-       group?"celestrak-stations.omm.csv":"celestrak-amateur.omm.csv",NULL);
+       group==0?"celestrak-amateur.omm.csv":
+       group==1?"celestrak-stations.omm.csv":
+       group==2?"celestrak-weather.omm.csv":"celestrak-science.omm.csv",NULL);
 }
 static gboolean map_tle_valid_line(const char *line,char kind) {
    if(!line || strlen(line)!=69 || line[0]!=kind || line[1]!=' ')return FALSE;
@@ -2193,16 +2198,15 @@ static GArray *map_omm_parse(const char *data,gsize len) {
 static void map_tle_status_update(MapView *v) {
    if(!v->tle_status)return;
    const gint64 now=(gint64)time(NULL);
-   gchar *message=g_strdup_printf(
-      "CelesTrak OMM: amateur %u (%s), stations %u (%s). "
-      "Legacy TLE: %u / %u. Native SGP4 enabled.",
-      v->omm_count[0],v->omm_updated[0]?
-         (now-v->omm_updated[0]>7*86400?"stale":"cached"):"pending",
-      v->omm_count[1],v->omm_updated[1]?
-         (now-v->omm_updated[1]>7*86400?"stale":"cached"):"pending",
-      v->tle_count[0],v->tle_count[1]);
-   gtk_label_set_text(GTK_LABEL(v->tle_status),message);
-   g_free(message);
+   GString *message=g_string_new("CelesTrak GP OMM/CSV catalogs (native SGP4):");
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
+      const char *status=v->omm_updated[group]?
+         (now-v->omm_updated[group]>7*86400?"stale":"cached"):"pending";
+      g_string_append_printf(message,"\n%s: %u objects (%s)",
+         map_tle_groups[group],v->omm_count[group],status);
+   }
+   gtk_label_set_text(GTK_LABEL(v->tle_status),message->str);
+   g_string_free(message,TRUE);
 }
 static void map_omm_accept(MapView *v,guint group,const char *body,
                            gsize len,gint64 timestamp,gboolean save) {
@@ -2407,7 +2411,7 @@ static gboolean map_sgp4_position(const MapOmmElement *sat,double unix_time,
    return TRUE;
 }
 static const MapOmmElement *map_sgp4_find(MapView *v,guint64 norad_id) {
-   for(guint group=0;group<2;group++) {
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       GArray *catalog=v->omm_elements[group];
       if(!catalog)continue;
       for(guint i=0;i<catalog->len;i++) {
@@ -2806,7 +2810,7 @@ static gboolean map_sgp4_select_name(MapView *v,const char *query) {
       v->satellite_selected=numeric;
    } else {
       const MapOmmElement *match=NULL;
-      for(guint g=0;g<2 && !match;g++) {
+      for(guint g=0;g<MAP_SAT_GROUP_COUNT && !match;g++) {
          GArray *catalog=v->omm_elements[g];
          if(!catalog)continue;
          for(guint i=0;i<catalog->len;i++) {
@@ -2867,7 +2871,7 @@ static void map_satellite_picker_populate(MapView *v) {
    GtkListStore *store=gtk_list_store_new(2,G_TYPE_STRING,G_TYPE_UINT64);
    /* All cached groups; NORAD IDs stable even if names are duplicated. */
    GHashTable *seen=g_hash_table_new_full(g_int64_hash,g_int64_equal,g_free,NULL);
-   for(guint group=0;group<2;group++) {
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       GArray *catalog=v->omm_elements[group];
       if(!catalog)continue;
       for(guint i=0;i<catalog->len;i++) {
@@ -2953,7 +2957,7 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(started)cairo_stroke(cr);
    /* Sparse other amateur satellite markers, without text at world zoom. */
    guint other_count=0;
-   for(guint group=0;group<2 && other_count<48;group++) {
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT && other_count<48;group++) {
       GArray *catalog=v->omm_elements[group];
       if(!catalog)continue;
       for(guint i=0;i<catalog->len && other_count<48;i++) {
@@ -8615,7 +8619,7 @@ void rr_gtk_map_init(void) {
    map_metar_load_cache();
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
-   for(guint group=0;group<2;group++) {
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       map_tle_load_cache(v,group);
       map_omm_load_cache(v,group);
    }
@@ -9729,7 +9733,7 @@ void rr_gtk_map_shutdown(void) {
    if(v->satellite_alert_tick)g_source_remove(v->satellite_alert_tick);
    if(v->satellite_alerts)g_array_unref(v->satellite_alerts);
    v->satellite_alerts=NULL;
-   for(guint group=0;group<2;group++) {
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       if(v->omm_elements[group])g_array_unref(v->omm_elements[group]);
       v->omm_elements[group]=NULL;
    }
