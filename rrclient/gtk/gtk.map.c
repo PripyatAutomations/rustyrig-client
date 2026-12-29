@@ -46,7 +46,8 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_DRAP, MAP_FOF2, MAP_MUF, MAP_KP, MAP_XRAY, MAP_LIGHTNING,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
-       MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_LAYER_COUNT };
+       MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
+       MAP_LATITUDE_LINES, MAP_LAYER_COUNT };
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
    "APRS trails", "APRS positions", "Modem decodes", "SDR receivers", "Saved markers",
@@ -54,12 +55,14 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "MUF estimate", "Geomagnetic Kp", "Solar X-ray", "Lightning",
    "WSPR paths", "PSKReporter paths", "Repeaters", "Satellite footprints",
    "City & country labels", "Locally heard paths",
-   "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)"
+   "Great-circle distance rings", "Station antipode", "NOAA weather alerts", "METAR observations", "NEXRAD radar (NOAA)", "GOES infrared (NOAA)",
+   "Solar subpoint", "Anti-solar point", "Equator / tropics / polar circles"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
-          id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR;
+          id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
+          id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES;
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -2066,6 +2069,61 @@ static void map_wms_load_cache(MapView *v,guint which) {
    g_free(path);
 }
 
+/* Geographic reference overlays have no network source or timer.
+ * Their geometry is recomputed on GTK's ordinary redraw/aging tick. */
+static void map_solar_marker_draw(MapView *v,cairo_t *cr,int w,int h,
+                                  gboolean opposite) {
+   double lat=0.,lon=0.;
+   map_solar_subpoint(time(NULL),&lat,&lon);
+   if(opposite) {
+      lat=-lat;
+      lon=lon>=0.?lon-180.:lon+180.;
+   }
+   double x,y;
+   project(v,lon,lat,w,h,&x,&y);
+   cairo_save(cr);
+   const double r=7.*v->marker_scale;
+   cairo_arc(cr,x,y,r,0.,2.*M_PI);
+   cairo_set_source_rgba(cr,.05,.07,.1,.88);
+   cairo_set_line_width(cr,2.5);
+   cairo_stroke_preserve(cr);
+   if(opposite)cairo_set_source_rgba(cr,.20,.28,.55,.94);
+   else cairo_set_source_rgba(cr,1.,.80,.13,.96);
+   cairo_fill(cr);
+   cairo_set_source_rgba(cr,.96,.96,.98,.94);
+   cairo_set_font_size(cr,map_label_font(v,10.));
+   cairo_move_to(cr,x+11.,y+4.);
+   cairo_show_text(cr,opposite?"Solar midnight":"Solar noon");
+   cairo_restore(cr);
+}
+static void map_reference_latitudes_draw(MapView *v,cairo_t *cr,int w,int h) {
+   static const struct {double lat;const char *label;} lines[]={
+      {0.,"Equator"},{23.436,"Tropic of Cancer"},
+      {-23.436,"Tropic of Capricorn"},
+      {66.564,"Arctic Circle"},{-66.564,"Antarctic Circle"}};
+   cairo_save(cr);
+   for(guint i=0;i<G_N_ELEMENTS(lines);i++) {
+      double x0,y0,x1,y1;
+      project(v,-180.,lines[i].lat,w,h,&x0,&y0);
+      project(v,180.,lines[i].lat,w,h,&x1,&y1);
+      cairo_set_source_rgba(cr,.72,.77,.81,.48);
+      cairo_set_line_width(cr,i==0?1.5:1.);
+      const double dash[]={5.,5.};
+      cairo_set_dash(cr,dash,2,0.);
+      cairo_move_to(cr,x0,y0);
+      cairo_line_to(cr,x1,y1);
+      cairo_stroke(cr);
+      cairo_set_dash(cr,NULL,0,0.);
+      if(v->zoom>=1.5) {
+         cairo_set_source_rgba(cr,.91,.94,.96,.8);
+         cairo_set_font_size(cr,map_label_font(v,9.));
+         cairo_move_to(cr,x0+10.,y0-4.);
+         cairo_show_text(cr,lines[i].label);
+      }
+   }
+   cairo_restore(cr);
+}
+
 /* Grid decodes are AREA estimates, not point fixes. Jitter their drawing
  * locations deterministically within the reported Maidenhead cell so two
  * callsigns in FN20 don't obscure one another. APRS fixes remain exact.
@@ -2288,6 +2346,9 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_METAR_OBS) map_metar_draw(v, cr, w, h);
    if (v->active_layer == MAP_NEXRAD) map_wms_draw(v,cr,w,h,0);
    if (v->active_layer == MAP_GOES_IR) map_wms_draw(v,cr,w,h,1);
+   if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
+   if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
+   if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
    if (v->active_layer == MAP_LOCAL_PATHS) map_local_paths_draw(v, cr, w, h);
    if (v->active_layer == MAP_DISTANCE_RINGS) map_distance_rings_draw(v, cr, w, h);
@@ -5677,7 +5738,9 @@ static void map_layers_save(MapView *v) {
 static void map_layers_load(MapView *v) {
    for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
       v->layer_order[i]=i;
-      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_LOCAL_PATHS &&
+      v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_SOLAR_SUBPOINT &&
+          i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
+          i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_LOCAL_PATHS &&
          i!=MAP_DISTANCE_RINGS && i!=MAP_ANTIPODE && map_layer_ready(i);
       v->layer_opacity[i]=100;
       v->layer_refresh_min[i]=map_layer_refresh_default(i);
