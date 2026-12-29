@@ -142,6 +142,7 @@ rrclient_objs += map.store.o # Separate local map/spot databases and Maidenhead 
 rrclient_objs += map.providers.o # Headless overlay provider catalog and source policies
 rrclient_objs += map.alerts.o # NWS GeoJSON alert snapshot adapter
 rrclient_objs += map.metar.o # Aviation Weather Center observation parser
+rrclient_objs += map.wms.o # Validated OGC raster request construction
 rrclient_objs += backup.o
 rrclient_objs += config.layers.o
 rrclient_objs += identity.store.o
