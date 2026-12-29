@@ -123,30 +123,29 @@ G_LOCK_DEFINE_STATIC(logic_runtime);
 /* Media callbacks never borrow a plugin function pointer past the
  * published generation barrier. The lock drains current callbacks before
  * a module reload retires its lease, and no GTK state is read here. */
-bool rr_logic_signal_process(const char *gate_id,
+bool rr_logic_signal_process_level(bool valid, bool high,
     const rrpb_logic_signal_input *in, rrpb_logic_signal_output *out,
     rrpb_logic_signal_ramp *ramp, uint32_t fade_frames) {
     if (!out) return false;
     out->valid=false;
     out->bytes=0;
-    if (!gate_id || !in || !ramp || !logic_module_scan_attempted)
-        return false;
-    bool valid=false, high=false;
-    /* All control inputs are evaluated by the committed headless graph;
-     * fail closed if any required control is unbound or invalid. */
-    if (!rr_logic_output(gate_id,&valid,&high) || !valid) high=false;
-    const double level=high ? 10. : 0.;
+    if (!in || !ramp || !logic_module_scan_attempted) return false;
+    const double level=valid && high ? 10. : 0.;
     bool ok=false;
     G_LOCK(logic_runtime);
     const rrpb_logic_signal_api_v1 *api=logic_module_lease ?
         rrpb_lease_logic_signal(logic_module_lease) : NULL;
-    if(api && api->process_smooth) {
-        /* Gate logic already reduced to HIGH/LOW by the committed graph.
-         * AND with this result avoids accidentally inverting it again. */
+    if(api && api->process_smooth)
         ok=api->process_smooth("gate:AND",&level,1,in,out,ramp,fade_frames);
-    }
     G_UNLOCK(logic_runtime);
     return ok;
+}
+bool rr_logic_signal_process(const char *gate_id,
+    const rrpb_logic_signal_input *in, rrpb_logic_signal_output *out,
+    rrpb_logic_signal_ramp *ramp, uint32_t fade_frames) {
+    bool valid=false,high=false;
+    if(gate_id)rr_logic_output(gate_id,&valid,&high);
+    return rr_logic_signal_process_level(valid,high,in,out,ramp,fade_frames);
 }
 
 static rr_control_graph_t *logic_runtime_graph;
