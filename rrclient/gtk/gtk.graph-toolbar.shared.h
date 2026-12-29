@@ -21,7 +21,7 @@ static gint rr_gtk_graph_shared_dialog_runner(GtkDialog *dialog,
 /* The export renderer repaints the entire graph into an image surface.
  * Capturing GdkWindow pixels would only capture the scrolled viewport. */
 typedef GdkPixbuf *(*rr_gtk_graph_photo_render_fn)(GtkWidget *canvas);
-typedef struct { rr_gtk_graph_photo_render_fn draw; } rr_gtk_graph_photo_data_t;
+typedef struct { rr_gtk_graph_photo_render_fn draw; const char *title, *description, *filename; } rr_gtk_graph_photo_data_t;
 static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    GtkWidget *canvas=g_object_get_data(G_OBJECT(button),"rr-graph-photo-canvas");
@@ -31,13 +31,13 @@ static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
    if (!pixbuf) return;
    GtkWidget *top=gtk_widget_get_toplevel(canvas);
    GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Patchbay Photo",parent,
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(photo->title ? photo->title : "Patchbay Photo",parent,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,
       "_Copy to Clipboard",GTK_RESPONSE_APPLY,
       "_Save as PNG…",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-   GtkWidget *label=gtk_label_new("Capture the entire current graph page, including off-screen blocks and wires.");
+   GtkWidget *label=gtk_label_new(photo->description ? photo->description : "Capture the entire current graph page, including off-screen blocks and wires.");
    gtk_container_set_border_width(GTK_CONTAINER(body),12);
    gtk_container_add(GTK_CONTAINER(body),label);
    gtk_widget_show_all(body);
@@ -50,11 +50,11 @@ static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
          gtk_clipboard_store(clipboard);
       }
    } else if (response==GTK_RESPONSE_ACCEPT) {
-      GtkWidget *chooser=gtk_file_chooser_dialog_new("Save Patchbay PNG",parent,
+      GtkWidget *chooser=gtk_file_chooser_dialog_new(photo->title ? photo->title : "Save Patchbay PNG",parent,
          GTK_FILE_CHOOSER_ACTION_SAVE,
          "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
       gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(chooser),TRUE);
-      gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(chooser),"patchbay.png");
+      gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(chooser),photo->filename ? photo->filename : "patchbay.png");
       if (rr_gtk_mdi_dialog_run(GTK_DIALOG(chooser),canvas)==GTK_RESPONSE_ACCEPT) {
          char *filename=gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
          if (filename) {
@@ -74,15 +74,23 @@ static void rr_gtk_graph_photo_clicked(GtkButton *button, gpointer unused) {
    }
    g_object_unref(pixbuf);
 }
-static inline GtkWidget *rr_gtk_graph_photo_button_new(rr_gtk_graph_photo_render_fn draw) {
+static inline GtkWidget *rr_gtk_graph_photo_button_new_named(rr_gtk_graph_photo_render_fn draw,
+      const char *title, const char *description, const char *filename) {
    GtkWidget *button=gtk_button_new_from_icon_name("camera-photo-symbolic",
                                                   GTK_ICON_SIZE_BUTTON);
    gtk_widget_set_tooltip_text(button,"Patchbay Photo: Copy to Clipboard or Save as PNG");
    rr_gtk_graph_photo_data_t *data=g_new0(rr_gtk_graph_photo_data_t,1);
    data->draw=draw;
+   data->title=title;
+   data->description=description;
+   data->filename=filename;
    g_object_set_data_full(G_OBJECT(button),"rr-graph-photo-renderer",data,g_free);
    g_signal_connect(button,"clicked",G_CALLBACK(rr_gtk_graph_photo_clicked),NULL);
    return button;
+}
+
+static inline GtkWidget *rr_gtk_graph_photo_button_new(rr_gtk_graph_photo_render_fn draw) {
+   return rr_gtk_graph_photo_button_new_named(draw, NULL, NULL, NULL);
 }
 
 /* Canvas context settings use the same saved keys and settings popover
