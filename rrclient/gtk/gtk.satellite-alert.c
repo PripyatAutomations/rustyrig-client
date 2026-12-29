@@ -157,8 +157,8 @@ static void satellite_pass_alert_event(const char *event,const char *data,
    gtk_box_pack_start(GTK_BOX(body),hint,FALSE,FALSE,0);
    GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
    gtk_box_pack_start(GTK_BOX(row),gtk_label_new("Frequency (MHz)"),FALSE,FALSE,0);
-   alert->frequency=gtk_spin_button_new_with_range(0.,4294.,0.001);
-   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(alert->frequency),3);
+   alert->frequency=gtk_spin_button_new_with_range(0.,4294.,0.000001);
+   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(alert->frequency),6);
    gtk_spin_button_set_value(GTK_SPIN_BUTTON(alert->frequency),0.);
    gtk_box_pack_start(GTK_BOX(row),alert->frequency,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(body),row,FALSE,FALSE,0);
