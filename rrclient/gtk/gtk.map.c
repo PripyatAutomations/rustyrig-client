@@ -76,6 +76,7 @@ static guint map_layer_refresh_default(guint id) {
 static guint map_layer_refresh_floor(guint id) {
    switch(id) {
    case MAP_NWS_ALERTS: return 2;
+   case MAP_METAR_OBS: return 5;
    case MAP_REPEATERS: return 60;
    case MAP_SATELLITES: return 10; /* orbital element update, not display redraw */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
@@ -1686,6 +1687,26 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
       cairo_set_source_rgba(cr,.07,.16,.23,.9);
       cairo_set_line_width(cr,1.);
       cairo_stroke(cr);
+      /* METAR wind direction indicates where the wind comes FROM.
+       * Draw a small arrow pointed downwind; missing direction (VRB)
+       * remains a dot rather than an invented bearing. */
+      if(v->zoom>=1.5 && station.has_wind &&
+         isfinite(station.wind_degrees) && station.wind_knots>=2.) {
+         const double angle=(station.wind_degrees+180.)*M_PI/180.;
+         const double dx=sin(angle),dy=-cos(angle);
+         const double length=CLAMP(station.wind_knots*.6,7.,18.);
+         cairo_set_source_rgba(cr,.13,.76,.96,.88);
+         cairo_set_line_width(cr,1.5);
+         cairo_move_to(cr,x+dx*5.,y+dy*5.);
+         cairo_line_to(cr,x+dx*(5.+length),y+dy*(5.+length));
+         cairo_stroke(cr);
+         double tipx=x+dx*(5.+length),tipy=y+dy*(5.+length);
+         cairo_move_to(cr,tipx,tipy);
+         cairo_line_to(cr,tipx-dx*5.-dy*3.,tipy-dy*5.+dx*3.);
+         cairo_line_to(cr,tipx-dx*5.+dy*3.,tipy-dy*5.-dx*3.);
+         cairo_close_path(cr);
+         cairo_fill(cr);
+      }
       if(v->zoom<2.5)continue;
       cairo_set_source_rgba(cr,.94,.97,.99,.95);
       cairo_set_font_size(cr,map_label_font(v,9.));
