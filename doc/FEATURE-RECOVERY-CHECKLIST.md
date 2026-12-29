@@ -121,6 +121,8 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - [ ] G05 Full macOS parity and optional hardware/backend feature gating.
 
 ## Progress log
+- 2026-12-29: `rustyrig-client` `a6faaab0`: fix satellite-pass Tune Rig compile error by resolving selected connection through declared connman API; pending user build.
+- 2026-12-29: `rustyrig-client` `e8e4c993`: remove map follow GTK pedantic signal handler pointer warnings by storing a handler ID, and fix map layer DnD MIME string const warning; pending user build.
 - 2026-12-29: `librustyrig` `a809c99e`: regression for paired Remote Trunk MESSAGE IN/OUT socket isolation (no accidental loop into outbound stream). Awaiting test execution.
 - 2026-12-29: `librustyrig` `3f3d0866`: only a configured Remote Trunk can transition active; `9108306e`: graph wiring persists across inactive/reconnect and resumes deliveries, regression coverage.
 - 2026-12-29: `librustyrig` `9b19a44f`: malformed RPC wire frames preserve the previous decoded value (negative tests).
