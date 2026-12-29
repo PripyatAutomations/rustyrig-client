@@ -9,6 +9,13 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - WebUI/browser client explicitly **deferred until later in 2027**; not a blocker for any batch below.
 - Key: [ ] pending; [x] source + manual behavior verified. Add evidence to Progress log at end.
 
+## First source audit (2026-12-29, branch v1.2.1-pre)
+- The IC model already exists in `librustyrig/include/librustyrig/compound.graph.h`: reusable definitions, instance-qualified runtime paths, depth limit, public interface bindings and typed execution plan nodes/wires/ports. **Do not reinvent it.**
+- `rustyrig-client/rrclient/gtk/gtk.compound-editor.h` already carries the common local/remote compound workbench and an owner-authorized commit callback. Reuse it rather than adding another IC editor.
+- `rustyrig-client/rrclient/gtk/gtk.block-placement.h` already implements two-phase click/release placement and pan exclusion. Verify all IC/trunk menu insertion paths actually invoke it before treating A11-A13 as missing.
+- Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
+- Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
+
 ## Batch A — ICs, graph identity and UX (18 small tasks)
 - [ ] A01 Audit IC definition/instance serialization on v1.2.1-pre; identify exact gaps.
 - [ ] A02 Keep an editable internal definition graph AND a distinct placed IC block for every instance.
