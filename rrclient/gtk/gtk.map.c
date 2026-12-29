@@ -218,6 +218,10 @@ typedef struct {
    rrclient_locator_snapshot_t rig_locators[32];
    guint rig_locator_count;
    gboolean center_pending, manual_pan, follow_rig;
+   GtkWidget *follow_combo, *follow_button;
+   guint follow_tick;
+   char follow_target[512];
+   char *follow_choices;
    gboolean station_valid;
    double station_lat,station_lon;
    double center_lat, center_lon;
@@ -6294,6 +6298,137 @@ static gboolean map_center_grid(MapView *v, const char *grid, gboolean force) {
    }
    return TRUE;
 }
+
+/* Map navigation only. Selecting a target must never change radio CAT/PTT. */
+static gboolean map_follow_position(MapView *v,double *lat,double *lon) {
+   const char *key=v->follow_target;
+   if(!*key || !strcmp(key,"auto")) {
+      /* Fallback until the active-radio selection is published by the client.
+       * Stable first connected entry; don't chase unrelated locator events. */
+      for(guint i=0;i<v->rig_locator_count;i++) {
+         rr_map_bounds_t b;
+         if(v->rig_locators[i].online &&
+            rr_map_grid_bounds(v->rig_locators[i].grid,&b)) {
+            *lat=b.lat;*lon=b.lon;return TRUE;
+         }
+      }
+      for(size_t i=0;i<v->receiver_count;i++) {
+         const rr_receiver_directory_snapshot_row_t *r=&v->receivers[i];
+         rr_map_bounds_t b;
+         if(r->url[0] &&
+            (rrclient_receiver_is_connected_any(r->url) ||
+             rrclient_local_bridge_ui_connected(r->url)) &&
+            rr_map_grid_bounds(r->grid,&b)) {
+            *lat=b.lat;*lon=b.lon;return TRUE;
+         }
+      }
+      return FALSE;
+   }
+   if(g_str_has_prefix(key,"rig:")) {
+      for(guint i=0;i<v->rig_locator_count;i++) {
+         const rrclient_locator_snapshot_t *r=&v->rig_locators[i];
+         gchar *id=g_strdup_printf("rig:%s/%s",r->profile,r->room);
+         gboolean match=!strcmp(id,key);
+         g_free(id);
+         rr_map_bounds_t b;
+         if(match && r->online && rr_map_grid_bounds(r->grid,&b)) {
+            *lat=b.lat;*lon=b.lon;return TRUE;
+         }
+      }
+   } else if(g_str_has_prefix(key,"sdr:")) {
+      for(size_t i=0;i<v->receiver_count;i++) {
+         const rr_receiver_directory_snapshot_row_t *r=&v->receivers[i];
+         rr_map_bounds_t b;
+         if(!strcmp(key+4,r->url) &&
+            (rrclient_receiver_is_connected_any(r->url) ||
+             rrclient_local_bridge_ui_connected(r->url)) &&
+            rr_map_grid_bounds(r->grid,&b)) {
+            *lat=b.lat;*lon=b.lon;return TRUE;
+         }
+      }
+   }
+   return FALSE; /* Unknown or offline: preserve current viewport. */
+}
+static void map_follow_center(MapView *v,gboolean force) {
+   double lat,lon;
+   if(!v->follow_rig || (v->manual_pan && !force) ||
+      !map_follow_position(v,&lat,&lon))return;
+   if(!force && !v->center_pending &&
+      fabs(v->center_lat-lat)<1e-6 && fabs(v->center_lon-lon)<1e-6)return;
+   v->center_lat=lat;v->center_lon=lon;v->center_pending=TRUE;
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_follow_select(GtkComboBox *combo,gpointer data) {
+   MapView *v=data;
+   const char *id=gtk_combo_box_get_active_id(combo);
+   if(!id)return;
+   g_strlcpy(v->follow_target,id,sizeof(v->follow_target));
+   rrclient_database_setting_set("map.follow.target",v->follow_target);
+   if(v->follow_rig){v->manual_pan=FALSE;map_follow_center(v,TRUE);}
+}
+static void map_follow_toggle(GtkToggleButton *toggle,gpointer data) {
+   MapView *v=data;
+   v->follow_rig=gtk_toggle_button_get_active(toggle);
+   rrclient_database_setting_set("map.follow.enabled",v->follow_rig?"1":"0");
+   if(v->follow_rig){v->manual_pan=FALSE;map_follow_center(v,TRUE);}
+}
+static gboolean map_follow_refresh(gpointer data) {
+   MapView *v=data;
+   if(!v->follow_combo)return G_SOURCE_CONTINUE;
+   GString *available=g_string_new("");
+   for(guint i=0;i<v->rig_locator_count;i++) {
+      const rrclient_locator_snapshot_t *r=&v->rig_locators[i];
+      rr_map_bounds_t b;
+      if(r->online && rr_map_grid_bounds(r->grid,&b))
+         g_string_append_printf(available,"rig:%s/%s;",r->profile,r->room);
+   }
+   for(size_t i=0;i<v->receiver_count;i++) {
+      const rr_receiver_directory_snapshot_row_t *r=&v->receivers[i];
+      rr_map_bounds_t b;
+      if(r->url[0] &&
+         (rrclient_receiver_is_connected_any(r->url) ||
+          rrclient_local_bridge_ui_connected(r->url)) &&
+         rr_map_grid_bounds(r->grid,&b))
+         g_string_append_printf(available,"sdr:%s;",r->url);
+   }
+   if(g_strcmp0(v->follow_choices,available->str)) {
+      g_free(v->follow_choices);
+      v->follow_choices=g_string_free(available,FALSE);
+      g_signal_handlers_block_by_func(v->follow_combo,map_follow_select,v);
+      GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(v->follow_combo);
+      gtk_combo_box_text_remove_all(combo);
+      gtk_combo_box_text_append(combo,"auto","Auto (first connected)");
+      for(guint i=0;i<v->rig_locator_count;i++) {
+         const rrclient_locator_snapshot_t *r=&v->rig_locators[i];
+         rr_map_bounds_t b;
+         if(!r->online || !rr_map_grid_bounds(r->grid,&b))continue;
+         gchar *id=g_strdup_printf("rig:%s/%s",r->profile,r->room);
+         gchar *label=g_strdup_printf("%s · %s",r->profile,r->room);
+         gtk_combo_box_text_append(combo,id,label);
+         g_free(id);g_free(label);
+      }
+      for(size_t i=0;i<v->receiver_count;i++) {
+         const rr_receiver_directory_snapshot_row_t *r=&v->receivers[i];
+         rr_map_bounds_t b;
+         if(!r->url[0] ||
+            !(rrclient_receiver_is_connected_any(r->url) ||
+              rrclient_local_bridge_ui_connected(r->url)) ||
+            !rr_map_grid_bounds(r->grid,&b))continue;
+         gchar *id=g_strdup_printf("sdr:%s",r->url);
+         gtk_combo_box_text_append(combo,id,r->name[0]?r->name:r->url);
+         g_free(id);
+      }
+      if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),v->follow_target)) {
+         if(strcmp(v->follow_target,"auto"))
+            gtk_combo_box_text_append(combo,v->follow_target,"Offline selected radio");
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),v->follow_target);
+      }
+      g_signal_handlers_unblock_by_func(v->follow_combo,map_follow_select,v);
+   } else g_string_free(available,TRUE);
+   map_follow_center(v,FALSE);
+   return G_SOURCE_CONTINUE;
+}
+
 static void map_locator_snapshot(const char *event, const void *data, size_t size, rrconn_t *conn, void *unused) {
    (void)event;
    (void)conn;
@@ -6322,8 +6457,7 @@ static void map_locator_snapshot(const char *event, const void *data, size_t siz
          }
    }
    if (v->canvas) gtk_widget_queue_draw(v->canvas);
-   if (v->follow_rig && snap->online && rr_map_grid_bounds(snap->grid,&bounds))
-      map_center_grid(v,snap->grid,FALSE);
+   map_follow_refresh(v);
 }
 static gboolean map_locator_request(gpointer unused) {
    (void)unused;
@@ -6343,14 +6477,10 @@ static void map_station_reload(MapView *v) {
    g_free(own);
    char *grid = rrclient_database_setting_get("station.gridsquare");
    const char *configured = grid ? grid : cfg_get("site:gridsquare");
-   v->follow_rig = !configured || !*configured;
    v->station_valid = FALSE;
-   v->manual_pan = FALSE;
-   if (v->follow_rig) {
-      event_emit(RRCLIENT_LOCATOR_REQUEST_EVENT, NULL, NULL);
-   } else {
-      map_center_grid(v, configured, TRUE);
-   }
+   if(configured && *configured)map_center_grid(v,configured,FALSE);
+   event_emit(RRCLIENT_LOCATOR_REQUEST_EVENT,NULL,NULL);
+   map_follow_center(v,FALSE);
    g_free(grid);
 }
 /* First-run prompt happens only once. An empty grid explicitly enables
@@ -7405,6 +7535,14 @@ void rr_gtk_map_init(void) {
    v->receiver_sources_mask = rr_sdr_sources_load();
    v->hide_unlocated = TRUE;
    v->zoom = 1.;
+   g_strlcpy(v->follow_target,"auto",sizeof(v->follow_target));
+   char *follow_setting=rrclient_database_setting_get("map.follow.target");
+   if(follow_setting && *follow_setting)
+      g_strlcpy(v->follow_target,follow_setting,sizeof(v->follow_target));
+   g_free(follow_setting);
+   follow_setting=rrclient_database_setting_get("map.follow.enabled");
+   v->follow_rig=follow_setting && !strcmp(follow_setting,"1");
+   g_free(follow_setting);
    map_user_markers_load();
    rr_map_store_open(&v->store, NULL);
    if (v->store.spots) {
@@ -7424,6 +7562,7 @@ void rr_gtk_map_init(void) {
    map_receiver_request();
    v->locator_token = event_on_binary_domain_token(RRCLIENT_LOCATOR_SNAPSHOT_EVENT, map_locator_snapshot, NULL, "gtk");
    v->locator_tick = g_timeout_add_seconds(15, map_locator_request, NULL);
+   v->follow_tick = g_timeout_add_seconds(1,map_follow_refresh,v);
    v->aging_tick = g_timeout_add_seconds(60, age_redraw, NULL);
    map_station_reload(v);
 }
@@ -7442,6 +7581,8 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.decodes_toggle = NULL;
    map_view.legend_quick_toggle = NULL;
    map_view.measure_toggle = NULL;
+   map_view.follow_combo = NULL;
+   map_view.follow_button = NULL;
    map_view.measure_panel = NULL;
    map_view.measure_status = NULL;
    map_view.measure_list = NULL;
@@ -7969,6 +8110,19 @@ void rr_gtk_map_show(void) {
    g_signal_connect(zoom_in, "clicked", G_CALLBACK(map_zoom_button_clicked), v);
    gtk_box_pack_start(GTK_BOX(options), zoom_in, FALSE, FALSE, 0);
 
+   GtkWidget *follow_combo=gtk_combo_box_text_new();
+   v->follow_combo=follow_combo;
+   gtk_widget_set_tooltip_text(follow_combo,"Map reference radio; does not affect CAT or PTT");
+   gtk_box_pack_start(GTK_BOX(options),follow_combo,FALSE,FALSE,1);
+   g_signal_connect(follow_combo,"changed",G_CALLBACK(map_follow_select),v);
+   GtkWidget *follow_button=gtk_toggle_button_new_with_label("Follow");
+   v->follow_button=follow_button;
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(follow_button),v->follow_rig);
+   gtk_widget_set_tooltip_text(follow_button,"Track selected receiver; drag to pause, toggle to resume");
+   g_signal_connect(follow_button,"toggled",G_CALLBACK(map_follow_toggle),v);
+   gtk_box_pack_start(GTK_BOX(options),follow_button,FALSE,FALSE,1);
+   map_follow_refresh(v);
+
    GtkWidget *filters_button = gtk_menu_button_new();
    GtkWidget *filters_label = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
    GtkWidget *filters_gear = gtk_image_new_from_icon_name("emblem-system-symbolic", GTK_ICON_SIZE_BUTTON);
@@ -8398,6 +8552,8 @@ void rr_gtk_map_shutdown(void) {
       g_source_remove(v->receiver_status_tick);
    }
    g_free(v->receivers);
+   if(v->follow_tick)g_source_remove(v->follow_tick);
+   g_free(v->follow_choices);
    if (v->page) {
       gtk_widget_destroy(v->page);
    }
