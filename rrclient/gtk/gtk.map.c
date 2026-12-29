@@ -4550,6 +4550,7 @@ static void map_measure_menu_add(GtkWidget *menu,const char *title,
    g_signal_connect(item,"activate",G_CALLBACK(map_measure_menu_action),v);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
 }
+static void map_canvas_menu_add_actions(GtkWidget *menu,GtkWidget *canvas);
 static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
                                   gpointer unused) {
    MapView *v=&map_view;
@@ -4574,6 +4575,8 @@ static gboolean map_measure_press(GtkWidget *widget,GdkEventButton *event,
       if(!v->measure_active)
          map_measure_menu_add(menu,"Continue measuring",2,v);
       map_measure_menu_add(menu,"Clear measurement",1,v);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+      map_canvas_menu_add_actions(menu,widget);
       g_signal_connect_swapped(menu,"selection-done",
                                G_CALLBACK(gtk_widget_destroy),menu);
       gtk_widget_show_all(menu);
