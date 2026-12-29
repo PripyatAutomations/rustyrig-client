@@ -466,6 +466,10 @@ bool rrclient_prefix_report(const char *query,char *out,size_t cap) {
       }
       g_strfreev(tokens);
       if(listing && strchr(row,';')) {
+         if(token_count>=90)
+            g_strlcat(country_report,
+               "\n    … more exceptions/aliases in the installed CTY.DAT file.",
+               sizeof(country_report));
          g_strlcat(country_report,"\n",sizeof(country_report));
          listing=FALSE;
       }
@@ -477,7 +481,7 @@ bool rrclient_prefix_report(const char *query,char *out,size_t cap) {
    }
    if(best_score>=0) {
       g_snprintf(out,cap,"%s → %s (%s) | DXCC prefix %s | CQ %d | ITU %d | matched %s\n"
-         "CTY.DAT DXCC classification, not an independently verified station location.",
+         "CTY.DAT country/contest classification, not an independently verified station location.",
          query,best_country,best_continent,best_primary,best_cq,best_itu,best_rule);
       return true;
    }
