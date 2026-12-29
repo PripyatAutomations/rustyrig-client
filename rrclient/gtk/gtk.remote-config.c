@@ -12,14 +12,14 @@
 #include <string.h>
 
 typedef struct {
-   GtkWidget *page, *server, *status, *rows;
-   char profile[128];
+   GtkWidget *page, *server, *owner_input, *status, *rows;
+   char profile[128], owner[37];
    guint count;
 } remote_cfg_view_t;
 static remote_cfg_view_t view;
 
 typedef struct {
-   char *key, *expected, *profile;
+   char *key, *expected, *profile, *owner;
    GtkWidget *entry;
 } remote_cfg_row_t;
 
@@ -28,6 +28,7 @@ static void remote_cfg_row_free(gpointer data) {
    g_free(r->key);
    g_free(r->expected);
    g_free(r->profile);
+   g_free(r->owner);
    g_free(r);
 }
 static void remote_cfg_status(const char *message) {
@@ -45,8 +46,16 @@ static void remote_cfg_clear(void) {
 static void remote_cfg_selected(GtkComboBox *selector,gpointer unused) {
    (void)selector;(void)unused;
    view.profile[0]=0;
+   view.owner[0]=0;
    remote_cfg_clear();
    remote_cfg_status("Refresh to load configuration from the selected server.");
+}
+static void remote_cfg_owner_changed(GtkEditable *entry,gpointer unused) {
+   (void)entry;(void)unused;
+   view.profile[0]=0;
+   view.owner[0]=0;
+   remote_cfg_clear();
+   remote_cfg_status("Refresh to load settings from the selected node.");
 }
 static void remote_cfg_refresh(GtkButton *button,gpointer unused) {
    (void)button;(void)unused;
@@ -56,12 +65,26 @@ static void remote_cfg_refresh(GtkButton *button,gpointer unused) {
       remote_cfg_status("Select an authenticated server connection.");
       return;
    }
+   const char *owner=GTK_IS_ENTRY(view.owner_input)?
+      gtk_entry_get_text(GTK_ENTRY(view.owner_input)):"";
+   if(*owner && !g_uuid_string_is_valid(owner)) {
+      remote_cfg_status("Mesh target must be a valid server node UUID.");
+      return;
+   }
    g_strlcpy(view.profile,profile,sizeof(view.profile));
+   g_strlcpy(view.owner,owner,sizeof(view.owner));
    remote_cfg_clear();
    remote_cfg_status("Requesting server settings (admin/owner permission required)...");
+   dict *route=dict_new();
+   if(!route) {
+      remote_cfg_status("Unable to allocate remote request.");
+      return;
+   }
+   if(*view.owner)dict_add(route,"mesh.owner",view.owner);
    if(!gtk_admin_command_event(view.status,profile,
-         "server-config-catalog-get","",NULL,NULL))
+         "server-config-catalog-get","",NULL,route))
       remote_cfg_status("Unable to send configuration request to this server.");
+   dict_free(route);
 }
 static void remote_cfg_servers(GtkButton *button,gpointer unused) {
    (void)button;(void)unused;
@@ -102,9 +125,14 @@ static void remote_cfg_save(GtkButton *button,gpointer data) {
    dict_add(fields,"expected",r->expected);
    dict_add(fields,"value",value?value:"");
    char *payload=dict2json(fields);
-   if(!payload || !gtk_admin_command_event(view.status,r->profile,
-          "server-config-setting-put",payload,NULL,NULL))
+   dict *route=dict_new();
+   if(route && r->owner && *r->owner)
+      dict_add(route,"mesh.owner",r->owner);
+   if(!route || !payload ||
+      !gtk_admin_command_event(view.status,r->profile,
+          "server-config-setting-put",payload,NULL,route))
       remote_cfg_status("Could not send the setting update; nothing was saved.");
+   dict_free(route);
    free(payload);
    dict_free(fields);
 }
@@ -142,6 +170,7 @@ static void remote_cfg_add(dict *item) {
    r->key=g_strdup(key);
    r->expected=g_strdup(saved);
    r->profile=g_strdup(view.profile);
+   r->owner=g_strdup(view.owner);
    r->entry=entry;
    g_object_set_data_full(G_OBJECT(line),"remote-config-row",r,
                           remote_cfg_row_free);
@@ -158,7 +187,10 @@ gboolean gtk_remote_config_result(const char *table,const char *action,
     * replies or a response relayed from a different destination node. */
    if(!view.page || !*view.profile || g_strcmp0(view.profile,profile))
       return TRUE;
-   if(row && *dict_get(row,"mesh.reply.owner",""))return TRUE;
+   const char *from=row?dict_get(row,"mesh.reply.owner",""):"";
+   if(*view.owner) {
+      if(!*from || g_ascii_strcasecmp(from,view.owner))return TRUE;
+   } else if(*from)return TRUE;
    if(!g_strcmp0(action,"begin")) {
       remote_cfg_clear();
       remote_cfg_status("Receiving remote configuration catalog...");
@@ -198,6 +230,19 @@ GtkWidget *gtk_remote_config_page(void) {
    g_signal_connect(refresh,"clicked",G_CALLBACK(remote_cfg_refresh),NULL);
    gtk_box_pack_start(GTK_BOX(toolbar),refresh,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(page),toolbar,FALSE,FALSE,0);
+   GtkWidget *mesh=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+   gtk_container_set_border_width(GTK_CONTAINER(mesh),6);
+   gtk_box_pack_start(GTK_BOX(mesh),
+       gtk_label_new("Target node UUID (optional):"),FALSE,FALSE,0);
+   view.owner_input=gtk_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(view.owner_input),
+       "Blank = directly connected server");
+   gtk_entry_set_max_length(GTK_ENTRY(view.owner_input),36);
+   gtk_widget_set_hexpand(view.owner_input,TRUE);
+   gtk_box_pack_start(GTK_BOX(mesh),view.owner_input,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(page),mesh,FALSE,FALSE,0);
+   g_signal_connect(view.owner_input,"changed",
+                    G_CALLBACK(remote_cfg_owner_changed),NULL);
    view.status=gtk_label_new("Select an authenticated server.");
    gtk_label_set_xalign(GTK_LABEL(view.status),0.);
    gtk_label_set_line_wrap(GTK_LABEL(view.status),TRUE);
