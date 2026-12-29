@@ -1021,7 +1021,21 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
       native_lv2?"lv2_effect":factory);
    if(id) {
       unsigned native_rate=0;
+      gboolean instrument=FALSE;
       if(native_lv2) {
+         gchar *kind=rr_gtk_compound_ask(w,"LV2 Role",
+            "Instrument/generator with no PCM audio input? yes/no","no");
+         if(!kind) {
+            g_free(id);g_free(factory);g_free(remote_pads);
+            return;
+         }
+         instrument=!strcmp(kind,"yes");
+         if(strcmp(kind,"no") && !instrument) {
+            rr_gtk_compound_alert(w,"Enter yes or no for LV2 instrument role.");
+            g_free(kind);g_free(id);g_free(factory);g_free(remote_pads);
+            return;
+         }
+         g_free(kind);
          gchar *requested=rr_gtk_compound_ask(w,"Native LV2 Audio Clock",
             "PCM rate in Hz: 16000, 44100, or 48000 (no implicit default)","");
          char *end=NULL;
@@ -1044,10 +1058,12 @@ static void rr_gtk_compound_add_gst_factory(rr_gtk_compound_workbench_t *w,
          /* tee creates two independent src_0/src_1 sockets initially.
           * Further REQUEST pads can be discovered without replacing wires. */
          if(native_lv2) {
-            /* Initial native worker supports one mono in/out. Actual LV2
-             * port layout is verified by rrlv2dsp before READY. */
-            rr_compound_graph_add_port(w->draft,id,"sink",3,
-                                       native_rate,FALSE,FALSE);
+            /* Normal effects have mono PCM IN/OUT. A synthesizer has
+             * PCM OUT only and is clocked independently by rrlv2dsp.
+             * Actual LV2 port availability is checked before READY. */
+            if(!instrument)
+               rr_compound_graph_add_port(w->draft,id,"sink",3,
+                                          native_rate,FALSE,FALSE);
             rr_compound_graph_add_port(w->draft,id,"src",3,
                                        native_rate,TRUE,FALSE);
          } else if(w->remote_host)
