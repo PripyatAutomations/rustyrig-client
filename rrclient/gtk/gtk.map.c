@@ -2240,6 +2240,25 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
 }
 /* Equirectangular map: horizontal distance is measured along the latitude
  * passing through the viewport center. Keep the scale outside world tiling. */
+/* A map-relative position survives window resizes and HiDPI changes.
+ * Clamp to the drawable map viewport: the entire legend stays reachable. */
+#define MAP_LEGEND_WIDTH 244.
+#define MAP_LEGEND_HEIGHT 373.
+#define MAP_LEGEND_MARGIN 12.
+static gboolean map_legend_rect(MapView *v,int w,int h,double *x,double *y) {
+   if(w<260 || h<380)return FALSE;
+   const double max_x=MAX(0.,w-MAP_LEGEND_WIDTH);
+   const double max_y=MAX(0.,h-MAP_LEGEND_HEIGHT);
+   *x=CLAMP(v->legend_x,0.,1.)*max_x;
+   *y=CLAMP(v->legend_y,0.,1.)*max_y;
+   return TRUE;
+}
+static gboolean map_legend_hit(MapView *v,int w,int h,double px,double py) {
+   double x,y;
+   return v->legend_visible && map_legend_rect(v,w,h,&x,&y) &&
+      px>=x && py>=y && px<x+MAP_LEGEND_WIDTH && py<y+MAP_LEGEND_HEIGHT;
+}
+static void map_legend_save(MapView *v);
 static void map_draw_scale(MapView *v, cairo_t *cr, int w, int h) {
    if (w < 130 || h < 75 || v->zoom <= 0.) {
       return;
@@ -2315,25 +2334,6 @@ static void map_hf_conditions_refresh(MapView *v) {
 }
 
 /* Overlay legend stays on the map, outside repeated world tiles. */
-/* A map-relative position survives window resizes and HiDPI changes.
- * Clamp to the drawable map viewport: the entire legend stays reachable. */
-#define MAP_LEGEND_WIDTH 244.
-#define MAP_LEGEND_HEIGHT 373.
-#define MAP_LEGEND_MARGIN 12.
-static gboolean map_legend_rect(MapView *v,int w,int h,double *x,double *y) {
-   if(w<260 || h<380)return FALSE;
-   const double max_x=MAX(0.,w-MAP_LEGEND_WIDTH);
-   const double max_y=MAX(0.,h-MAP_LEGEND_HEIGHT);
-   *x=CLAMP(v->legend_x,0.,1.)*max_x;
-   *y=CLAMP(v->legend_y,0.,1.)*max_y;
-   return TRUE;
-}
-static gboolean map_legend_hit(MapView *v,int w,int h,double px,double py) {
-   double x,y;
-   return v->legend_visible && map_legend_rect(v,w,h,&x,&y) &&
-      px>=x && py>=y && px<x+MAP_LEGEND_WIDTH && py<y+MAP_LEGEND_HEIGHT;
-}
-static void map_legend_save(MapView *v);
 static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
    double x,y;
    if(!v->legend_visible || !map_legend_rect(v,w,h,&x,&y))return;
@@ -4710,9 +4710,11 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "scroll-event", G_CALLBACK(scroll_event), NULL);
    gtk_widget_set_has_tooltip(v->canvas, TRUE);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
+   /* Handle legend dragging before map context actions: an ordinary
+    * click on the legend must never connect to a receiver or pan the map. */
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
-   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas, "button-release-event", G_CALLBACK(release), NULL);
    g_signal_connect(v->canvas, "motion-notify-event", G_CALLBACK(motion), NULL);
