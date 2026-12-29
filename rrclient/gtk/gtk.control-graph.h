@@ -13,6 +13,7 @@ void rr_logic_canvas_set_page(uint32_t page);
 uint32_t rr_logic_canvas_get_page(void);
 void rr_logic_canvas_add_constant(gboolean high);
 void rr_logic_canvas_add_timer(unsigned mode);
+void rr_logic_canvas_add_slew(void);
 void rr_logic_canvas_add_sign(void);
 void rr_logic_canvas_add_text(void);
 void rr_logic_canvas_add_note(void);
