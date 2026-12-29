@@ -5774,9 +5774,10 @@ static void map_layers_rebuild(MapView *v) {
    }
    /* Planned providers are listed but never selectable until fully wired
     * to acquisition, rendering and failure handling. Legacy IDs are stable. */
-   GtkWidget *upcoming=gtk_label_new("Additional data sources");
-   gtk_label_set_xalign(GTK_LABEL(upcoming),0.);
+   GtkWidget *upcoming=gtk_expander_new("Additional data sources (planned)");
    gtk_widget_set_margin_top(upcoming,8);
+   GtkWidget *planned=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
+   gtk_container_add(GTK_CONTAINER(upcoming),planned);
    gtk_box_pack_start(GTK_BOX(v->layer_list),upcoming,FALSE,FALSE,3);
    for(size_t i=0;i<rr_map_provider_count();i++) {
       const rr_map_provider_desc_t *provider=
@@ -5793,7 +5794,7 @@ static void map_layers_rebuild(MapView *v) {
                                     "Needs adapter + key" : "Needs adapter");
       gtk_widget_set_sensitive(state,FALSE);
       gtk_box_pack_end(GTK_BOX(row),state,FALSE,FALSE,0);
-      gtk_box_pack_start(GTK_BOX(v->layer_list),row,FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(planned),row,FALSE,FALSE,2);
    }
    gtk_widget_show_all(v->layer_list);
 }
