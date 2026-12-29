@@ -1749,25 +1749,34 @@ static GArray *map_weather_pins(MapView *v,int w,int h) {
    const unsigned cap=v->zoom<1.5?24:v->zoom<3.?42:v->zoom<6.?80:140;
    const double spacing=v->zoom<1.5?85.:v->zoom<3.?64.:v->zoom<6.?53.:43.;
    const gint64 now=(gint64)time(NULL);
-   for(guint i=0;i<v->metar_snapshot->stations->len && pins->len<cap;i++) {
-      const rr_map_metar_station_t *p=&g_array_index(
-         v->metar_snapshot->stations,rr_map_metar_station_t,i);
-      if(p->weather==RR_MAP_METAR_WEATHER_UNKNOWN ||
-         (p->observed_at &&
-          (p->observed_at>now+600 || now-p->observed_at>10800)))continue;
-      double x,y;
-      project(v,p->longitude,p->latitude,w,h,&x,&y);
-      if(x<10.||x>w-10.||y<10.||y>h-10.)continue;
-      gboolean blocked=FALSE;
-      for(guint j=0;j<pins->len;j++) {
-         const MapWeatherPin *other=&g_array_index(pins,MapWeatherPin,j);
-         if(fabs(other->x-x)<spacing && fabs(other->y-y)<spacing) {
-            blocked=TRUE;break;
+   /* Significant weather wins crowded cells over nearby fair-weather
+    * reports. The second pass fills remaining space with cloud/clear. */
+   for(guint pass=0;pass<2 && pins->len<cap;pass++) {
+      for(guint i=0;i<v->metar_snapshot->stations->len && pins->len<cap;i++) {
+         const rr_map_metar_station_t *p=&g_array_index(
+            v->metar_snapshot->stations,rr_map_metar_station_t,i);
+         const gboolean significant=p->weather==RR_MAP_METAR_WEATHER_THUNDER ||
+            p->weather==RR_MAP_METAR_WEATHER_SNOW ||
+            p->weather==RR_MAP_METAR_WEATHER_RAIN ||
+            p->weather==RR_MAP_METAR_WEATHER_FOG;
+         if(p->weather==RR_MAP_METAR_WEATHER_UNKNOWN ||
+            significant!=(pass==0) ||
+            (p->observed_at &&
+             (p->observed_at>now+600 || now-p->observed_at>10800)))continue;
+         double x,y;
+         project(v,p->longitude,p->latitude,w,h,&x,&y);
+         if(x<10.||x>w-10.||y<10.||y>h-10.)continue;
+         gboolean blocked=FALSE;
+         for(guint j=0;j<pins->len;j++) {
+            const MapWeatherPin *other=&g_array_index(pins,MapWeatherPin,j);
+            if(fabs(other->x-x)<spacing && fabs(other->y-y)<spacing) {
+               blocked=TRUE;break;
+            }
          }
+         if(blocked)continue;
+         MapWeatherPin pin={i,x,y};
+         g_array_append_val(pins,pin);
       }
-      if(blocked)continue;
-      MapWeatherPin pin={i,x,y};
-      g_array_append_val(pins,pin);
    }
    return pins;
 }
