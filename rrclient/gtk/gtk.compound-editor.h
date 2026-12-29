@@ -722,7 +722,7 @@ static void rr_gtk_compound_add_core_source(rr_gtk_compound_workbench_t *w,
    const uint32_t signal=midi?9u:2u; /* shared RR_SIGNAL_MIDI/NUMBER ABI */
    gboolean ok=rr_compound_graph_add_native(w->draft,id,plugin,"rr-core");
    if(ok && !rr_compound_graph_add_port(w->draft,id,pin,signal,0,TRUE,FALSE)) {
-      rr_compound_graph_remove_node(w->draft,id);
+      rr_compound_graph_remove_instance(w->draft,id);
       ok=FALSE;
    }
    if(ok) {
