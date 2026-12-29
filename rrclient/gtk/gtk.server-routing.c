@@ -9703,25 +9703,22 @@ static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    if(!audio_loaded || !audio_editable || !audio_document ||
       *audio_pending_kind || !audio_lock_mine) return;
+   const unsigned inside_page=audio_active_page;
    GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
    GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
    rr_audio_route_ic_references_t refs={0};
    char references[2048]={0};
-   if(!rr_audio_route_compound_references(audio_document,audio_active_page,
+   if(!rr_audio_route_compound_references(audio_document,inside_page,
       &refs,references,sizeof(references))) return;
-   /* Inventory the affected instances and wires before any mutation. */
-   if(refs.instances || refs.nested_definitions || refs.interface_circuits) {
+   if(refs.nested_definitions || refs.interface_circuits) {
       GtkWidget *blocked=gtk_message_dialog_new(owner,
          GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
          GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
-         "This IC still has references or connected interface pins");
+         "Disconnect nested IC references and interface circuits first");
       gchar *details=g_strdup_printf(
-         "%u placements, %u external cables, %u nested references, "
-         "%u interface circuits.\n\n%s\n"
-         "Detach or remove these explicitly before converting. "
-         "Nothing has been changed.",
-         refs.instances,refs.wires,refs.nested_definitions,
-         refs.interface_circuits,references);
+         "%u nested references, %u connected interface circuits.\n\n%s"
+         "These cannot be removed automatically. Nothing has changed.",
+         refs.nested_definitions,refs.interface_circuits,references);
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(blocked),
          "%s",details);
       g_free(details);
@@ -9729,26 +9726,62 @@ static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
       gtk_widget_destroy(blocked);
       return;
    }
+   const gboolean destructive=refs.instances>0;
    GtkWidget *confirm=gtk_message_dialog_new(owner,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
       "Convert this IC inside page back to a normal page?");
+   gchar *description=g_strdup_printf(
+      "The inside schematic and its blocks will remain.\n\n"
+      "%u placed instances and %u attached external cables will be affected.\n\n"
+      "%s%s"
+      "Changes are staged until Apply.",
+      refs.instances,refs.wires,references,
+      destructive?"Choose Remove Instances only if you want to delete all "
+         "listed placements and their attached cables.\n\n":"");
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
-      "The inside schematic and its blocks will remain. Its IC interface "
-      "will be removed only if no instance or nested definition references "
-      "it and its interface circuits are disconnected. "
-      "This edit is staged until Apply.");
-   gtk_dialog_add_buttons(GTK_DIALOG(confirm),
-      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert to Normal Page",GTK_RESPONSE_ACCEPT,NULL);
+      "%s",description);
+   g_free(description);
+   gtk_dialog_add_button(GTK_DIALOG(confirm),"_Cancel",GTK_RESPONSE_CANCEL);
+   if(destructive)
+      gtk_dialog_add_button(GTK_DIALOG(confirm),
+         "_Remove Instances and Convert",GTK_RESPONSE_ACCEPT);
+   else
+      gtk_dialog_add_button(GTK_DIALOG(confirm),
+         "_Convert to Normal Page",GTK_RESPONSE_ACCEPT);
    gtk_dialog_set_default_response(GTK_DIALOG(confirm),GTK_RESPONSE_CANCEL);
-   const gboolean yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
+   const gboolean yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),
+      audio_canvas)==GTK_RESPONSE_ACCEPT;
    gtk_widget_destroy(confirm);
-   if(!yes || !audio_loaded || !audio_editable || !audio_document ||
-      *audio_pending_kind || !audio_lock_mine) return;
+   if(!yes) return;
+   /* A second, distinct confirmation is required for deleting placements. */
+   if(destructive) {
+      GtkWidget *last=gtk_message_dialog_new(owner,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+         "Permanently remove %u IC placements and %u connected cables "
+         "from the staged graph?",refs.instances,refs.wires);
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(last),
+         "The reusable inside page and its blocks will be retained. "
+         "All affected external placements and cables will be deleted. "
+         "The edit can be undone before Apply.");
+      gtk_dialog_add_buttons(GTK_DIALOG(last),
+         "_Keep ICs",GTK_RESPONSE_CANCEL,
+         "_Remove and Convert",GTK_RESPONSE_ACCEPT,NULL);
+      gtk_dialog_set_default_response(GTK_DIALOG(last),GTK_RESPONSE_CANCEL);
+      const gboolean final_yes=rr_gtk_mdi_dialog_run(GTK_DIALOG(last),
+         audio_canvas)==GTK_RESPONSE_ACCEPT;
+      gtk_widget_destroy(last);
+      if(!final_yes) return;
+   }
+   if(!audio_loaded || !audio_editable || !audio_document ||
+      *audio_pending_kind || !audio_lock_mine ||
+      audio_active_page!=inside_page) return;
    rr_audio_route_document_t *draft=g_memdup2(audio_document,sizeof(*draft));
    char error[256]={0};
-   const gboolean ok=draft && rr_audio_route_compound_unwrap_page(
-      draft,audio_active_page,error,sizeof(error));
+   const gboolean ok=draft &&
+      rr_audio_route_compound_unwrap_page_with_instances(
+         draft,inside_page,destructive,error,sizeof(error));
    if(ok) {
       audio_history_capture();
       *audio_document=*draft;
@@ -9757,14 +9790,16 @@ static void audio_compound_convert_normal(GtkMenuItem *item,gpointer unused) {
       memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
       audio_page_fill(audio_active_page);
       audio_size_canvas();
-      audio_status_set("IC interface removed; normal page retained. Apply pending.");
+      audio_status_set(destructive?
+         "IC instances and cables removed; normal page retained. Apply pending.":
+         "IC interface removed; normal page retained. Apply pending.");
    } else {
       GtkWidget *warning=gtk_message_dialog_new(owner,
          GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
          GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
          "Cannot convert this IC while it is referenced or connected");
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
-         "%s",*error?error:"The page is not a convertible IC inside page.");
+         "%s",*error?error:"The graph was changed or cannot be safely converted.");
       rr_gtk_mdi_dialog_run(GTK_DIALOG(warning),audio_canvas);
       gtk_widget_destroy(warning);
    }
