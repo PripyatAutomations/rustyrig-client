@@ -2212,6 +2212,206 @@ static void map_reference_latitudes_draw(MapView *v,cairo_t *cr,int w,int h) {
    cairo_restore(cr);
 }
 
+/* NOAA NDBC latest_obs.txt provides *measured* water temperature (WTMP),
+ * distinct from the satellite-interpolated sea-surface-temperature raster.
+ * Never manufacture an observation from missing "MM" fields. */
+#define MAP_NDBC_SST_URL "https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt"
+static gchar *map_sea_points_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                           "ndbc-water-temperature.txt",NULL);
+}
+static gboolean map_sea_temp_number(const char *s,double *value) {
+   if(!s || !*s || !strcmp(s,"MM"))return FALSE;
+   char *end=NULL;
+   const double n=g_ascii_strtod(s,&end);
+   if(s==end || !end || *end || !isfinite(n))return FALSE;
+   *value=n;
+   return TRUE;
+}
+static GArray *map_sea_points_parse(const char *text,gsize bytes) {
+   if(!text || bytes>512u*1024u)return NULL;
+   GArray *found=g_array_new(FALSE,FALSE,sizeof(MapSeaPoint));
+   gchar **lines=g_strsplit(text,"\n",0);
+   for(guint i=0;lines[i] && found->len<2000;i++) {
+      if(!*lines[i] || *lines[i]=='#' || strlen(lines[i])>512)continue;
+      gchar **parts=g_strsplit_set(lines[i]," \t\r",0);
+      const char *fields[24]={0};
+      guint count=0;
+      for(guint j=0;parts[j] && count<G_N_ELEMENTS(fields);j++)
+         if(*parts[j])fields[count++]=parts[j];
+      if(count>=19 && strlen(fields[0])<20) {
+         MapSeaPoint item={0};
+         double lat,lon,celsius;
+         if(map_sea_temp_number(fields[1],&lat) &&
+            map_sea_temp_number(fields[2],&lon) &&
+            map_sea_temp_number(fields[18],&celsius) &&
+            fabs(lat)<=90. && fabs(lon)<=180. &&
+            celsius>=-3. && celsius<=45.) {
+            const int year=atoi(fields[3]),month=atoi(fields[4]);
+            const int day=atoi(fields[5]),hour=atoi(fields[6]);
+            const int minute=atoi(fields[7]);
+            GDateTime *dt=(year>=2000 && year<=2100 && month>=1 && month<=12 &&
+               day>=1 && day<=31 && hour>=0 && hour<=23 &&
+               minute>=0 && minute<=59)?
+               g_date_time_new_utc(year,month,day,hour,minute,0.):NULL;
+            if(dt) {
+               item.lat=lat;item.lon=lon;item.celsius=celsius;
+               item.observed_at=g_date_time_to_unix(dt);
+               g_strlcpy(item.id,fields[0],sizeof(item.id));
+               g_array_append_val(found,item);
+               g_date_time_unref(dt);
+            }
+         }
+      }
+      g_strfreev(parts);
+   }
+   g_strfreev(lines);
+   return found;
+}
+static void map_sea_points_status_update(MapView *v) {
+   if(!v->sea_points_status)return;
+   const gint64 age=v->sea_points_updated?
+      MAX((gint64)0,(gint64)time(NULL)-v->sea_points_updated):0;
+   gchar *label=v->sea_points?
+      g_strdup_printf("NOAA NDBC: %u water-temperature stations, %lld min old%s",
+         v->sea_points->len,(long long)(age/60),
+         age>21600?" (stale / hidden)":""):
+      g_strdup("NOAA NDBC: awaiting water-temperature observations");
+   gtk_label_set_text(GTK_LABEL(v->sea_points_status),label);
+   g_free(label);
+}
+static gboolean map_sea_points_accept(MapView *v,const char *data,gsize size,
+                                      gint64 updated) {
+   if(!v || !data || size>512u*1024u)return FALSE;
+   GArray *parsed=map_sea_points_parse(data,size);
+   if(!parsed || parsed->len==0) {
+      if(parsed)g_array_unref(parsed);
+      return FALSE;
+   }
+   if(v->sea_points)g_array_unref(v->sea_points);
+   v->sea_points=parsed;
+   v->sea_points_updated=updated;
+   map_sea_points_status_update(v);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   return TRUE;
+}
+static void map_sea_points_received(GObject *source,GAsyncResult *result,
+                                    gpointer unused) {
+   (void)unused;
+   GBytes *output=NULL,*errors=NULL;
+   GError *error=NULL;
+   gboolean good=g_subprocess_communicate_finish(G_SUBPROCESS(source),result,
+                                                  &output,&errors,&error);
+   MapView *v=&map_view;
+   v->sea_points_fetching=FALSE;
+   if(!v->sea_points_stopping && good &&
+      g_subprocess_get_successful(G_SUBPROCESS(source)) && output) {
+      gsize length=0;
+      const char *data=g_bytes_get_data(output,&length);
+      if(length<=512u*1024u) {
+         gchar *body=g_strndup(data,length);
+         if(map_sea_points_accept(v,body,length,(gint64)time(NULL))) {
+            gchar *path=map_sea_points_cache_path();
+            gchar *dir=g_path_get_dirname(path);
+            if(g_mkdir_with_parents(dir,0700)==0)
+               (void)g_file_set_contents_full(path,body,length,
+                  G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+            g_free(dir);g_free(path);
+         }
+         g_free(body);
+      }
+   }
+   if(output)g_bytes_unref(output);
+   if(errors)g_bytes_unref(errors);
+   g_clear_error(&error);
+   if(!v->sea_points_stopping)map_sea_points_status_update(v);
+}
+static void map_sea_points_load_cache(MapView *v) {
+   gchar *path=map_sea_points_cache_path(),*body=NULL;
+   gsize bytes=0;
+   GStatBuf info={0};
+   if(g_stat(path,&info)==0 && info.st_size>=0 &&
+      info.st_size<=512*1024 &&
+      g_file_get_contents(path,&body,&bytes,NULL))
+      (void)map_sea_points_accept(v,body,bytes,info.st_mtime);
+   g_free(body);g_free(path);
+}
+static gboolean map_sea_points_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(v->sea_points_stopping || v->sea_points_fetching ||
+      !v->layer_visible[MAP_SEA_TEMP_POINTS])return G_SOURCE_CONTINUE;
+   const gint64 now=(gint64)time(NULL);
+   const gint64 interval=(gint64)v->layer_refresh_min[MAP_SEA_TEMP_POINTS]*60;
+   if((v->sea_points_attempt && now-v->sea_points_attempt<interval) ||
+      (v->sea_points_updated && now-v->sea_points_updated<interval))
+      return G_SOURCE_CONTINUE;
+   if(!g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","25","--max-filesize","524288",MAP_NDBC_SST_URL,NULL};
+   GError *error=NULL;
+   GSubprocess *proc=g_subprocess_newv(argv,
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   v->sea_points_attempt=now;
+   if(proc) {
+      v->sea_points_fetching=TRUE;
+      g_subprocess_communicate_async(proc,NULL,NULL,map_sea_points_received,NULL);
+      g_object_unref(proc);
+   }
+   g_clear_error(&error);
+   return G_SOURCE_CONTINUE;
+}
+/* A continuous blue-cyan-green-yellow-red palette for measured station SST.
+ * This is colored observational data, not a spatial interpolation of buoys. */
+static GdkRGBA map_sea_temp_color(double celsius) {
+   const GdkRGBA colors[]={
+      { .red=.18,.green=.30,.blue=.82,.alpha=1.},
+      { .red=.12,.green=.72,.blue=.85,.alpha=1.},
+      { .red=.34,.green=.82,.blue=.46,.alpha=1.},
+      { .red=.98,.green=.77,.blue=.24,.alpha=1.},
+      { .red=.94,.green=.29,.blue=.22,.alpha=1.}};
+   const double scaled=CLAMP((celsius+2.)/34.,0.,1.)*4.;
+   const guint index=MIN(3u,(guint)scaled);
+   const double fraction=scaled-index;
+   return (GdkRGBA){
+      .red=colors[index].red+(colors[index+1].red-colors[index].red)*fraction,
+      .green=colors[index].green+(colors[index+1].green-colors[index].green)*fraction,
+      .blue=colors[index].blue+(colors[index+1].blue-colors[index].blue)*fraction,
+      .alpha=1.};
+}
+static void map_sea_points_draw(MapView *v,cairo_t *cr,int w,int h) {
+   if(!v->sea_points || !v->sea_points_updated ||
+      (gint64)time(NULL)-v->sea_points_updated>21600)return;
+   const gint64 now=(gint64)time(NULL);
+   cairo_save(cr);
+   for(guint i=0;i<v->sea_points->len;i++) {
+      const MapSeaPoint *p=&g_array_index(v->sea_points,MapSeaPoint,i);
+      if(p->observed_at>now+600 || now-p->observed_at>21600)continue;
+      double x,y;
+      project(v,p->lon,p->lat,w,h,&x,&y);
+      if(x< -30.||x>w+30.||y< -30.||y>h+30.)continue;
+      const double radius=MAX(3.,5.*map_marker_draw_scale(v));
+      cairo_new_path(cr);
+      cairo_arc(cr,x,y,radius,0.,2.*M_PI);
+      map_source(cr,map_sea_temp_color(p->celsius),.95);
+      cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,.03,.08,.15,.95);
+      cairo_set_line_width(cr,1.1);
+      cairo_stroke(cr);
+      if(v->zoom>=2.5) {
+         char label[48];
+         if(v->measure_metric)
+            g_snprintf(label,sizeof(label),"%.1f°C",p->celsius);
+         else g_snprintf(label,sizeof(label),"%.1f°F",p->celsius*1.8+32.);
+         cairo_set_font_size(cr,map_label_font(v,9.));
+         cairo_set_source_rgba(cr,.95,.97,.99,.95);
+         cairo_move_to(cr,x+radius+3.,y+3.);
+         cairo_show_text(cr,label);
+      }
+   }
+   cairo_restore(cr);
+}
 /* Public USGS last-24h earthquake epicenters, not ShakeMap intensities.
  * Headless JSON parser and bounded retained cache; surface magnitudes are
  * labels rather than a prediction of felt shaking. */
