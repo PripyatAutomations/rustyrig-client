@@ -2392,7 +2392,7 @@ static gboolean map_sgp4_position(const MapOmmElement *sat,double unix_time,
        (unix_time-sat->epoch_seconds)/60.,&state)!=SGP4_SUCCESS)return FALSE;
    sgp4_vec3_t teme={state.r[0],state.r[1],state.r[2]},ecef={0};
    const double jd=sgp4_unix_to_jd(unix_time);
-   sgp4_eci_to_ecef(&teme,sgp4_gmst(jd),&ecef);
+   sgp4_eci_to_ecef(&teme,sgp4_gstime(jd),&ecef);
    sgp4_geodetic_t geo={0};
    sgp4_ecef_to_geodetic(&ecef,&geo);
    if(!isfinite(geo.lat_rad) || !isfinite(geo.lon_rad) ||
@@ -2472,7 +2472,7 @@ static gboolean map_sgp4_look(const MapOmmElement *sat,double when,
    if(sgp4_propagate(&sat->orbit,
         (when-sat->epoch_seconds)/60.,&result)!=SGP4_SUCCESS)return FALSE;
    sgp4_vec3_t teme={result.r[0],result.r[1],result.r[2]},ecef={0};
-   sgp4_eci_to_ecef(&teme,sgp4_gmst(sgp4_unix_to_jd(when)),&ecef);
+   sgp4_eci_to_ecef(&teme,sgp4_gstime(sgp4_unix_to_jd(when)),&ecef);
    sgp4_geodetic_t observer={
       .lat_rad=sgp4_deg_to_rad(observer_lat),
       .lon_rad=sgp4_deg_to_rad(observer_lon),.alt_km=0.
