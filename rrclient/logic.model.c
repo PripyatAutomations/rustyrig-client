@@ -334,6 +334,15 @@ bool rr_logic_module_reload(char **error) {
                                      &barrier,error);
    rrclient_ptt_reload_inhibit(false);
    if(updated<0)return false;
+   if(logic_slew_graph) {
+      /* Slew histories are host-owned and survive a module generation
+       * handoff, with the same graph quiescence and PTT inhibition. */
+      rrclient_ptt_reload_inhibit(true);
+      int slew_swaps=rrpb_slew_graph_reload(logic_slew_graph,&barrier,error);
+      rrclient_ptt_reload_inhibit(false);
+      if(slew_swaps<0)return false;
+      if(slew_swaps)rrpb_registry_collect(logic_module_registry);
+   }
    if(updated) {
       g_message("Patchbay logic: switched to module generation %llu",
          (unsigned long long)rrpb_lease_module(logic_module_lease)->generation);
