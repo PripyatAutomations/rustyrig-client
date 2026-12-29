@@ -353,9 +353,9 @@ static void ic_aux_rebuild(const rr_compound_catalog_t *cat,
             rr_compound_catalog_graph(cat,worker->definition);
          if(!def || rr_compound_graph_page_type(def)!=RR_COMPOUND_PAGE_LV2)
             continue;
-         for(unsigned signal=RR_SIGNAL_NUMBER;signal<=RR_SIGNAL_MIDI;
-             signal+=(RR_SIGNAL_MIDI-RR_SIGNAL_NUMBER)) {
-            if(signal!=RR_SIGNAL_NUMBER && signal!=RR_SIGNAL_MIDI)continue;
+         const unsigned aux_types[]={RR_SIGNAL_NUMBER,RR_SIGNAL_MIDI};
+         for(unsigned t=0;t<G_N_ELEMENTS(aux_types);t++) {
+            const unsigned signal=aux_types[t];
             if(!ic_aux_native_source(root,wire.source,wire.output,signal))
                continue;
             gboolean valid=FALSE;
@@ -867,7 +867,17 @@ void rrclient_ic_runtime_cv_tick(void) {
       if(route->signal!=RR_SIGNAL_NUMBER)continue;
       double value=0.;
       if(!audio_numeric_source_value(route->source,&value) ||
-         !isfinite(value)) {route->sent=FALSE;continue;}
+         !isfinite(value)) {
+         /* A disconnected controller must not leave a stale nonzero CV
+          * gate held indefinitely. Send one neutral zero if previously
+          * live; a reconnected source is always published afresh. */
+         if(route->sent) {
+            (void)rrclient_ic_runtime_cv(route->instance,route->page,
+                                          route->pin,0.);
+            route->sent=FALSE;
+         }
+         continue;
+      }
       if(route->sent && route->last==value)continue;
       if(rrclient_ic_runtime_cv(route->instance,route->page,
                                 route->pin,value)) {
