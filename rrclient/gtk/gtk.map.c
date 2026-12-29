@@ -1801,9 +1801,8 @@ static GArray *map_weather_pins(MapView *v,int w,int h) {
             p->weather==RR_MAP_METAR_WEATHER_RAIN ||
             p->weather==RR_MAP_METAR_WEATHER_FOG;
          if(p->weather==RR_MAP_METAR_WEATHER_UNKNOWN ||
-            significant!=(pass==0) ||
-            (p->observed_at &&
-             (p->observed_at>now+600 || now-p->observed_at>10800)))continue;
+            significant!=(pass==0) || p->observed_at<=0 ||
+            p->observed_at>now+600 || now-p->observed_at>10800)continue;
          double x,y;
          project(v,p->longitude,p->latitude,w,h,&x,&y);
          /* Choose the visible world tile before spacing/hit testing so
@@ -3029,6 +3028,9 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
       if(occupied && displayed>=250)break;
       rr_map_metar_station_t station=g_array_index(
          v->metar_snapshot->stations,rr_map_metar_station_t,i);
+      const gint64 now=(gint64)time(NULL);
+      if(station.observed_at<=0 || station.observed_at>now+600 ||
+         now-station.observed_at>10800)continue;
       double x,y;
       project(v,station.longitude,station.latitude,width,height,&x,&y);
       const double period=width*v->zoom;
@@ -3111,6 +3113,9 @@ static gboolean map_metar_context(GtkWidget *widget,GdkEventButton *event,
    for(guint i=0;i<v->metar_snapshot->stations->len;i++) {
       rr_map_metar_station_t *station=&g_array_index(
          v->metar_snapshot->stations,rr_map_metar_station_t,i);
+      const gint64 now=(gint64)time(NULL);
+      if(station->observed_at<=0 || station->observed_at>now+600 ||
+         now-station->observed_at>10800)continue;
       double x,y;
       project(v,station->longitude,station->latitude,w,h,&x,&y);
       double dx=x-event->x;
