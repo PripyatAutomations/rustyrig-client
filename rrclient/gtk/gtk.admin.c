@@ -21,6 +21,7 @@
 #include <rrclient/connman.h>
 #include <rrclient/gtk/gtk.admin.command.h>
 #include "gtk.server-routing.h"
+#include "gtk.remote-config.h"
 #include "gtk.catalog.h"
 #include "gtk.receiver-directory.h"
 #include <rrclient/gtk/gtk.privileges.h>
@@ -1533,6 +1534,11 @@ void gtk_admin_result_profile(const char *data, const char *profile) {
             dict_get(row, "node", dict_get(reply, "talk.server", "")),
             dict_get(row, "operation", ""));
       }
+      dict_free(row);
+      dict_free(reply);
+      return;
+   }
+   if (gtk_remote_config_result(name,action,row,profile)) {
       dict_free(row);
       dict_free(reply);
       return;
