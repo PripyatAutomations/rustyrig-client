@@ -916,3 +916,63 @@ bool rr_map_spot_set_latest_snr(rr_map_store_t *store, double snr) {
    sqlite3_finalize(q);
    return ok;
 }
+
+
+/* Callsign/operator annotations deliberately live outside retention tables.
+ * Empty text deletes a note; QSO entries remain until explicitly edited. */
+static bool map_callsign_valid(const char *call) {
+   if (!call || !*call || strlen(call) > 32) return false;
+   for (const unsigned char *p = (const unsigned char *)call; *p; p++)
+      if (!g_ascii_isalnum(*p) && *p != '/') return false;
+   return true;
+}
+bool rr_map_callsign_note_set(rr_map_store_t *store, const char *call, const char *note) {
+   if (!store || !store->spots || !map_callsign_valid(call) || !note ||
+       strlen(note) > 65536) return false;
+   const char *sql = *note
+      ? "INSERT INTO callsign_notes(callsign,note,modified_at) VALUES(upper(?1),?2,unixepoch()) "
+        "ON CONFLICT(callsign) DO UPDATE SET note=excluded.note,modified_at=excluded.modified_at"
+      : "DELETE FROM callsign_notes WHERE callsign=?1 COLLATE NOCASE";
+   sqlite3_stmt *q = NULL;
+   if (sqlite3_prepare_v2(store->spots, sql, -1, &q, NULL) != SQLITE_OK) return false;
+   sqlite3_bind_text(q, 1, call, -1, SQLITE_TRANSIENT);
+   if (*note) sqlite3_bind_text(q, 2, note, -1, SQLITE_TRANSIENT);
+   bool ok = sqlite3_step(q) == SQLITE_DONE;
+   sqlite3_finalize(q);
+   return ok;
+}
+char *rr_map_callsign_note_get(rr_map_store_t *store, const char *call) {
+   if (!store || !store->spots || !map_callsign_valid(call)) return NULL;
+   sqlite3_stmt *q = NULL;
+   char *note = NULL;
+   if (sqlite3_prepare_v2(store->spots,
+          "SELECT note FROM callsign_notes WHERE callsign=?1 COLLATE NOCASE",
+          -1, &q, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(q, 1, call, -1, SQLITE_TRANSIENT);
+      if (sqlite3_step(q) == SQLITE_ROW)
+         note = g_strdup((const char *)sqlite3_column_text(q, 0));
+   }
+   sqlite3_finalize(q);
+   return note;
+}
+bool rr_map_qso_add(rr_map_store_t *store, const char *call, int64_t when,
+                    const char *band, const char *mode, uint64_t frequency_hz,
+                    const char *notes) {
+   if (!store || !store->spots || !map_callsign_valid(call) || when <= 0 ||
+       frequency_hz > INT64_MAX || (band && strlen(band) > 32) ||
+       (mode && strlen(mode) > 32) || (notes && strlen(notes) > 65536)) return false;
+   sqlite3_stmt *q = NULL;
+   if (sqlite3_prepare_v2(store->spots,
+         "INSERT INTO qso_history(callsign,started_at,band,mode,frequency_hz,notes)"
+         " VALUES(upper(?1),?2,?3,?4,?5,?6)", -1, &q, NULL) != SQLITE_OK)
+      return false;
+   sqlite3_bind_text(q, 1, call, -1, SQLITE_TRANSIENT);
+   sqlite3_bind_int64(q, 2, when);
+   sqlite3_bind_text(q, 3, band ? band : "", -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(q, 4, mode ? mode : "", -1, SQLITE_TRANSIENT);
+   sqlite3_bind_int64(q, 5, (sqlite3_int64)frequency_hz);
+   sqlite3_bind_text(q, 6, notes ? notes : "", -1, SQLITE_TRANSIENT);
+   bool ok = sqlite3_step(q) == SQLITE_DONE;
+   sqlite3_finalize(q);
+   return ok;
+}
