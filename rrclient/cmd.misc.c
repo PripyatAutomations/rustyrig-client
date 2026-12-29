@@ -370,6 +370,132 @@ bool cmd_qrz(int argc, char **args) {
    return false;
 }
 
+/* CTY.DAT is supplied by Debian's hamradio-files package. Scan the
+ * distribution-owned file, never download or execute prefix data. Country
+ * aliases and exact callsigns are CTY rules, not ITU allocation guarantees. */
+static gboolean prefix_country_matches(const char *country,const char *query) {
+   gchar *a=g_ascii_strdown(country,-1),*b=g_ascii_strdown(query,-1);
+   gboolean match=strstr(a,b)!=NULL;
+   g_free(a);g_free(b);
+   return match;
+}
+static gboolean prefix_rule_match(const char *rule,const char *call,size_t *length,
+                                  gboolean *exact) {
+   *exact=rule[0]=='=';
+   if(*exact)rule++;
+   size_t n=0;
+   while(g_ascii_isalnum((guchar)rule[n]) || rule[n]=='/')n++;
+   if(!n || n>32)return FALSE;
+   *length=n;
+   return !g_ascii_strncasecmp(rule,call,n) && (!*exact || strlen(call)==n);
+}
+/* The same offline report can be presented in chat/TUI or a GTK map dialog.
+ * Return FALSE only when no CTY.DAT or no matching entity is available. */
+bool rrclient_prefix_report(const char *query,char *out,size_t cap) {
+   if(!query || !*query || !out || cap<128)return false;
+   out[0]=0;
+   const char *configured=cfg_get("callsign.prefix-database");
+   const char *path=configured && *configured?configured:
+                     "/usr/share/hamradio-files/cty.dat";
+   FILE *file=fopen(path,"r");
+   if(!file)return false;
+   char row[8192],country[160]="",continent[12]="",primary[40]="";
+   char best_country[160]="",best_continent[12]="",best_primary[40]="";
+   char best_rule[80]="",country_report[8192]="";
+   int cq=0,itu=0,best_cq=0,best_itu=0,best_score=-1;
+   guint country_hits=0,token_count=0;
+   gboolean listing=FALSE;
+   while(fgets(row,sizeof(row),file)) {
+      if(!g_ascii_isspace((guchar)row[0]) && strchr(row,':')) {
+         gchar **fields=g_strsplit(row,":",9);
+         if(fields[0] && fields[1] && fields[2] && fields[3] &&
+            fields[4] && fields[5] && fields[6] && fields[7]) {
+            g_strlcpy(country,g_strstrip(fields[0]),sizeof(country));
+            cq=atoi(fields[1]);itu=atoi(fields[2]);
+            g_strlcpy(continent,g_strstrip(fields[3]),sizeof(continent));
+            g_strlcpy(primary,g_strstrip(fields[7]),sizeof(primary));
+            listing=prefix_country_matches(country,query);
+            if(listing && country_hits++<8) {
+               char header[256];
+               g_snprintf(header,sizeof(header),
+                  "%s [%s] CQ %d, ITU %d, DXCC prefix %s\n",
+                  country,continent,cq,itu,primary);
+               g_strlcat(country_report,header,sizeof(country_report));
+               token_count=0;
+            } else listing=FALSE;
+         }
+         g_strfreev(fields);
+         continue;
+      }
+      if(!country[0])continue;
+      gchar **tokens=g_strsplit_set(row,",;\r\n",0);
+      for(guint k=0;tokens && tokens[k];k++) {
+         const char *rule=g_strstrip(tokens[k]);
+         if(!*rule)continue;
+         size_t n=0;
+         gboolean exact=FALSE;
+         if(prefix_rule_match(rule,query,&n,&exact)) {
+            int score=(int)n+(exact?1000:0);
+            if(score>best_score) {
+               best_score=score;best_cq=cq;best_itu=itu;
+               g_strlcpy(best_country,country,sizeof(best_country));
+               g_strlcpy(best_continent,continent,sizeof(best_continent));
+               g_strlcpy(best_primary,primary,sizeof(best_primary));
+               g_strlcpy(best_rule,rule,sizeof(best_rule));
+            }
+         }
+         if(listing && token_count<90) {
+            char rule_text[128];
+            g_snprintf(rule_text,sizeof(rule_text),"%s%s",
+               token_count?", ":"    ",rule);
+            if(strlen(country_report)+strlen(rule_text)+6<sizeof(country_report))
+               g_strlcat(country_report,rule_text,sizeof(country_report));
+            token_count++;
+            if(token_count%8==0)g_strlcat(country_report,"\n",sizeof(country_report));
+         }
+      }
+      g_strfreev(tokens);
+      if(listing && strchr(row,';')) {
+         g_strlcat(country_report,"\n",sizeof(country_report));
+         listing=FALSE;
+      }
+   }
+   fclose(file);
+   if(country_hits) {
+      g_strlcpy(out,country_report,cap);
+      return true;
+   }
+   if(best_score>=0) {
+      g_snprintf(out,cap,"%s → %s (%s) | DXCC prefix %s | CQ %d | ITU %d | matched %s\n"
+         "CTY.DAT DXCC classification, not an independently verified station location.",
+         query,best_country,best_continent,best_primary,best_cq,best_itu,best_rule);
+      return true;
+   }
+   return false;
+}
+bool cmd_prefix(int argc,char **args) {
+   if(argc<2 || argc>8) {
+      ui_print(ui_active_window_name(),"Usage: /prefix CALLSIGN|PREFIX|COUNTRY");
+      return true;
+   }
+   char query[128]="";
+   for(int i=1;i<argc;i++) {
+      if(!args[i] || strlen(query)+strlen(args[i])+2>=sizeof(query))return true;
+      if(i>1)g_strlcat(query," ",sizeof(query));
+      g_strlcat(query,args[i],sizeof(query));
+   }
+   char report[8192];
+   if(rrclient_prefix_report(query,report,sizeof(report))) {
+      gchar **lines=g_strsplit(report,"\n",0);
+      for(guint i=0;lines[i];i++)
+         if(*lines[i])ui_print(ui_active_window_name(),"%s",lines[i]);
+      g_strfreev(lines);
+   } else ui_print(ui_active_window_name(),
+      "No CTY.DAT match for '%s'. On Debian install hamradio-files "
+      "(expected: /usr/share/hamradio-files/cty.dat).",query);
+   return false;
+}
+
 bool cmd_grid(int argc, char **args) {
    if (argc != 2 || !args[1] || !args[1][0]) {
       ui_print(ui_active_window_name(), "Usage: /grid GRID|LAT,LON");
