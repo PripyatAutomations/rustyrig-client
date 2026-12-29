@@ -240,6 +240,8 @@ defconfig_t defcfg[] = {
    {"ui.gtk.theme", NULL, "Chosen light theme"},
    {"ui.gtk.theme.dark", NULL, "Chosen dark theme"},
 #endif // _WIN32
+   {"units.distance", "miles", "Preferred distance units: miles or metric (kilometers/meters)"},
+   {"units.temperature", "fahrenheit", "Preferred temperature units: fahrenheit or celsius; applies to future weather views"},
    {"theme", "Stock", "Selected named theme (Stock uses built-in defaults)"},
 #if defined(_WIN32)
    {"theme.font.ui", "Segoe UI 11", "Application controls and menu font", DEFCONFIG_STRING, NULL},
