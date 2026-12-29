@@ -383,9 +383,21 @@ static void frontend_gtk_bell_owner(void) {
 }
 
 static void frontend_gtk_notify_owner(const char *title, const char *message) {
+   if(!title || !*title || !message || !*message)return;
 #ifdef USE_LIBNOTIFY
-   ui_message_notify(title, message);
+   if(ui_notify_message(title,message,NOTIFY_URGENCY_NORMAL,5000))
+      return;
 #endif
+   /* The optional libnotify module may be absent or unavailable at runtime.
+    * A registered GTK GApplication provides an OS-native fallback. */
+   GApplication *app=g_application_get_default();
+   if(app && g_application_get_is_registered(app) &&
+      g_application_get_application_id(app)) {
+      GNotification *notification=g_notification_new(title);
+      g_notification_set_body(notification,message);
+      g_application_send_notification(app,NULL,notification);
+      g_object_unref(notification);
+   }
 }
 
 static void frontend_gtk_show_server_chooser_owner(void) {
