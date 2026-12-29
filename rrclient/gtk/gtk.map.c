@@ -6858,6 +6858,28 @@ static void map_settings_popup_show(GtkWidget *popover,gpointer scroll) {
 /* Layers are an independent, reusable floating panel, not a popover page.
  * The list is the ONLY scrollable region: other controls always remain
  * visible. GTK uses logical coordinates across HiDPI and fractional scaling. */
+/* Snapshot the full currently visible map viewport with its live layers,
+ * distance measurements, listening paths and legend. No desktop pixels,
+ * sidebar or transient dialogs are captured; the patchbay shared action
+ * provides Copy to Clipboard / Save as PNG with the in-app response UI. */
+static GdkPixbuf *map_photo_render(GtkWidget *canvas) {
+   if(!GTK_IS_WIDGET(canvas))return NULL;
+   const int width=gtk_widget_get_allocated_width(canvas);
+   const int height=gtk_widget_get_allocated_height(canvas);
+   if(width<=0 || height<=0 || width>8192 || height>8192 ||
+      (gint64)width*height>36000000)return NULL;
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_RGB24,width,height);
+   if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
+      cairo_surface_destroy(surface);
+      return NULL;
+   }
+   cairo_t *cr=cairo_create(surface);
+   gtk_widget_draw(canvas,cr);
+   cairo_destroy(cr);
+   GdkPixbuf *result=gdk_pixbuf_get_from_surface(surface,0,0,width,height);
+   cairo_surface_destroy(surface);
+   return result;
+}
 static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    MapView *v=user;
    (void)widget;
@@ -7219,6 +7241,14 @@ void rr_gtk_map_show(void) {
    g_signal_connect(layers_shortcut,"clicked",
       G_CALLBACK(map_layers_toolbar_clicked),v);
    gtk_box_pack_end(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
+   GtkWidget *photo_button=rr_gtk_graph_photo_button_new_named(
+      map_photo_render,"Map Screenshot",
+      "Capture the entire visible map viewport, including layers, paths, measurements and legend.",
+      "rustyrig-map.png");
+   gtk_widget_set_tooltip_text(photo_button,
+      "Map Screenshot: Copy to Clipboard or Save as PNG");
+   g_object_set_data(G_OBJECT(photo_button),"rr-graph-photo-canvas",v->canvas);
+   gtk_box_pack_end(GTK_BOX(options),photo_button,FALSE,FALSE,1);
    v->decodes_toggle = gtk_button_new_with_label(v->decodes_visible ? "Hide Decodes" : "Show Decodes");
    gtk_widget_set_tooltip_text(v->decodes_toggle, "Show or hide the resizable recent-decodes sidebar");
    g_signal_connect(v->decodes_toggle, "clicked", G_CALLBACK(map_decodes_toggle_clicked), v);
