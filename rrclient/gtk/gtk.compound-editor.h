@@ -1051,21 +1051,38 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
    if(!w->writable || !w->draft) return;
    gchar *node=rr_gtk_compound_ask(w,"Port","Primitive instance ID","filter0");
    if(!node) return;
-   gchar *port=rr_gtk_compound_ask(w,"Port","Stable pin ID","iq_in");
-   gchar *type=rr_gtk_compound_ask(w,"Port","Signal: 1 bool, 2 number, 3 PCM, 4 serial, 5 spectrum, 6 text, 7 IQ, 8 real","7");
-   gchar *rate=rr_gtk_compound_ask(w,"Port","Sample rate Hz (0 = unspecified)","48000");
-   gchar *direction=rr_gtk_compound_ask(w,"Port","Direction: input or output","input");
+   gchar *type=rr_gtk_compound_ask(w,"Port",
+      "Signal: 1 bool, 2 number/CV, 3 PCM, 4 serial, 5 spectrum, 6 text, 7 IQ, 8 real, 9 MIDI","3");
    char *end=NULL;
    unsigned long t=type?strtoul(type,&end,10):0;
-   gboolean ok=type && end && !*end && t>=1 && t<=8;
+   gboolean ok=type && end && !*end && t>=1 && t<=9;
+   gchar *port=rr_gtk_compound_ask(w,"Port",
+      t==2 && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2?
+        "Stable CV pin ID: cv:<LV2 port symbol>":
+      t==9 && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2?
+        "Stable MIDI Atom input pin ID: midi":"Stable pin ID",
+      t==2?"cv:cutoff":t==9?"midi":t==3?"sink":"iq_in");
+   gchar *rate=rr_gtk_compound_ask(w,"Port",
+      "Sample rate Hz (0 = unspecified for non-PCM signals)",
+      t==3?"48000":"0");
+   gchar *direction=rr_gtk_compound_ask(w,"Port","Direction: input or output","input");
    unsigned long hz=0;
    if(ok) {
       end=NULL;hz=rate?strtoul(rate,&end,10):0;
       ok=rate && end && !*end && hz<=192000;
+      if(ok && t!=3 && hz)ok=FALSE;
    }
-   if(ok) ok=direction && (!strcmp(direction,"input")||!strcmp(direction,"output")) &&
+   gboolean output=direction && !strcmp(direction,"output");
+   gboolean input=direction && !strcmp(direction,"input");
+   gchar *mix=NULL;
+   if(ok && t==3 && input)mix=rr_gtk_compound_ask(w,"PCM Input",
+      "Allow multiple PCM producers to mix? yes/no","no");
+   gboolean allow_mix=mix && !strcmp(mix,"yes");
+   if(ok)ok=port && (input || output) &&
+      (!mix || allow_mix || !strcmp(mix,"no")) &&
       rr_compound_graph_add_port(w->draft,node,port,(guint32)t,(guint32)hz,
-                                 !strcmp(direction,"output"),FALSE);
+                                output,allow_mix);
+   g_free(mix);
    if (ok) {
       w->modified=TRUE;
       rr_gtk_compound_refresh(w);
