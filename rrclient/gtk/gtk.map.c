@@ -6,6 +6,7 @@
 #include "gtk.receiver-directory.h"
 #include <gio/gio.h>
 #include <rrclient/map.store.h>
+#include <rrclient/map.providers.h>
 #include <rrclient/space.weather.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.sources.h>
@@ -5328,6 +5329,29 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(spin,"value-changed",
          G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_end(GTK_BOX(row),spin,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(v->layer_list),row,FALSE,FALSE,2);
+   }
+   /* Planned providers are listed but never selectable until fully wired
+    * to acquisition, rendering and failure handling. Legacy IDs are stable. */
+   GtkWidget *upcoming=gtk_label_new("Additional data sources");
+   gtk_label_set_xalign(GTK_LABEL(upcoming),0.);
+   gtk_widget_set_margin_top(upcoming,8);
+   gtk_box_pack_start(GTK_BOX(v->layer_list),upcoming,FALSE,FALSE,3);
+   for(size_t i=0;i<rr_map_provider_count();i++) {
+      const rr_map_provider_desc_t *provider=
+         rr_map_provider_get((rr_map_provider_id_t)i);
+      if(!provider || provider->adapter_implemented)continue;
+      GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+      GtkWidget *name=gtk_label_new(provider->name);
+      gtk_label_set_xalign(GTK_LABEL(name),0.);
+      gtk_widget_set_hexpand(name,TRUE);
+      gtk_widget_set_sensitive(name,FALSE);
+      gtk_widget_set_tooltip_text(name,provider->attribution);
+      gtk_box_pack_start(GTK_BOX(row),name,TRUE,TRUE,0);
+      GtkWidget *state=gtk_label_new(provider->requires_credentials ?
+                                    "Needs adapter + key" : "Needs adapter");
+      gtk_widget_set_sensitive(state,FALSE);
+      gtk_box_pack_end(GTK_BOX(row),state,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(v->layer_list),row,FALSE,FALSE,2);
    }
    gtk_widget_show_all(v->layer_list);
