@@ -2981,7 +2981,11 @@ static guint map_listening_sources(MapView *v,
              !strcmp(items[k].room,node->stream_room)) ||
             (node->rig[0] && items[k].room[0] &&
              (!strcmp(node->rig,items[k].room) ||
-              g_str_has_suffix(node->rig,items[k].room))) ||
+              (g_str_has_suffix(node->rig,items[k].room) &&
+               strlen(node->rig)>strlen(items[k].room) &&
+               node->rig[strlen(node->rig)-strlen(items[k].room)-1]=='.')) &&
+             (!node->stream_profile[0] ||
+              !strcmp(node->stream_profile,items[k].profile))) ||
             !strcmp(items[k].id,node->id))
             repeated=TRUE;
       if(repeated)continue;
@@ -3064,9 +3068,15 @@ static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
    if(!source || !*source)return -1;
    /* Decoder source IDs can directly name a live receiver or rig. */
    for(guint k=0;k<count;k++)
-      if(!strcmp(items[k].id,source) ||
-         (items[k].room[0] && !strcmp(items[k].room,source)))
-         return (gint)k;
+      if(!strcmp(items[k].id,source))return (gint)k;
+   /* A bare room identifier is usable only when unique across sites. */
+   gint unique_room=-1;
+   for(guint k=0;k<count;k++)
+      if(items[k].room[0] && !strcmp(items[k].room,source)) {
+         if(unique_room>=0){unique_room=-1;break;}
+         unique_room=(gint)k;
+      }
+   if(unique_room>=0)return unique_room;
    const rr_ag_view_node_t *origin=map_listening_origin(graph,source);
    if(origin) {
       for(guint k=0;k<count;k++)
@@ -3095,9 +3105,12 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    map_listening_distance_rings(v,cr,w,h,sources,count);
    /* Each path is attributed to one connected source. Layer toggles
     * control paths independently of decoder-marker visibility. */
-   const gboolean paths_all=v->layer_visible[MAP_LOCAL_PATHS];
-   const gboolean paths_wspr=v->layer_visible[MAP_WSPR];
-   const gboolean paths_ft=v->layer_visible[MAP_LOCAL_FT_PATHS];
+   const gboolean paths_all=v->layer_visible[MAP_LOCAL_PATHS] &&
+                            v->layer_opacity[MAP_LOCAL_PATHS]>0;
+   const gboolean paths_wspr=v->layer_visible[MAP_WSPR] &&
+                             v->layer_opacity[MAP_WSPR]>0;
+   const gboolean paths_ft=v->layer_visible[MAP_LOCAL_FT_PATHS] &&
+                           v->layer_opacity[MAP_LOCAL_FT_PATHS]>0;
    if(v->store.spots && (paths_all || paths_wspr || paths_ft)) {
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
@@ -3142,8 +3155,11 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             const double alpha=age>=3600.?.38:age>=1800.?.47:
                                age>=900.?.55:.78;
             cairo_save(cr);
-            map_source(cr,sources[k].color,alpha);
-            cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
+            const guint layer_id=paths_all?MAP_LOCAL_PATHS:
+                                 wspr && paths_wspr?MAP_WSPR:MAP_LOCAL_FT_PATHS;
+            map_source(cr,sources[k].color,
+               alpha*v->layer_opacity[layer_id]/100.);
+            cairo_set_line_width(cr,MAX(.25,v->spot_line_width));
             for(int tile=-2;tile<=2;tile++) {
                const double shift=tile*period;
                map_great_circle_stroke(v,cr,w,h,
