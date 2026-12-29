@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <rrclient/map.store.h>
 #include <assert.h>
+#include <glib.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -184,6 +185,7 @@ int main(int argc, char **argv) {
    assert(policy.observations_days == 3 && policy.max_db_mib == 64);
    assert(rr_map_spots_db_bytes(&map) > 0);
    assert(rr_map_store_prune(&map, 1733000500));
+   assert(count(map.spots, "SELECT count(*) FROM callsign_seen WHERE callsign='K3SAVE' AND last_cq=1733000400") == 1);
    assert(count(map.spots, "SELECT count(*) FROM qso_history") == 1);
    assert(count(map.spots, "SELECT count(*) FROM callsign_notes") == 1);
    assert(rr_map_store_clear_decodes(&map));
@@ -191,6 +193,7 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM observations") == 0);
    assert(count(map.spots, "SELECT count(*) FROM qso_history") == 1);
    assert(count(map.spots, "SELECT count(*) FROM callsign_notes") == 1);
+   assert(count(map.spots, "SELECT count(*) FROM callsign_seen") >= 1);
    assert(rr_map_callsign_note_set(&map, "K3SAVE", ""));
    assert(!rr_map_callsign_note_get(&map, "K3SAVE"));
    rr_map_store_close(&map);
