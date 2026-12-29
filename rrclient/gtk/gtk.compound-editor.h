@@ -1060,7 +1060,7 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
       t==2 && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2?
         "Stable CV pin ID: cv:<LV2 port symbol>":
       t==9 && rr_compound_graph_page_type(w->draft)==RR_COMPOUND_PAGE_LV2?
-        "Stable MIDI Atom input pin ID: midi":"Stable pin ID",
+        "Stable MIDI Atom input pin ID: midi":"Stable pin ID (existing PCM input edits mixing)",
       t==2?"cv:cutoff":t==9?"midi":t==3?"sink":"iq_in");
    gchar *rate=rr_gtk_compound_ask(w,"Port",
       "Sample rate Hz (0 = unspecified for non-PCM signals)",
@@ -1078,10 +1078,15 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
    if(ok && t==3 && input)mix=rr_gtk_compound_ask(w,"PCM Input",
       "Allow multiple PCM producers to mix? yes/no","no");
    gboolean allow_mix=mix && !strcmp(mix,"yes");
-   if(ok)ok=port && (input || output) &&
-      (!mix || allow_mix || !strcmp(mix,"no")) &&
-      rr_compound_graph_add_port(w->draft,node,port,(guint32)t,(guint32)hz,
-                                output,allow_mix);
+   if(ok && port && (input || output) &&
+      (!mix || allow_mix || !strcmp(mix,"no"))) {
+      ok=rr_compound_graph_add_port(w->draft,node,port,(guint32)t,
+                                    (guint32)hz,output,allow_mix);
+      /* Editing an existing PCM input must not delete/recreate its stable
+       * socket or incident cables. The core refuses unsafe unmix changes. */
+      if(!ok && t==3 && input)
+         ok=rr_compound_graph_set_input_mix(w->draft,node,port,allow_mix);
+   } else ok=FALSE;
    g_free(mix);
    if (ok) {
       w->modified=TRUE;
