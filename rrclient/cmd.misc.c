@@ -220,6 +220,14 @@ bool cmd_set(int argc, char **args) {
       return false;
    }
 
+   if (!strcasecmp(args[1], "units.temperature")) {
+      if (!strcasecmp(value, "c")) {
+         strcpy(value, "celsius");
+      } else if (!strcasecmp(value, "f")) {
+         strcpy(value, "fahrenheit");
+      }
+   }
+
    if (!cfg_set_value(args[1], value)) {
       ui_print(ui_active_window_name(), "\00304Invalid value for %s\017", args[1]);
 
