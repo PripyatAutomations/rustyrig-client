@@ -1868,7 +1868,8 @@ static void map_weather_icons_draw(MapView *v,cairo_t *cr,int w,int h) {
       const rr_map_metar_station_t *station=&g_array_index(
          v->metar_snapshot->stations,rr_map_metar_station_t,pin->index);
       map_weather_symbol(cr,pin->x,pin->y,station->weather,
-                         CLAMP(.68+.12*(v->zoom-1.),.68,1.));
+                         CLAMP((.68+.12*(v->zoom-1.))*
+                            map_marker_draw_scale(v),.3,1.4));
    }
    cairo_restore(cr);
    g_array_unref(pins);
