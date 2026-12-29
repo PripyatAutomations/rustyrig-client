@@ -2897,6 +2897,28 @@ static guint map_listening_sources(MapView *v,
       item->lat=place.lat;item->lon=place.lon;
       item->color=map_listening_color(count++);
    }
+   /* A connected rig locator is a receiving origin just like an SDR.
+    * Preserve its own profile/room identity; never borrow the client's
+    * station location, even when there is no matching audio graph block. */
+   for(guint i=0;i<v->rig_locator_count && count<capacity;i++) {
+      const rrclient_locator_snapshot_t *rig=&v->rig_locators[i];
+      rr_map_bounds_t place={0};
+      if(!rig->online || !rig->room[0] ||
+         !rr_map_grid_bounds(rig->grid,&place))continue;
+      gboolean repeated=FALSE;
+      for(guint k=0;k<count;k++)
+         if(!strcmp(items[k].profile,rig->profile) &&
+            !strcmp(items[k].room,rig->room) &&
+            items[k].room[0]) {repeated=TRUE;break;}
+      if(repeated)continue;
+      MapListeningSource *item=&items[count];
+      g_snprintf(item->id,sizeof(item->id),"%s/%s",rig->profile,rig->room);
+      g_strlcpy(item->profile,rig->profile,sizeof(item->profile));
+      g_strlcpy(item->room,rig->room,sizeof(item->room));
+      g_strlcpy(item->name,rig->room,sizeof(item->name));
+      item->lat=place.lat;item->lon=place.lon;
+      item->color=map_listening_color(count++);
+   }
    if(!graph)return count;
    for(guint i=0;i<graph->node_count && count<capacity;i++) {
       const rr_ag_view_node_t *node=&graph->nodes[i];
@@ -2957,6 +2979,9 @@ static guint map_listening_sources(MapView *v,
             (node->stream_room[0] && items[k].room[0] &&
              !strcmp(items[k].profile,node->stream_profile) &&
              !strcmp(items[k].room,node->stream_room)) ||
+            (node->rig[0] && items[k].room[0] &&
+             (!strcmp(node->rig,items[k].room) ||
+              g_str_has_suffix(node->rig,items[k].room))) ||
             !strcmp(items[k].id,node->id))
             repeated=TRUE;
       if(repeated)continue;
