@@ -1951,7 +1951,7 @@ static guint map_listening_sources(MapView *v,
             /* Local-rig graph nodes can lack a stream profile/room. Only
              * accept an exact rig/room identity in that case, never the
              * operator station's configured location as a proxy. */
-            const gboolean exact_room=node->rig[0] &&
+            const gboolean exact_room=node->rig[0] && rig->room[0] &&
                (!strcmp(node->rig,rig->room) ||
                 (strstr(node->rig,rig->room) &&
                  strlen(node->rig)>strlen(rig->room) &&
