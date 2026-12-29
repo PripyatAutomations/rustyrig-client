@@ -1162,8 +1162,8 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    const double shift=MAX(0.,290.-min_x);
    rr_gtk_graph_node_t *interface=&nodes[0];
    *interface=(rr_gtk_graph_node_t){
-      .title="IC Interface",
-      .subtitle="Public sockets / internal side",
+      .title="INSIDE",
+      .subtitle="Master IC connector · edit public pins here",
       .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
       .compound_symbol=TRUE,
       .x=MAX(0.,min_x+shift-275.),.y=80.,
