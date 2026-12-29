@@ -59,11 +59,19 @@ static void history_refresh(SpotsHistory *h) {
       }
    }
    sqlite3_finalize(q);
+   gint64 last_qso = 0;
+   if (sqlite3_prepare_v2(db, "SELECT max(started_at) FROM qso_history "
+                               "WHERE callsign=?1 COLLATE NOCASE", -1, &q, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(q, 1, call, -1, SQLITE_TRANSIENT);
+      if (sqlite3_step(q) == SQLITE_ROW) last_qso = sqlite3_column_int64(q, 0);
+   }
+   sqlite3_finalize(q);
    gchar *last_s = history_timestamp(last), *cq_s = history_timestamp(last_cq);
-   gchar *summary = g_strdup_printf("%s   Seen: %d   Last heard: %s   Last CQ: %s",
-                                    call, seen, last_s, cq_s);
+   gchar *qso_s = history_timestamp(last_qso);
+   gchar *summary = g_strdup_printf("%s   Seen: %d   Last heard: %s   Last CQ: %s   Last QSO: %s",
+                                    call, seen, last_s, cq_s, qso_s);
    gtk_label_set_text(GTK_LABEL(h->summary), summary);
-   g_free(summary); g_free(last_s); g_free(cq_s);
+   g_free(summary); g_free(last_s); g_free(cq_s); g_free(qso_s);
    GString *lines = g_string_new(NULL);
    if (sqlite3_prepare_v2(db,
        "SELECT started_at,band,mode,frequency_hz,notes "
