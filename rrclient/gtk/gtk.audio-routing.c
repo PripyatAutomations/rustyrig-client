@@ -14587,12 +14587,13 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    GtkListStore *store = gtk_list_store_new(LV2_N, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
    gsize count = 0;
    gchar **groups = g_key_file_get_groups(catalog, &count);
-   guint found = 0;
+   guint found = 0, factory_count = 0;
    for (gsize i = 0; i < count; i++) {
       const char *group = groups[i];
       if (!g_str_has_prefix(group, "factory:")) {
          continue;
       }
+      factory_count++;
       g_autofree gchar *provider = g_key_file_get_string(catalog, group, "plugin", NULL);
       if (g_strcmp0(provider, "lv2")) {
          continue;
@@ -14609,9 +14610,16 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    g_strfreev(groups);
    g_key_file_unref(catalog);
    if (!found) {
-      GtkWidget *empty = gtk_label_new(
-         "No LV2 audio plugins were reported by fwdsp. Check its LV2 plugin"
-         " installation and refresh the fwdsp plugin inventory.");
+      gchar *detail=factory_count?
+         g_strdup_printf("fwdsp returned %u factories, but none identified "
+                         "themselves as LV2. Check the installed fwdsp LV2 "
+                         "provider and its plugin search paths.",factory_count):
+         g_strdup("fwdsp returned no plugin factories. Check fwdsp plugin "
+                  "discovery, its runtime dependencies and inventory logs.");
+      Log(LOG_WARN,"gtk.lv2","LV2 picker empty: %u fwdsp factories, 0 LV2",
+          factory_count);
+      GtkWidget *empty = gtk_label_new(detail);
+      g_free(detail);
       gtk_label_set_line_wrap(GTK_LABEL(empty), TRUE);
       gtk_widget_set_halign(empty, GTK_ALIGN_START);
       gtk_grid_attach(GTK_GRID(grid), empty, 0, 5, 2, 1);
