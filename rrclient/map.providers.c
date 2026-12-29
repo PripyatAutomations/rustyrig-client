@@ -23,7 +23,8 @@ static const rr_map_provider_desc_t providers[] = {
    {RR_MAP_LAYER_POTA_SOTA,  "ham.potasota",    "POTA / SOTA",           "POTA / SOTA",          RR_MAP_PROVIDER_HTTP_JSON,   300, 120, false, false},
    {RR_MAP_LAYER_GLOBAL_IR,  "weather.global_ir","Global infrared mosaic", "NOAA nowCOAST",      RR_MAP_PROVIDER_HTTP_RASTER,3600,1800,false, true},
    {RR_MAP_LAYER_LOCAL_WSPR, "ham.wspr_local",  "Locally heard WSPR",    "Local modem decodes",  RR_MAP_PROVIDER_LOCAL,       0,   0, false, true},
-   {RR_MAP_LAYER_LOCAL_FT,   "ham.ft_local",    "Locally heard FT8/FT4", "Local modem decodes",  RR_MAP_PROVIDER_LOCAL,       0,   0, false, true}
+   {RR_MAP_LAYER_LOCAL_FT,   "ham.ft_local",    "Locally heard FT8/FT4", "Local modem decodes",  RR_MAP_PROVIDER_LOCAL,       0,   0, false, true},
+   {RR_MAP_LAYER_USGS_QUAKES,"geo.usgs_quakes", "USGS earthquakes",     "USGS",                 RR_MAP_PROVIDER_HTTP_JSON, 900,300,false,true}
 };
 _Static_assert(sizeof(providers)/sizeof(providers[0]) == RR_MAP_LAYER_PROVIDER_COUNT,
                "provider registry and IDs out of sync");
