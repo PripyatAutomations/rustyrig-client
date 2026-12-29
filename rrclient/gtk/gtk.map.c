@@ -1685,13 +1685,21 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->store.spots && (v->active_layer == MAP_APRS || v->active_layer == MAP_DECODES)) {
       map_watch_rules_refresh(v);
       sqlite3_stmt *q = NULL;
-      /* APRS carries real lat/lon with no grid; select the latest per
-       * station and retain the distinct Maidenhead grid spots. */
-      const char *sql = v->cq_only ? "SELECT lon,lat,callsign,grid,received_at,mode,message,snr,frequency_hz FROM spots "
-                                     "WHERE is_cq=1 "
-                                     "ORDER BY received_at DESC LIMIT 700"
-                                   : "SELECT lon,lat,callsign,grid,received_at,mode,message,snr,frequency_hz FROM spots "
-                                     "ORDER BY received_at DESC LIMIT 700";
+      /* Decoders often hear a callsign every 15 seconds. Plot the newest
+       * reception of each callsign only, even if the reported locator
+       * changes precision or source. Keep all history for details/trails.
+       * Apply the CQ filter before choosing the newest qualifying decode. */
+      const char *sql = v->cq_only ?
+         "SELECT lon,lat,callsign,grid,received_at,mode,message,snr,frequency_hz "
+         "FROM (SELECT lon,lat,callsign,grid,received_at,mode,message,snr,frequency_hz, "
+         "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
+         "ORDER BY received_at DESC,id DESC) AS rn FROM spots WHERE is_cq=1) "
+         "WHERE rn=1 ORDER BY received_at DESC LIMIT 700"
+         : "SELECT lon,lat,callsign,grid,received_at,mode,message,snr,frequency_hz "
+           "FROM (SELECT lon,lat,callsign,grid,received_at,mode,message,snr,frequency_hz, "
+           "ROW_NUMBER() OVER (PARTITION BY callsign COLLATE NOCASE "
+           "ORDER BY received_at DESC,id DESC) AS rn FROM spots) "
+           "WHERE rn=1 ORDER BY received_at DESC LIMIT 700";
       GHashTable *aprs_seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
       unsigned plotted = 0, shown_labels = 0;
       MapLabelRect labels[90];
