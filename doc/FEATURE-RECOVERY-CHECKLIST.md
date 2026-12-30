@@ -18,6 +18,20 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 typed DETECT-to-gate reverse wiring (implemented / verify)
+
+- **PB-09 / PB-02 (partial):** Reverse dragging into a utility Boolean
+  detector used to fall back to guessed `proc.utility.*` geometry and
+  could mistake a non-Boolean output for a gate source. `1a9e0d36`
+  routes that gesture through the same runtime-described Boolean
+  DETECT/COS socket used by the other direction; source identity and
+  exact socket center are preserved. Modem PTT remains a separate
+  explicitly typed source. Source guard `0660999d` checks both
+  gestures and rejects a generic utility fallback.
+  No builds/tests/CI run. Manual acceptance: forward/reverse drag from
+  speech DETECT and squelch COS to gate inputs, reject non-Boolean
+  sockets, retain wires after save/reload and move/zoom.
+
 ## December 30 timer and graph-widget face cleanup (implemented / verify)
 
 - **PB-09:** `gtk.control-graph.c` now trusts the shared port renderer for
