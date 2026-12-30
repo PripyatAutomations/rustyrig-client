@@ -2479,6 +2479,8 @@ static const MapOmmElement *map_sgp4_find(MapView *v,guint64 norad_id) {
    return NULL;
 }
 
+static void map_satellite_icon(cairo_t *cr,double x,double y,
+                               double scale,gboolean focused);
 static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(!v->iss_updated || (gint64)time(NULL)-v->iss_updated>180)return;
    const double earth=6371.0088;
@@ -2514,9 +2516,7 @@ static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
       }
       if(started)cairo_stroke(cr);
    }
-   cairo_set_source_rgba(cr,1.,.72,.22,.95);
-   cairo_arc(cr,px,py,5.*map_marker_draw_scale(v),0.,2.*M_PI);
-   cairo_fill(cr);
+   map_satellite_icon(cr,px,py,MAX(.7,map_marker_draw_scale(v)),TRUE);
    cairo_set_source_rgba(cr,.99,.98,.88,1.);
    cairo_set_font_size(cr,map_label_font(v,11.));
    cairo_move_to(cr,px+9.,py-7.);
@@ -10681,6 +10681,10 @@ void rr_gtk_map_shutdown(void) {
    for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       if(v->omm_elements[group])g_array_unref(v->omm_elements[group]);
       v->omm_elements[group]=NULL;
+   }
+   if(v->satellite_visible_ids) {
+      g_hash_table_unref(v->satellite_visible_ids);
+      v->satellite_visible_ids=NULL;
    }
    if(v->iss_refresh_tick)g_source_remove(v->iss_refresh_tick);
    if(v->follow_tick)g_source_remove(v->follow_tick);
