@@ -315,6 +315,38 @@ typedef struct {
    gint64 observed_us;
 } audio_remote_trunk_state_t;
 static GHashTable *audio_remote_trunk_states;
+/* From the existing subscribed status-media batch. Aggregate across all
+ * RPC blocks on this rrserver; never interpret as a client-specific ACK. */
+static char audio_rpc_diagnostics[256];
+static gint64 audio_rpc_diagnostics_us;
+static gboolean audio_rpc_stats_observe(const char *csv) {
+   if(!csv || strlen(csv)>192u)return FALSE;
+   gchar **v=g_strsplit(csv,",",7);
+   guint64 n[6]={0};
+   gboolean valid=TRUE;
+   for(guint i=0;i<6;i++) {
+      if(!v[i] || !*v[i]) {valid=FALSE;break;}
+      for(const char *p=v[i];*p;p++)if(!g_ascii_isdigit(*p))valid=FALSE;
+      if(!valid)break;
+      char *end=NULL;
+      n[i]=g_ascii_strtoull(v[i],&end,10);
+      if(!end || *end) {valid=FALSE;break;}
+   }
+   if(v[6])valid=FALSE;
+   if(valid) {
+      g_snprintf(audio_rpc_diagnostics,sizeof(audio_rpc_diagnostics),
+         "Server RPC totals: sent %" G_GUINT64_FORMAT
+         " · replies %" G_GUINT64_FORMAT
+         " · rejected %" G_GUINT64_FORMAT
+         " · timeout %" G_GUINT64_FORMAT
+         " · send failed %" G_GUINT64_FORMAT
+         " · pending %" G_GUINT64_FORMAT,
+         n[0],n[1],n[2],n[3],n[4],n[5]);
+      audio_rpc_diagnostics_us=g_get_monotonic_time();
+   }
+   g_strfreev(v);
+   return valid;
+}
 static const audio_remote_trunk_state_t *audio_remote_trunk_observe(
                                                     const char *block_id) {
    audio_remote_trunk_state_t *state=audio_remote_trunk_states?
@@ -324,6 +356,8 @@ static const audio_remote_trunk_state_t *audio_remote_trunk_observe(
       now-state->observed_us<15000000?state:NULL;
 }
 static void audio_remote_trunk_status_clear(void) {
+   audio_rpc_diagnostics[0]=0;
+   audio_rpc_diagnostics_us=0;
    if(audio_remote_trunk_states)
       g_hash_table_remove_all(audio_remote_trunk_states);
 }
@@ -5245,10 +5279,16 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   binding.remote_node,binding.endpoint,
                   tx_wired?"wired":"unwired",rx_wired?"wired":"unwired",
                   peer_text,audio_text,media_caps?"\n":"",media_caps?media_caps:""):
-               g_strdup(rpc?
-                  "RPC sockets staged; no service dispatch or authorization active":
-                  local_source?"RustyScript MESSAGE producer":
-                                       "Local MESSAGE event sink")):
+               rpc_client?
+                  g_strdup_printf("RPC request/reply via wired MESSAGE trunk; enqueue is not delivery%s%s",
+                     audio_rpc_diagnostics[0] &&
+                     g_get_monotonic_time()-audio_rpc_diagnostics_us<15000000?"\\n":"",
+                     audio_rpc_diagnostics[0] &&
+                     g_get_monotonic_time()-audio_rpc_diagnostics_us<15000000?
+                     audio_rpc_diagnostics:""):
+                  g_strdup(rpc_service?"RPC service (authorized requests only)":
+                     local_source?"RustyScript MESSAGE producer":
+                                          "Local MESSAGE event sink")):
             g_strdup_printf(
                "IC %s • %s • worker health not yet subscribed; external pins inactive",
                addon->id,definition?definition:"unresolved add-on");
@@ -14546,6 +14586,9 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
        g_strcmp0(profile, audio_profile) || g_strcmp0(selected(), audio_profile))
       return TRUE;
    if (!g_strcmp0(action, "status-media")) {
+      const char *rpc_stats=dict_get(row,"rpc_stats_v1",NULL);
+      if(rpc_stats && audio_rpc_stats_observe(rpc_stats) && audio_canvas)
+         gtk_widget_queue_draw(audio_canvas);
       const char *trunks=dict_get(row,"trunk_status",NULL);
       if(trunks && audio_remote_trunk_status_observe(trunks) && audio_canvas)
          gtk_widget_queue_draw(audio_canvas);
