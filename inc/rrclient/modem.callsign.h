@@ -174,8 +174,16 @@ static inline const char *rr_watch_country(const char *call) {
 }
 static inline gboolean rr_watch_is_grid(const char *s) {
    size_t n = strlen(s);
-   return (n == 4 || n == 6) && s[0] >= 'A' && s[0] <= 'R' && s[1] >= 'A' && s[1] <= 'R' && g_ascii_isdigit(s[2]) && g_ascii_isdigit(s[3]) &&
-          (n == 4 || (s[4] >= 'A' && s[4] <= 'X' && s[5] >= 'A' && s[5] <= 'X'));
+   if (n < 4 || n > 10 || (n & 1)) return FALSE;
+   for (size_t i = 0; i < n; i += 2) {
+      if (i == 0 || i == 4 || i == 8) {
+         char limit = i == 0 ? 'R' : 'X';
+         if (s[i] < 'A' || s[i] > limit || s[i + 1] < 'A' || s[i + 1] > limit) return FALSE;
+      } else if (!g_ascii_isdigit(s[i]) || !g_ascii_isdigit(s[i + 1])) {
+         return FALSE;
+      }
+   }
+   return TRUE;
 }
 /* Offline subdivision index: CALL<TAB>ISO-3166-2, one record per call.
  * Importers replace this file atomically. Never infer states from call districts. */
@@ -299,7 +307,10 @@ static inline char *rr_watch_match(const char *text, const char *pattern, const 
          continue;
       }
       if (grid && rr_watch_is_grid(call) && caller &&
-          rr_watch_pattern_matches(call, pattern, method, regex)) {
+          (!g_ascii_strcasecmp(method, "Exact") ?
+           g_ascii_strncasecmp(call, pattern, strlen(pattern)) == 0 &&
+           rr_watch_is_grid(pattern) && strlen(pattern) <= strlen(call) :
+           rr_watch_pattern_matches(call, pattern, method, regex))) {
          result = g_strdup(caller);
          g_free(call);
          break;
