@@ -134,6 +134,10 @@ static inline void rr_gtk_lv2_search(GtkEditable *entry,gpointer data) {
 }
 static inline void rr_gtk_lv2_selection(GtkTreeSelection *selection,gpointer data) {
    GtkWidget *details=data;
+   GtkWidget *dialog=g_object_get_data(G_OBJECT(details),"rr-lv2-dialog");
+   if(dialog)
+      gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT,
+         gtk_tree_selection_count_selected_rows(selection)>0);
    GtkTreeModel *model=NULL;
    GtkTreeIter iter;
    if(!gtk_tree_selection_get_selected(selection,&model,&iter)) {
@@ -146,6 +150,14 @@ static inline void rr_gtk_lv2_selection(GtkTreeSelection *selection,gpointer dat
    gtk_label_set_text(GTK_LABEL(details),s);
    g_free(s);g_free(name);g_free(klass);g_free(desc);
 }
+static inline void rr_gtk_lv2_row_activated(GtkTreeView *view,
+   GtkTreePath *path,GtkTreeViewColumn *column,gpointer data) {
+   (void)path;(void)column;
+   GtkWidget *dialog=data;
+   GtkTreeSelection *selected=gtk_tree_view_get_selection(view);
+   if(gtk_tree_selection_count_selected_rows(selected)>0)
+      gtk_dialog_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
+}
 static inline void rr_gtk_lv2_browse(GtkMenuItem *item,gpointer data) {
    rr_gtk_lv2_browser_t *b=data;
    /* Hold the catalog across the nested MDI loop. */
@@ -153,7 +165,10 @@ static inline void rr_gtk_lv2_browse(GtkMenuItem *item,gpointer data) {
    GCallback activate=b->activate;
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Browse LV2 effects",NULL,
       GTK_DIALOG_MODAL,"_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
-   gtk_window_set_default_size(GTK_WINDOW(dialog),760,540);
+   /* Let the graph MDI overlay clamp to its viewport. Do not impose a
+    * desktop-sized minimum on a small or fractionally scaled monitor. */
+   gtk_window_set_default_size(GTK_WINDOW(dialog),540,400);
+   gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT,FALSE);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    GtkWidget *search=gtk_search_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(search),"Search name, category or description");
@@ -178,16 +193,19 @@ static inline void rr_gtk_lv2_browse(GtkMenuItem *item,gpointer data) {
       gtk_tree_view_append_column(GTK_TREE_VIEW(view),column);
    }
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-   gtk_widget_set_size_request(scroll,620,300);
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll),320);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll),160);
    gtk_container_add(GTK_CONTAINER(scroll),view);
    gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,0);
    GtkWidget *details=gtk_label_new("Select an effect to inspect its metadata.");
    gtk_label_set_xalign(GTK_LABEL(details),0.);
    gtk_label_set_line_wrap(GTK_LABEL(details),TRUE);
-   gtk_label_set_max_width_chars(GTK_LABEL(details),85);
+   gtk_label_set_max_width_chars(GTK_LABEL(details),56);
    gtk_box_pack_start(GTK_BOX(area),details,FALSE,FALSE,8);
    GtkTreeSelection *selection=gtk_tree_view_get_selection(GTK_TREE_VIEW(view));
+   g_object_set_data(G_OBJECT(details),"rr-lv2-dialog",dialog);
    g_signal_connect(selection,"changed",G_CALLBACK(rr_gtk_lv2_selection),details);
+   g_signal_connect(view,"row-activated",G_CALLBACK(rr_gtk_lv2_row_activated),dialog);
    guint selected=G_MAXUINT;
    if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),GTK_WIDGET(item))==GTK_RESPONSE_ACCEPT) {
       GtkTreeIter iter;
