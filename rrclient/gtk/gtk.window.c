@@ -875,6 +875,32 @@ static void main_panel_view_visibility(GtkMenuItem *item, gpointer unused) {
       rr_floating_panel_set_visible_in_view(id, gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)));
    }
 }
+/* The main Panels menu also contains a per-panel visibility check item.
+ * GTK3 normally deactivates an entire native menu on check activation;
+ * consume ONLY these visibility activations before GtkMenuShell's default
+ * handler. Escape/outside clicks still use GTK's ordinary dismissal. */
+static gboolean main_panel_keep_visibility_release(GtkWidget *shell,
+                                                   GdkEventButton *event,
+                                                   gpointer unused) {
+   (void)unused;
+   if(event->button!=1 || event->type!=GDK_BUTTON_RELEASE)
+      return FALSE;
+   GtkWidget *selected=gtk_menu_shell_get_selected_item(GTK_MENU_SHELL(shell));
+   if(!selected || !g_object_get_data(G_OBJECT(selected),"rr-keep-visibility"))
+      return FALSE;
+   gtk_menu_item_activate(GTK_MENU_ITEM(selected));
+   return TRUE;
+}
+static void main_panel_keep_visibility_keyboard(GtkMenuShell *shell,
+                                                gboolean force_hide,
+                                                gpointer unused) {
+   (void)force_hide;(void)unused;
+   GtkWidget *selected=gtk_menu_shell_get_selected_item(shell);
+   if(!selected || !g_object_get_data(G_OBJECT(selected),"rr-keep-visibility"))
+      return;
+   g_signal_stop_emission_by_name(shell,"activate-current");
+   gtk_menu_item_activate(GTK_MENU_ITEM(selected));
+}
 static void main_panel_stacking(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"rr-panel-id");
@@ -1173,6 +1199,11 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
       g_object_set_data_full(G_OBJECT(this_view), "rr-panel-id", g_strdup(panel->id), g_free);
       gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(this_view), rr_floating_panel_visible_in_view(panel->id));
       main_panel_bind_action(this_view, "toggled", main_panel_view_visibility);
+      g_object_set_data(G_OBJECT(this_view),"rr-keep-visibility",GINT_TO_POINTER(1));
+      g_signal_connect(submenu,"button-release-event",
+                       G_CALLBACK(main_panel_keep_visibility_release),NULL);
+      g_signal_connect(submenu,"activate-current",
+                       G_CALLBACK(main_panel_keep_visibility_keyboard),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu), this_view);
       /* Avoid a fourth native menu level: GTK3's idle accessibility
        * focus tracker can abort while traversing deeply nested submenus.
