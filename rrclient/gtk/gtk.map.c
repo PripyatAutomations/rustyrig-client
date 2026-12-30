@@ -224,6 +224,9 @@ typedef struct {
    gint64 aurora_last_attempt;
    gboolean aurora_fetching;
    GtkWidget *layer_list, *layers_window, *layers_scroll;
+   GtkWidget *layers_paned, *layers_toggle;
+   gboolean layers_visible, layers_positioned;
+   gint layers_width;
    GtkWidget *aurora_status, *alerts_status;
    cairo_surface_t *aurora_surface;
    cairo_surface_t *drap_surface;
@@ -10901,6 +10904,18 @@ void rr_gtk_map_init(void) {
    }
    v->decodes_visible = TRUE;
    v->decodes_width = 295;
+   v->layers_visible = TRUE;
+   v->layers_width = 335;
+   char *layers_open=rrclient_database_setting_get("map.layers.sidebar.visible");
+   if(layers_open){v->layers_visible=strcmp(layers_open,"0")!=0;g_free(layers_open);}
+   char *layers_size=rrclient_database_setting_get("map.layers.sidebar.width");
+   if(layers_size) {
+      char *end=NULL;
+      gint64 saved=g_ascii_strtoll(layers_size,&end,10);
+      if(end!=layers_size && !*end && saved>=180 && saved<=1200)
+         v->layers_width=(gint)saved;
+      g_free(layers_size);
+   }
    v->receiver_sources_mask = rr_sdr_sources_load();
    v->hide_unlocated = TRUE;
    v->zoom = 1.;
@@ -10982,6 +10997,11 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.decodes_view = NULL;
    map_view.decodes_paned = NULL;
    map_view.decodes_panel = NULL;
+   map_view.layers_paned = NULL;
+   map_view.layers_toggle = NULL;
+   map_view.layers_positioned = FALSE;
+   map_view.layers_window = NULL;
+   map_view.layers_scroll = NULL;
    map_view.decodes_toggle = NULL;
    map_view.legend_quick_toggle = NULL;
    map_view.measure_toggle = NULL;
@@ -11248,44 +11268,59 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    v->quakes_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
 }
-static void map_layers_panel_resize(MapView *v) {
-   if(!v->layers_window || !v->layers_scroll || !v->layer_list)return;
-   GtkWidget *top=v->page?gtk_widget_get_toplevel(v->page):NULL;
-   /* A GtkPopover belongs to the rrclient window, not the desktop.
-    * Constrain the scrolling list to available GTK logical dimensions. */
-   gint available_h=GTK_IS_WIDGET(top)?gtk_widget_get_allocated_height(top):700;
-   gint available_w=GTK_IS_WIDGET(top)?gtk_widget_get_allocated_width(top):700;
-   gint minimum=0,natural=0;
-   gtk_widget_get_preferred_height(v->layer_list,&minimum,&natural);
-   const gint max_list=MAX(90,MIN(620,available_h-265));
-   const gint list_height=MIN(MAX(1,natural),max_list);
-   const gint list_width=MIN(390,MAX(210,available_w-65));
-   gtk_widget_set_size_request(v->layers_scroll,list_width,list_height);
-}
-static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
-   MapView *v=user;
-   if(v->layers_window) {
-      if(gtk_widget_get_visible(v->layers_window))
-         gtk_popover_popdown(GTK_POPOVER(v->layers_window));
-      else {
-         map_layers_panel_resize(v);
-         gtk_widget_show_all(v->layers_window);
-         gtk_popover_popup(GTK_POPOVER(v->layers_window));
-      }
-      return;
+/* A persistent, resizable map child rather than a transient popup.
+ * GTK paned owns the geometry; never set the scroll list's fixed height. */
+static void map_layers_sidebar_positioned(GObject *object,
+                                          GParamSpec *spec,gpointer data) {
+   (void)spec;
+   MapView *v=data;
+   if(!v->layers_visible || !v->layers_positioned)return;
+   const gint width=gtk_widget_get_allocated_width(GTK_WIDGET(object));
+   const gint position=gtk_paned_get_position(GTK_PANED(object));
+   if(width>240 && position>=180 && position<width-100 &&
+      position!=v->layers_width) {
+      v->layers_width=position;
+      char saved[20];
+      g_snprintf(saved,sizeof(saved),"%d",position);
+      rrclient_database_setting_set("map.layers.sidebar.width",saved);
    }
-   GtkWidget *window=gtk_popover_new(GTK_WIDGET(button));
+}
+static void map_layers_sidebar_allocate(GtkWidget *widget,
+                                        GdkRectangle *allocation,gpointer data) {
+   MapView *v=data;
+   if(v->layers_positioned || !v->layers_visible || allocation->width<240)
+      return;
+   v->layers_positioned=TRUE;
+   gtk_paned_set_position(GTK_PANED(widget),
+      MIN(v->layers_width,MAX(180,allocation->width-120)));
+}
+static void map_layers_sidebar_visible(MapView *v,gboolean visible) {
+   v->layers_visible=visible;
+   if(v->layers_window) {
+      if(visible) {
+         gtk_widget_show(v->layers_window);
+         v->layers_positioned=FALSE;
+         if(v->layers_paned)gtk_widget_queue_resize(v->layers_paned);
+      } else gtk_widget_hide(v->layers_window);
+   }
+   if(GTK_IS_TOGGLE_BUTTON(v->layers_toggle) &&
+      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(v->layers_toggle))!=visible)
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->layers_toggle),visible);
+   rrclient_database_setting_set("map.layers.sidebar.visible",visible?"1":"0");
+}
+static void map_layers_toolbar_clicked(GtkToggleButton *button,gpointer data) {
+   MapView *v=data;
+   map_layers_sidebar_visible(v,gtk_toggle_button_get_active(button));
+}
+static GtkWidget *map_layers_sidebar_new(MapView *v) {
+   GtkWidget *window=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
    v->layers_window=window;
-   gtk_popover_set_position(GTK_POPOVER(window),GTK_POS_BOTTOM);
-   /* Let GTK dismiss the picker on Escape or a click outside it,
-    * including the map canvas. Child checkboxes and sliders remain
-    * interactive and do not dismiss the popover. */
-   gtk_popover_set_modal(GTK_POPOVER(window),TRUE);
+   gtk_widget_set_size_request(window,180,-1);
+   gtk_widget_set_hexpand(window,FALSE);
+   gtk_widget_set_vexpand(window,TRUE);
    g_signal_connect(window,"destroy",G_CALLBACK(map_layers_panel_destroy),v);
    g_signal_connect(window,"scroll-event",
       G_CALLBACK(map_layers_window_scroll),v);
-   if(v->page)g_signal_connect_object(v->page,"destroy",
-      G_CALLBACK(gtk_widget_destroy),window,G_CONNECT_SWAPPED);
    GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
    gtk_container_set_border_width(GTK_CONTAINER(panel),8);
    gtk_container_add(GTK_CONTAINER(window),panel);
@@ -11334,12 +11369,10 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll),FALSE);
    v->layer_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
    gtk_container_add(GTK_CONTAINER(scroll),v->layer_list);
-   gtk_box_pack_start(GTK_BOX(panel),scroll,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(panel),scroll,TRUE,TRUE,0);
    map_layers_rebuild(v);
-
-   gtk_widget_show_all(panel);
-   map_layers_panel_resize(v);
-   gtk_popover_popup(GTK_POPOVER(window));
+   gtk_widget_show_all(window);
+   return window;
 }
 static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *event,
                                           gpointer user) {
@@ -11599,12 +11632,17 @@ void rr_gtk_map_show(void) {
    g_signal_connect(filters_button,"button-press-event",
       G_CALLBACK(map_settings_button_press),filters_popover);
    gtk_box_pack_end(GTK_BOX(options), filters_button, FALSE, FALSE, 1);
-   GtkWidget *layers_shortcut=gtk_button_new_with_label("Layers");
+   /* Keep the Layers toggle at the LEFT of the toolbar for rapid
+    * show/hide while comparing a layer against the live map. */
+   GtkWidget *layers_shortcut=gtk_toggle_button_new_with_label("Layers");
+   v->layers_toggle=layers_shortcut;
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(layers_shortcut),v->layers_visible);
    gtk_widget_set_tooltip_text(layers_shortcut,
-      "Open the in-app map layers panel (order, opacity and scale)");
-   g_signal_connect(layers_shortcut,"clicked",
+      "Show or hide the resizable map Layers sidebar");
+   g_signal_connect(layers_shortcut,"toggled",
       G_CALLBACK(map_layers_toolbar_clicked),v);
-   gtk_box_pack_end(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
+   gtk_box_pack_start(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
+   gtk_box_reorder_child(GTK_BOX(options),layers_shortcut,0);
    GtkWidget *photo_button=rr_gtk_graph_photo_button_new_named(
       map_photo_render,"Map Screenshot",
       "Capture the entire visible map viewport, including layers, paths, measurements and legend.",
@@ -11823,7 +11861,17 @@ void rr_gtk_map_show(void) {
    gtk_paned_pack2(GTK_PANED(v->decodes_paned), feed, FALSE, FALSE);
    g_signal_connect(v->decodes_paned, "size-allocate", G_CALLBACK(map_decodes_splitter_allocate), v);
    g_signal_connect(v->decodes_paned, "notify::position", G_CALLBACK(map_decodes_splitter_positioned), v);
-   gtk_box_pack_start(GTK_BOX(v->page), v->decodes_paned, TRUE, TRUE, 0);
+   v->layers_paned=gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+   gtk_widget_set_hexpand(v->layers_paned,TRUE);
+   gtk_widget_set_vexpand(v->layers_paned,TRUE);
+   GtkWidget *layers_sidebar=map_layers_sidebar_new(v);
+   gtk_paned_pack1(GTK_PANED(v->layers_paned),layers_sidebar,FALSE,FALSE);
+   gtk_paned_pack2(GTK_PANED(v->layers_paned),v->decodes_paned,TRUE,FALSE);
+   g_signal_connect(v->layers_paned,"size-allocate",
+      G_CALLBACK(map_layers_sidebar_allocate),v);
+   g_signal_connect(v->layers_paned,"notify::position",
+      G_CALLBACK(map_layers_sidebar_positioned),v);
+   gtk_box_pack_start(GTK_BOX(v->page),v->layers_paned,TRUE,TRUE,0);
    g_signal_connect(v->page, "map", G_CALLBACK(map_decode_page_mapped), v);
    map_decodes_refresh(v);
    v->decode_dirty = FALSE;
@@ -11832,6 +11880,9 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_no_show_all(label, TRUE);
    gtk_widget_hide(label);
    gtk_widget_show_all(v->page);
+   if(!v->layers_visible) {
+      gtk_widget_hide(v->layers_window);
+   }
    if (!v->decodes_visible) {
       gtk_widget_hide(v->decodes_panel);
    }
