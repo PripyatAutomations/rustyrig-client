@@ -1262,7 +1262,10 @@ static void panel_room_visibility(RRFloatPanel *p) {
    if (p->room_hidden) {
       gtk_widget_hide(p->frame);
    } else if (!p->minimized && !p->explicitly_hidden && !p->temporarily_hidden && rr_floating_panel_visible_in_view(p->id) &&
-              !(panel_hide_reasons && !p->temporary_override && (g_strcmp0(p->id, "client-recordings") || (panel_hide_reasons & RR_FLOATING_HIDE_MANUAL)))) {
+              !((panel_hide_reasons & ~RR_FLOATING_HIDE_TAB) &&
+                !p->temporary_override &&
+                (g_strcmp0(p->id, "client-recordings") ||
+                 (panel_hide_reasons & RR_FLOATING_HIDE_MANUAL)))) {
       gtk_widget_show(p->frame);
    }
 
@@ -1626,9 +1629,10 @@ static void panel_temporary_visibility(RRFloatPanel *p) {
       return;
    }
 
-   /* Global utilities remain accessible across all tabs; explicit Panels hiding still applies. */
-   guint effective_hide = (p->all_views || !g_strcmp0(p->id, "client-recordings")) ?
-      (panel_hide_reasons & ~RR_FLOATING_HIDE_TAB) : panel_hide_reasons;
+   /* A view's explicit visibility checklist now owns tab selection.
+    * The old tab mask must not override a checked tab. Manual and modal
+    * hiding still apply independently of the visibility template. */
+   guint effective_hide = panel_hide_reasons & ~RR_FLOATING_HIDE_TAB;
    /* Context help is a user-invoked overlay, not an ordinary workspace
     * widget. Pages that hide panels must still permit Alt+? to open it. */
    gboolean is_help = !g_strcmp0(p->id, "client-help");
