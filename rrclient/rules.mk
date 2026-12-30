@@ -403,7 +403,14 @@ endif
 # GTK objects/module exactly when that configuration changes (for example,
 # USE_LIBNOTIFY toggling). This avoids stale objects retaining unresolved
 # optional-feature references after an incremental toolkit build.
-GTK_BUILD_SIGNATURE := $(shell printf '%s\n' '$(CC)' '$(CFLAGS)' '$(CFLAGS_WARN)' '$(CFLAGS_RRCLI)' '$(LDFLAGS)' '$(GTK_CFLAGS)' '$(GTK_LDFLAGS)' '$(notify_cflags)' '$(notify_ldflags)' '$(USE_LIBNOTIFY)' '$(gtk_module_objs)' '$(GTK_RENDERER_LIBS)' | sha256sum | cut -c1-32)
+# Do not interpolate compiler flags into shell-quoted source here. Some
+# feature defines intentionally contain nested quotes (for example
+# -DRRPB_MODULE_DIR='"..."'), which would terminate the shell string.
+# Have GNU make write the signature input verbatim, then hash that file.
+GTK_BUILD_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-build.signature.input
+$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_INPUT)))
+$(file >$(GTK_BUILD_SIGNATURE_INPUT),$(CC) $(CFLAGS) $(CFLAGS_WARN) $(CFLAGS_RRCLI) $(LDFLAGS) $(GTK_CFLAGS) $(GTK_LDFLAGS) $(notify_cflags) $(notify_ldflags) $(USE_LIBNOTIFY) $(gtk_module_objs) $(GTK_RENDERER_LIBS))
+GTK_BUILD_SIGNATURE := $(shell sha256sum $(GTK_BUILD_SIGNATURE_INPUT) | cut -c1-32)
 GTK_BUILD_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-build.signature
 ifneq ($(shell cat $(GTK_BUILD_SIGNATURE_FILE) 2>/dev/null),$(GTK_BUILD_SIGNATURE))
 $(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_FILE)); printf '%s\n' '$(GTK_BUILD_SIGNATURE)' > $(GTK_BUILD_SIGNATURE_FILE).tmp && mv -f $(GTK_BUILD_SIGNATURE_FILE).tmp $(GTK_BUILD_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
