@@ -715,6 +715,20 @@ int main(int argc, char **argv) {
    g_assert_true(found_inactive);
    g_list_free(items);
    gtk_widget_destroy(visibility_menu);
+   /* Bulk Show here must preserve selections on other tabs, while Show
+    * only here excludes both known inactive views and future tabs. */
+   char *other_key=panel_view_pref_named(shared->id,"tab:View A");
+   rrclient_database_setting_set(other_key,"true");
+   g_free(other_key);
+   const char *bulk_ids[]={"fixture-view-panel"};
+   rr_floating_panels_show_in_current_view(bulk_ids,1,FALSE);
+   g_assert_true(panel_view_allowed(shared,"tab:View A"));
+   g_assert_true(panel_view_allowed(shared,"tab:View B"));
+   rr_floating_panels_show_in_current_view(bulk_ids,1,TRUE);
+   g_assert_false(panel_view_allowed(shared,"tab:View A"));
+   g_assert_true(panel_view_allowed(shared,"tab:View B"));
+   g_assert_false(panel_view_allowed(shared,"tab:Retired fixture"));
+   g_assert_false(panel_view_allowed(shared,"tab:future-new-view"));
    rr_floating_panel_destroy(shared);
 
    /* Regression: creating the Volume dialog does not present it.
