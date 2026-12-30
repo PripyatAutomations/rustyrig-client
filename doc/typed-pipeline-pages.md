@@ -61,6 +61,20 @@ tint. The typed page also shows **Complex Inputs** and **Complex Outputs**
 connectors and explicitly exposed binding wires. Those public pins form
 the page's reusable **Complex Block (IC)** interface.
 
+## Stable canvas coordinates and IC boundary
+
+On native GStreamer and LV2 pages, block positions are stored in absolute
+canvas coordinates. Dragging a block does **not** recenter the other blocks,
+rebase the page, or move the INSIDE connector. INSIDE sits at x=20; newly
+added native elements begin at x>=300 to leave room for the connector.
+Older saved positions are not rewritten implicitly, even if an older
+element happens to overlap the INSIDE face; it can be moved deliberately.
+
+The same positions are used for drawing, selection and drag hit tests on
+Local and Remote pages. Movement changes the definition, not an existing
+IC instance's runtime state; each outside placement continues to be
+isolated and has only the explicitly exposed public pins.
+
 ## GStreamer compilation
 
 `rr_gst_pipeline_generate()` accepts a compiled typed compound plan.
