@@ -187,6 +187,7 @@ typedef struct {
    char id[64], title[160], category[40], url[256];
    char report_url[256], report_source[80];
    double lat,lon;
+   gint64 observed_at; /* EONET geometry observation, not cache fetch. */
 } MapEonetPoint;
 typedef struct {
    char uuid[40], grid[9], name[128], callsign[32], note[1024], mode[32], source[128];
@@ -5199,7 +5200,7 @@ static void map_quakes_load_cache(void) {
 
 /* EONET supplies event locations, not precise eyewitness positions.
  * Only draw supplied Point geometries; polygon centroids are not invented. */
-#define MAP_EONET_URL "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=14&limit=300"
+#define MAP_EONET_URL "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=14&limit=1000"
 static gchar *map_eonet_cache_file(const char *suffix) {
    gchar *name=g_strdup_printf("eonet-events%s",suffix);
    gchar *path=g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",name,NULL);
@@ -5213,7 +5214,7 @@ static GArray *map_eonet_parse(const char *body) {
       return NULL;
    }
    GArray *points=g_array_new(FALSE,FALSE,sizeof(MapEonetPoint));
-   for(guint i=0;i<300;i++) {
+   for(guint i=0;i<1000;i++) {
       char key[120];
       g_snprintf(key,sizeof(key),"events[%u].id",i);
       const char *id=dict_get(d,key,NULL);
@@ -5247,6 +5248,15 @@ static GArray *map_eonet_parse(const char *body) {
          double lat=dict_get_double(d,key,NAN);
          if(!isfinite(lon)||!isfinite(lat)||fabs(lon)>180.||fabs(lat)>90.)continue;
          point.lon=lon;point.lat=lat;located=TRUE;
+         g_snprintf(key,sizeof(key),"events[%u].geometry[%u].date",i,j);
+         const char *date=dict_get(d,key,NULL);
+         if(date && *date) {
+            GDateTime *dt=g_date_time_new_from_iso8601(date,NULL);
+            if(dt) {
+               point.observed_at=g_date_time_to_unix(dt);
+               g_date_time_unref(dt);
+            }
+         }
       }
       if(located)g_array_append_val(points,point);
    }
@@ -5414,7 +5424,8 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
    (void)unused;
    MapView *v=&map_view;
    if(event->button!=GDK_BUTTON_SECONDARY ||
-      !map_eonet_any_visible(v->layer_visible) || !v->eonet_points)return FALSE;
+      !map_eonet_any_visible(v->layer_visible) || !v->eonet_points ||
+      (gint64)time(NULL)-v->eonet_updated>=172800)return FALSE;
    const int w=gtk_widget_get_allocated_width(widget),h=gtk_widget_get_allocated_height(widget);
    MapEonetPoint *closest=NULL;
    double distance=225.;
@@ -5435,6 +5446,17 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
    item=gtk_menu_item_new_with_label(closest->category);
    gtk_widget_set_sensitive(item,FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   if(closest->observed_at>0) {
+      GDateTime *dt=g_date_time_new_from_unix_utc(closest->observed_at);
+      if(dt) {
+         gchar *time_label=g_date_time_format(dt,"%Y-%m-%d %H:%M UTC");
+         item=gtk_menu_item_new_with_label(time_label);
+         gtk_widget_set_sensitive(item,FALSE);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+         g_free(time_label);
+         g_date_time_unref(dt);
+      }
+   }
    if(closest->url[0]) {
       item=gtk_menu_item_new_with_label("Open NASA event details");
       g_object_set_data_full(G_OBJECT(item),"eonet-url",
@@ -9948,7 +9970,15 @@ static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
          for(guint i=0;i<v->eonet_points->len;i++) {
             const MapEonetPoint *point=&g_array_index(
                v->eonet_points,MapEonetPoint,i);
-            if(map_eonet_category_layer(point->category)==id)m->records++;
+            if(map_eonet_category_layer(point->category)!=id)continue;
+            m->records++;
+            if(point->observed_at>0) {
+               if(!m->oldest_observed_at ||
+                  point->observed_at<m->oldest_observed_at)
+                  m->oldest_observed_at=point->observed_at;
+               if(point->observed_at>m->newest_observed_at)
+                  m->newest_observed_at=point->observed_at;
+            }
          }
       }
       break;
