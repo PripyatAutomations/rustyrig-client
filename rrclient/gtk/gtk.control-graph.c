@@ -812,7 +812,16 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    /* A normal logic gate also carries an independent typed DATA lane.
     * The Boolean sockets above still drive the truth function; this pair
     * routes complete PCM frames without interpreting individual samples. */
-   const double data_y=y+h-9.;
+   const double data_y=y+h-RR_GTK_LOGIC_DATA_PORT_BOTTOM_INSET;
+   /* Attach both jacks to the actual silhouette with short visible leads.
+    * For curved gate faces the right-hand lead crosses the recessed wall. */
+   cairo_set_source_rgb(cr,.53,.85,.98);
+   cairo_set_line_width(cr,2.);
+   cairo_move_to(cr,x+4.,data_y);
+   cairo_line_to(cr,x+36.,data_y);
+   cairo_move_to(cr,x+w-40.,data_y);
+   cairo_line_to(cr,x+w-4.,data_y);
+   cairo_stroke(cr);
    rr_gtk_graph_typed_port_draw(cr,x+4.,data_y,
       RR_GTK_GRAPH_SIGNAL_AUDIO,FALSE);
    rr_gtk_graph_typed_port_draw(cr,x+w-4.,data_y,
