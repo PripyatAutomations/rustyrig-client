@@ -888,6 +888,19 @@ static gboolean main_panel_keep_visibility_release(GtkWidget *shell,
    GtkWidget *selected=gtk_menu_shell_get_selected_item(GTK_MENU_SHELL(shell));
    if(!selected || !g_object_get_data(G_OBJECT(selected),"rr-keep-visibility"))
       return FALSE;
+   /* Do not reinterpret a click elsewhere in the menu as a checkbox
+    * activation merely because that checkbox was previously selected. */
+   GdkWindow *window=gtk_widget_get_window(selected);
+   if(!window)return FALSE;
+   gint origin_x=0,origin_y=0;
+   gdk_window_get_origin(window,&origin_x,&origin_y);
+   GtkAllocation allocation={0};
+   gtk_widget_get_allocation(selected,&allocation);
+   double local_x=event->x_root-origin_x-allocation.x;
+   double local_y=event->y_root-origin_y-allocation.y;
+   if(local_x<0 || local_y<0 ||
+      local_x>=allocation.width || local_y>=allocation.height)
+      return FALSE;
    gtk_menu_item_activate(GTK_MENU_ITEM(selected));
    return TRUE;
 }
