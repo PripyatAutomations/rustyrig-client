@@ -7116,6 +7116,47 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
    }
    return out[0] != 0;
 }
+/* Resolve the actual typed Boolean DETECT/COS socket, not a guessed
+ * utility output ordinal. Used for gate-input-first drags and the same
+ * source identity as output-first gestures. */
+static gboolean routing_detector_boolean_hit(double x,double y,
+                                            char out[64],
+                                            double *px,double *py) {
+   if(!graph_snapshot || !out)return FALSE;
+   out[0]=0;
+   double nearest=routing_pin_radius()*2.;
+   for(guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
+      if(!routing_pcm_node_visible(node))continue;
+      unsigned slot=0;
+      char extra=0;
+      rr_audio_utility_info_t info={0};
+      if(sscanf(node->id,"proc.utility.%u%c",&slot,&extra)!=1 ||
+         !slot || slot>RR_AUDIO_UTILITY_MAX ||
+         !rr_audio_utility_get(slot,&info) ||
+         (info.kind!='Y' && info.kind!='V'))continue;
+      guint count=0;
+      const rr_gtk_graph_port_t *ports=routing_utility_ports(info.kind,slot,&count);
+      for(guint p=0;ports && p<count;p++) {
+         if(!ports[p].output ||
+            ports[p].signal!=RR_GTK_GRAPH_SIGNAL_BOOLEAN)continue;
+         const double sx=routing_node_x(node)+ports[p].x;
+         const double sy=routing_node_y(node)+ports[p].y;
+         const double distance=hypot(x-sx,y-sy);
+         if(distance>nearest)continue;
+         nearest=distance;
+         g_strlcpy(out,node->id,64);
+         if(px)*px=sx;
+         if(py)*py=sy;
+      }
+   }
+   return out[0]!=0;
+}
+static gboolean routing_logic_external_output_hit(double x,double y,
+                                                  char out[64]) {
+   return routing_compact_cv_hit(x,y,out) ||
+          routing_detector_boolean_hit(x,y,out,NULL,NULL);
+}
 static gboolean routing_logic_external_at(double x, double y, char out[128]) {
    if (routing_logic_external_hit(x, y, routing_pin_radius() * 2., out, NULL, NULL)) return TRUE;
    if (routing_cv_property_hit(x, y, &routing_logic_property_target)) {
@@ -30116,7 +30157,7 @@ void gtk_audio_graph_present(void) {
       g_object_set_data(G_OBJECT(graph_canvas), "rr-find-view-selector", view_selector);
       g_object_add_weak_pointer(G_OBJECT(graph_canvas),(gpointer *)&graph_canvas);
       rr_logic_canvas_init(routing_logic_source_position, routing_logic_attach_onair, graph_canvas);
-      rr_logic_canvas_set_external_output_hit(routing_compact_cv_hit);
+      rr_logic_canvas_set_external_output_hit(routing_logic_external_output_hit);
       soundboard_trigger_restore();
       gtk_soundboard_restore_enabled();
       if (!soundboard_trigger_timer) {
