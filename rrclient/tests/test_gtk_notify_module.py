@@ -42,3 +42,10 @@ assert link.count("ui_notify_message") == 2  # one command plus its diagnostic
 assert "grep -Fq ' ui_notify_message'" in link
 assert "ui_notify_message$'" not in link
 assert 'rrui_gtk_schematic_draw)$$' in link
+
+notify_h=(root/"gtk/gtk.notify.h").read_text()
+decoders=(root/"gtk/gtk.decoders.c").read_text()
+assert "RR_UI_NOTIFY_URGENCY_NORMAL" in notify_h
+assert "NOTIFY_URGENCY_NORMAL" not in decoders
+assert "RR_UI_NOTIFY_URGENCY_NORMAL" in decoders
+assert "#include <libnotify/notify.h>" not in notify_h
