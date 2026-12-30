@@ -3744,6 +3744,36 @@ static void panel_minimize(GtkButton *button, gpointer data) {
    panel_view_snapshot(p,panel_active_view);
 }
 
+/* First-show-rolled panels have never allocated their content subtree.
+ * Do one additional layout pass after the roll click finishes and GTK has
+ * remapped the scroller. Never keep an RRFloatPanel pointer in an idle
+ * source: a floating window can be destroyed during this dispatch. */
+static gboolean panel_unroll_relayout_idle(gpointer data) {
+   GtkWidget *frame=GTK_WIDGET(data);
+   if(!gtk_widget_in_destruction(frame) && gtk_widget_get_mapped(frame)) {
+      GtkWidget *content=g_object_get_data(G_OBJECT(frame),
+                                            "rr-panel-unroll-scroller");
+      if(GTK_IS_WIDGET(content) && gtk_widget_get_visible(content)) {
+         gtk_widget_queue_resize(content);
+         GtkWidget *child=gtk_bin_get_child(GTK_BIN(content));
+         if(child) gtk_widget_queue_resize(child);
+         gtk_widget_queue_resize(frame);
+         gtk_widget_queue_draw(content);
+      }
+   }
+   g_object_set_data(G_OBJECT(frame),"rr-panel-unroll-pending",NULL);
+   return G_SOURCE_REMOVE;
+}
+static void panel_unroll_relayout(RRFloatPanel *p) {
+   if(!p || !p->frame || !p->content_scroller ||
+      g_object_get_data(G_OBJECT(p->frame),"rr-panel-unroll-pending")) return;
+   g_object_set_data(G_OBJECT(p->frame),"rr-panel-unroll-scroller",
+                     p->content_scroller);
+   g_object_set_data(G_OBJECT(p->frame),"rr-panel-unroll-pending",
+                     GINT_TO_POINTER(1));
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,panel_unroll_relayout_idle,
+                   g_object_ref(p->frame),(GDestroyNotify)g_object_unref);
+}
 static void panel_roll(GtkButton *button, gpointer data) {
    (void)button;
    RRFloatPanel *p = data;
@@ -3776,6 +3806,7 @@ static void panel_roll(GtkButton *button, gpointer data) {
        * Immediate overlay reordering can reparent/remap a scrolled tree
        * while GTK is still dispatching the header press. */
       panel_raise_later(p);
+      panel_unroll_relayout(p);
       gtk_widget_queue_resize(p->frame);
       gtk_widget_queue_draw(p->frame);
    }
