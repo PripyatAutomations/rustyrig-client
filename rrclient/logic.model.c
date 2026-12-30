@@ -1907,6 +1907,12 @@ static void restore_model(const gchar *saved) {
             b->timer_output_mode = g_key_file_has_key(k,group,"timer_output_mode",NULL) ?
                (guint)CLAMP(g_key_file_get_integer(k,group,"timer_output_mode",NULL),0,2) :
                (b->timer_pulse_ms ? 1u : 0u);
+            if(b->timer_output_mode==1 &&
+               (!b->timer_pulse_ms ||
+                b->timer_pulse_ms>(guint64)G_MAXINT64/2000u)) {
+               b->timer_output_mode=0; /* malformed duration never opens CV */
+               b->timer_pulse_ms=0;
+            }
             b->timer_seconds_of_day = (guint)g_key_file_get_integer(k, group, "timer_seconds_of_day", NULL);
             b->timer_location_set = g_key_file_get_boolean(k, group, "timer_location_set", NULL);
             b->timer_latitude = g_key_file_get_double(k, group, "timer_latitude", NULL);
