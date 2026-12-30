@@ -18,6 +18,24 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 RPC observability and IC persistence follow-up
+
+- **B13 partial:** Server `dc7d4427` publishes six bounded server-wide
+  counters in existing live `status-media` subscription. Client
+  `4c11637d` / `e3d18b1d` parses and shows them on RPC Client block
+  details, labeled aggregate and expiring with the subscription. There
+  is no per-client result history, and sent means registered locally,
+  not received remotely. No builds/tests/CI executed.
+- **C03 partial:** Client `1cfa8487` recognizes `invalid` peer PCM
+  profile distinctly from off/unwired/mismatch; media remains inactive.
+- **A03/A08 audit:** Catalog format/parse already preserve IC placement
+  IDs, pin IDs/order, instance labels and external wiring. Core refuses
+  unexposing a wired public pin. Added core test assertions for saved
+  placement, public input and cable after catalog roundtrip
+  (`librustyrig:v1.2.1-pre` `7a5d5a60`). This is source-only:
+  actual GTK save/reload, renamed instances, separate worker states,
+  definition re-publication and user smoke tests remain OPEN.
+
 ## December 30 graph RPC accounting (implemented / verify)
 
 - **B13 / NET-03 (partial):** rrserver now differentiates graph-RPC local
