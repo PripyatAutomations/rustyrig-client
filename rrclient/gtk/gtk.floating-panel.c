@@ -3423,9 +3423,24 @@ static void panel_visibility_set_known(RRFloatPanel *p,gboolean selected) {
 static void panel_visibility_all_toggled(GtkCheckMenuItem *item,gpointer data) {
    RRFloatPanel *p=data;
    const gboolean all=gtk_check_menu_item_get_active(item);
-   if(!all && !panel_visibility_custom(p->id))
+   if(all) {
+      /* Explicit Select All clears any older per-tab exclusions, while
+       * preserving the All tabs template for tabs added in the future. */
+      panel_visibility_mode(p,TRUE);
       panel_visibility_set_known(p,TRUE);
-   panel_visibility_mode(p,all);
+   } else {
+      /* Freeze the current checklist into an allowlist before withdrawing
+       * the inherited All tabs default. Keep individually unchecked tabs. */
+      for(gint i=0;i<gtk_notebook_get_n_pages(p->tabs);i++) {
+         GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,i);
+         char *view=panel_view_name(page);
+         gboolean enabled=panel_view_allowed(p,view);
+         char *key=panel_view_pref_named(p->id,view);
+         rrclient_database_setting_set(key,enabled?"true":"false");
+         g_free(key);g_free(view);
+      }
+      panel_visibility_mode(p,FALSE);
+   }
    panel_visibility_refresh(p);
 }
 static void panel_visibility_tab_toggled(GtkCheckMenuItem *item,gpointer data) {
