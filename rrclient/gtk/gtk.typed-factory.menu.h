@@ -487,14 +487,7 @@ static inline gboolean rr_gtk_typed_page_spare_hit(
    if(!graph || rr_compound_graph_page_type(graph)!=(rr_compound_page_type_t)type) {
       rr_compound_catalog_free(catalog);return FALSE;
    }
-   double min_x=G_MAXDOUBLE;
-   for(size_t i=0;i<rr_compound_graph_node_count(graph);i++) {
-      rr_compound_node_view_t n={0};
-      if(rr_compound_graph_node_at(graph,i,&n)) min_x=MIN(min_x,n.x);
-   }
-   if(min_x==G_MAXDOUBLE) min_x=320.;
-   const double shift=MAX(0.,290.-min_x);
-   const double face_x=MAX(0.,min_x+shift-275.);
+   const double face_x=20.;
    guint left=0,right=0;
    for(size_t i=0;i<rr_compound_graph_interface_count(graph);i++) {
       rr_compound_interface_view_t pin={0};
@@ -1073,7 +1066,7 @@ static inline char *rr_gtk_typed_page_factory_insert(
       }
       if(used) continue;
       ok=rr_compound_graph_add_native(graph,instance,plugin,provider) &&
-         rr_compound_graph_set_position(graph,instance,x,y);
+         rr_compound_graph_set_position(graph,instance,MAX(300.,x),MAX(0.,y));
       /* The row comes from either the selected server or the local
        * plugin registry. Never substitute local plugin pads on Remote. */
       if(ok && (type==RR_AUDIO_PAGE_GSTREAMER ||
@@ -1105,9 +1098,8 @@ static inline char *rr_gtk_typed_page_factory_insert(
 }
 
 
-/* Typed pages are painted outside the PCM snapshot: hit testing and
- * movement must use the same saved IC node positions as their renderer.
- * The shift keeps the INSIDE connector visible on the left. */
+/* Typed-page coordinates are absolute, shared by rendering, selection and
+ * motion. Never rebase positions from the leftmost element while dragging. */
 static inline gboolean rr_gtk_typed_page_block_hit(
    const char *saved,unsigned page,rr_audio_page_type_t type,
    double x,double y,char *id,size_t id_capacity,
@@ -1139,7 +1131,7 @@ static inline gboolean rr_gtk_typed_page_block_hit(
                strcmp(port.node_id,node.instance_id)) continue;
             if(port.output) outputs++; else inputs++;
          }
-         const double nx=node.x+shift,ny=node.y;
+         const double nx=node.x,ny=node.y;
          /* Match ordinary faceplate body while excluding socket margins. */
          const double height=MAX(80.,60.+23.*MAX(inputs,outputs));
          if(x<nx+12. || x>nx+RR_GTK_GRAPH_NODE_W-12. ||
@@ -1249,24 +1241,19 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    rr_gtk_graph_port_t *pins=g_new0(rr_gtk_graph_port_t,total*pins_per_node);
    rr_gtk_graph_edge_t *edges=g_new0(rr_gtk_graph_edge_t,MAX(wires+bindings,1u));
    rr_compound_node_view_t *identity=g_new0(rr_compound_node_view_t,MAX(count,1u));
-   double min_x=G_MAXDOUBLE;
-   for(guint i=0;i<count;i++) {
-      if(!rr_compound_graph_node_at(g,i,&identity[i])) continue;
-      min_x=MIN(min_x,identity[i].x);
-   }
-   if(min_x==G_MAXDOUBLE) min_x=320.;
-   const double shift=MAX(0.,290.-min_x);
+   for(guint i=0;i<count;i++)
+      (void)rr_compound_graph_node_at(g,i,&identity[i]);
    rr_gtk_graph_node_t *interface=&nodes[0];
    *interface=(rr_gtk_graph_node_t){
       .title="INSIDE",
       .subtitle="Master IC connector · edit public pins here",
       .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
       .compound_symbol=TRUE,
-      .x=MAX(0.,min_x+shift-275.),.y=80.,
+      .x=20.,.y=80.,
       .ports=&pins[0]};
    for(guint i=0;i<count;i++) {
       rr_gtk_graph_node_t *n=&nodes[i+1];
-      n->x=identity[i].x+shift;
+      n->x=identity[i].x;
       n->y=identity[i].y;
       n->title=identity[i].instance_id;
       n->subtitle=identity[i].plugin_id;
