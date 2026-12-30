@@ -3248,6 +3248,14 @@ static void panel_chrome(RRFloatPanel *p) {
    if (p->content_scroller) {
       gtk_widget_set_no_show_all(p->content_scroller, !expanded);
       gtk_widget_set_visible(p->content_scroller, expanded);
+      if (expanded) {
+         /* Reallocation is essential after an overlay/notebook changed
+          * while this scroller was unmapped. GTK3 may otherwise reuse its
+          * rolled-up zero-height allocation and paint an empty viewport. */
+         gtk_widget_queue_resize(p->content_scroller);
+         if (p->body) gtk_widget_queue_resize(p->body);
+         gtk_widget_queue_draw(p->content_scroller);
+      }
    }
    /* The resize grip belongs to the expanded panel only. */
    panel_resize_targets_visibility(p);
@@ -3347,7 +3355,12 @@ static void panel_roll(GtkButton *button, gpointer data) {
    gtk_widget_queue_resize(p->frame);
 
    if (!p->rolled) {
-      panel_raise(p);
+      /* Re-establish layout and stacking *after* the roll click finishes.
+       * Immediate overlay reordering can reparent/remap a scrolled tree
+       * while GTK is still dispatching the header press. */
+      panel_raise_later(p);
+      gtk_widget_queue_resize(p->frame);
+      gtk_widget_queue_draw(p->frame);
    }
    panel_state_save(p);
 }
