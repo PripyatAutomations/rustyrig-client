@@ -541,11 +541,11 @@ static void decode_alert_own_call(const rr_local_modem_decode_t *d, const char *
    *seen = now;
    g_hash_table_replace(own_call_alert_seen,key,seen);
    char *details = d->frequency_hz ?
-      g_strdup_printf("%s on %s at %.6f MHz\\n%s",
+      g_strdup_printf("%s on %s at %.6f MHz\n%s",
          d->engine, rr_modem_callsign_band(d->frequency_hz) ?
          rr_modem_callsign_band(d->frequency_hz) : "unknown band",
          (double)d->frequency_hz / 1e6, body) :
-      g_strdup_printf("%s decode\\n%s",d->engine,body);
+      g_strdup_printf("%s decode\n%s",d->engine,body);
    ui_notify_message(title,details,urgency,urgency==NOTIFY_URGENCY_CRITICAL ? 15000 : 8000);
    g_free(details); g_free(other); g_free(title);
 }
