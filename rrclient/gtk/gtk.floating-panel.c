@@ -4793,10 +4793,16 @@ void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible) {
    if (!id || !*id) {
       return;
    }
+   RRFloatPanel *panel = script_panel_by_id(id);
+   if(panel && panel->all_views && !visible) {
+      /* A view-specific override of All tabs materializes an allowlist.
+       * Unknown future tabs are no longer automatically selected. */
+      panel_visibility_set_known(panel,TRUE);
+      panel_visibility_mode(panel,FALSE);
+   }
    char *key = panel_view_pref(id);
    rrclient_database_setting_set(key, visible ? "true" : "false");
    g_free(key);
-   RRFloatPanel *panel = script_panel_by_id(id);
    if (!panel || panel->modal) {
       return;
    }
