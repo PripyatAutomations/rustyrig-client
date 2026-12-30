@@ -3464,6 +3464,18 @@ static void panel_visibility_batch(GtkMenuItem *item,gpointer data) {
       G_OBJECT(item),"rr-visible"))!=0;
    panel_visibility_mode(p,FALSE);
    panel_visibility_set_known(p,enabled);
+   if(!enabled) {
+      /* Keep the panel on the active tab. Otherwise Unselect all could
+       * immediately hide the very widget whose menu was just used. */
+      GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,
+         gtk_notebook_get_current_page(p->tabs));
+      char *view=page?panel_view_name(page):
+         g_strdup(panel_active_view?panel_active_view:"main");
+      char *key=panel_view_pref_named(p->id,view);
+      rrclient_database_setting_set(key,"true");
+      g_free(key);
+      g_free(view);
+   }
    panel_visibility_refresh(p);
 }
 static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
@@ -3480,7 +3492,7 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
       G_CALLBACK(panel_visibility_all_toggled),p);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),all_entry);
    GtkWidget *yes=gtk_menu_item_new_with_label("Select all known tabs");
-   GtkWidget *no=gtk_menu_item_new_with_label("Unselect all");
+   GtkWidget *no=gtk_menu_item_new_with_label("Unselect all except current tab");
    g_object_set_data(G_OBJECT(yes),"rr-visible",GINT_TO_POINTER(1));
    g_signal_connect(yes,"activate",G_CALLBACK(panel_visibility_batch),p);
    g_signal_connect(no,"activate",G_CALLBACK(panel_visibility_batch),p);
