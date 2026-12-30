@@ -29,6 +29,8 @@
 #include "gtk.modem-terminal.h"
 #include "gtk.map.h"
 #include "gtk.decoder-archive.h"
+#include "gtk.notify.h"
+#include "gtk.ptt-btn.h"
 
 static GtkWidget *decode_notebook;
 static void decoder_time_sync_clicked(GtkButton *button, gpointer data);
@@ -469,6 +471,83 @@ static void decode_set_call(GtkEditable *edit, gpointer unused) {
 
 static gboolean decode_has_call(const char *line, const char *call) {
    return rr_modem_callsign_in_text(line, call);
+}
+
+/* Own-call alerts: never infer a confirmed impersonator from decoder text.
+ * Decoded CQ with our call is suspicious only when no recent local TX was
+ * observed; otherwise it is probably a received echo of our own transmission.
+ * Directed non-CQ messages are normal calls for us and remain alertable. */
+static GHashTable *own_call_alert_seen;
+static gboolean decode_alert_callsign_token(const char *s) {
+   if (!s || !*s || strlen(s) > 24 || rr_watch_is_grid(s)) return FALSE;
+   gboolean digit = FALSE, letter = FALSE;
+   for (const char *p=s; *p; p++) {
+      digit |= g_ascii_isdigit(*p);
+      letter |= g_ascii_isalpha(*p);
+      if (!g_ascii_isalnum(*p) && *p!='/') return FALSE;
+   }
+   return digit && letter;
+}
+static void decode_alert_own_call(const rr_local_modem_decode_t *d, const char *body) {
+   if (!body || !*body || !*decode_highlight_call ||
+       !decode_has_call(body, decode_highlight_call)) return;
+   /* Keep a monotonic 3-minute suppression window after observed own PTT.
+    * This is a heuristic: remote transmitters not monitored by this client
+    * cannot be distinguished from possible misuse. */
+   gint64 now = g_get_monotonic_time();
+   gint64 last_tx = ptt_button_last_own_tx_us();
+   gboolean recent_tx = last_tx && now >= last_tx && now-last_tx < 180 * G_USEC_PER_SEC;
+   char **tokens = g_strsplit_set(body, " \t\r\n,;:<>!?()[]", -1);
+   gboolean cq = FALSE, own_seen = FALSE;
+   char *other = NULL;
+   for (unsigned i=0; tokens[i]; i++) {
+      if (!*tokens[i]) continue;
+      if (!g_ascii_strcasecmp(tokens[i], "CQ")) cq = TRUE;
+      if (!g_ascii_strcasecmp(tokens[i], decode_highlight_call)) {
+         own_seen = TRUE;
+      } else if (!other && decode_alert_callsign_token(tokens[i]))
+         other = g_ascii_strup(tokens[i], -1);
+   }
+   g_strfreev(tokens);
+   if (!own_seen) { g_free(other); return; }
+   /* Own CQ without recent PTT is urgent. A non-CQ mention of us
+    * with an identifiable other station is treated as an incoming call. */
+   if (cq && recent_tx) { g_free(other); return; }
+   char *title = NULL;
+   int urgency = NOTIFY_URGENCY_NORMAL;
+   if (cq) {
+      title = g_strdup_printf("Unexpected CQ using %s", decode_highlight_call);
+      urgency = NOTIFY_URGENCY_CRITICAL;
+   } else if (other) {
+      title = g_strdup_printf("%s calling %s", other, decode_highlight_call);
+   } else {
+      title = g_strdup_printf("Your callsign heard: %s", decode_highlight_call);
+      if (!recent_tx) urgency = NOTIFY_URGENCY_CRITICAL;
+   }
+   /* Suppress repeated FT8 cycles while allowing distinct callers and
+    * frequencies to generate separate notifications. */
+   char *key = g_strdup_printf("%s/%s/%s/%" G_GUINT64_FORMAT,
+                  cq ? "cq" : "call", decode_highlight_call,
+                  other ? other : "-", (guint64)d->frequency_hz);
+   if (!own_call_alert_seen)
+      own_call_alert_seen=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+   gint64 *previous = g_hash_table_lookup(own_call_alert_seen,key);
+   if (previous && now >= *previous && now-*previous < 120 * G_USEC_PER_SEC) {
+      g_free(key); g_free(other); g_free(title); return;
+   }
+   if (g_hash_table_size(own_call_alert_seen) > 128)
+      g_hash_table_remove_all(own_call_alert_seen);
+   gint64 *seen = g_new(gint64,1);
+   *seen = now;
+   g_hash_table_replace(own_call_alert_seen,key,seen);
+   char *details = d->frequency_hz ?
+      g_strdup_printf("%s on %s at %.6f MHz\\n%s",
+         d->engine, rr_modem_callsign_band(d->frequency_hz) ?
+         rr_modem_callsign_band(d->frequency_hz) : "unknown band",
+         (double)d->frequency_hz / 1e6, body) :
+      g_strdup_printf("%s decode\\n%s",d->engine,body);
+   ui_notify_message(title,details,urgency,urgency==NOTIFY_URGENCY_CRITICAL ? 15000 : 8000);
+   g_free(details); g_free(other); g_free(title);
 }
 
 /* Match watched calls as complete call tokens, never substrings (K1AB must not match K1ABC). The RF dial determines band; audio offset is not part of the
@@ -1657,6 +1736,7 @@ static void decode_received(const rr_event_message_t *message, void *unused) {
    decoder_archive_text_event(d, body);
    gboolean cq = g_ascii_strncasecmp(body, "CQ ", 3) == 0;
    gboolean highlight = decode_has_call(body, decode_highlight_call);
+   if (highlight) decode_alert_own_call(d, body);
    gboolean watched = decode_watch_matches(d, body);
    GtkWidget *row = gtk_list_box_row_new();
    g_object_set_data_full(G_OBJECT(row), "rr-decoded-text", g_strdup(body), g_free);
