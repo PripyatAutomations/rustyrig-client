@@ -4925,6 +4925,34 @@ void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible) {
    panel_temporary_visibility(panel);
    panel_room_visibility(panel);
 }
+void rr_floating_panels_show_in_current_view(const char *const *ids,
+                                              gsize count, gboolean only_here) {
+   if(!ids || !count)return;
+   /* Snapshot changes are driven by the existing panel manager: this
+    * operation adjusts membership, not zoom, position or dock placement. */
+   GtkWidget *page=NULL;
+   for(gsize i=0;i<count;i++) {
+      RRFloatPanel *p=script_panel_by_id(ids[i]);
+      if(!p || p->modal || !p->tabs)continue;
+      page=gtk_notebook_get_nth_page(p->tabs,
+          gtk_notebook_get_current_page(p->tabs));
+      char *view=page?panel_view_name(page):
+          g_strdup(panel_active_view?panel_active_view:"main");
+      panel_view_remember(view);
+      if(only_here) {
+         panel_visibility_mode(p,FALSE);
+         panel_visibility_set_known(p,FALSE);
+      }
+      char *key=panel_view_pref_named(p->id,view);
+      rrclient_database_setting_set(key,"true");
+      g_free(key);
+      g_free(view);
+      /* Explicit bulk-show may revive a hidden/minimized instance. The
+       * ordinary present path owns transient visibility and focus rules. */
+      rr_floating_panel_present(p);
+      panel_visibility_refresh(p);
+   }
+}
 gboolean rr_floating_panel_visible_named(const char *id) {
    RRFloatPanel *p = script_panel_by_id(id);
    return p && !p->explicitly_hidden && !p->minimized && rr_floating_panel_visible_in_view(id) && (gtk_widget_get_visible(p->frame) || p->temporarily_hidden);
