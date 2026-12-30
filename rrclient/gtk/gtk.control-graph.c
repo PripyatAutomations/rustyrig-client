@@ -1293,14 +1293,21 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(coordinates), longitude, FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(box), coordinates, FALSE, FALSE, 4);
       gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      /* Start, Stop and Reset operate on the live scheduler without
+       * dismissing the properties editor. Only Cancel, Remove and the
+       * Apply response close it. Start also applies edited settings. */
+      for (;;) {
       gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
       if (response == GTK_RESPONSE_REJECT) {
          rr_logic_canvas_remove_block(b->id);
+         break;
       } else if (response == GTK_RESPONSE_NO) {
          rr_logic_timer_stop(b->id);
          changed();
+         continue;
       } else if (response == GTK_RESPONSE_APPLY) {
          if(rr_logic_timer_reset(b->id))changed();
+         continue;
       } else if (response == GTK_RESPONSE_ACCEPT || response == GTK_RESPONSE_YES) {
          guint which = (guint)gtk_combo_box_get_active(GTK_COMBO_BOX(mode));
          if (which == 4) {
@@ -1334,6 +1341,11 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
             rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), NULL);
             gtk_widget_destroy(warning);
          }
+         if (response == GTK_RESPONSE_YES)
+            continue;
+         break;
+      }
+      break;
       }
       gtk_widget_destroy(dialog);
       return;
