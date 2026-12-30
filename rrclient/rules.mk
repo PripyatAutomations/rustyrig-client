@@ -264,8 +264,13 @@ gtk_module_objs += gtk/gtk.screensaver.o # Idle screensaver and gmatrix launcher
 gtk_module_objs += gtk/gtk.serial.o
 gtk_module_objs += gtk/gtk.spectrum.o
 gtk_module_objs += gtk/gtk.supervision.o # Independent supervision dialogs
+# Match the C guard to the objects actually linked into this GTK module.
+# The global USE_LIBNOTIFY config macro alone is not authoritative: if it
+# remains defined when the optional object is omitted, dlopen would fail
+# with an unresolved ui_notify_message symbol.
 ifeq (${USE_LIBNOTIFY},true)
 gtk_module_objs += gtk/gtk.notify.o	# Support for libnotify
+notify_cflags := $(shell pkg-config --cflags libnotify)
 notify_ldflags := $(shell pkg-config --libs libnotify)
 endif
 gtk_module_objs += gtk/gtk.ptt-btn.o	# Push To Talk (PTT) button in GUI
@@ -357,6 +362,9 @@ VTE_CFLAGS := $(shell pkg-config --cflags vte-2.91) -DRR_HAVE_VTE=1
 VTE_LIBS := $(shell pkg-config --libs vte-2.91)
 endif
 GTK_CFLAGS := ${GTK_MODULE_CFLAGS} ${VTE_CFLAGS}
+ifeq (${USE_LIBNOTIFY},true)
+GTK_CFLAGS += -DRR_GTK_HAS_LIBNOTIFY=1 ${notify_cflags}
+endif
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
 # The entire graph and schematic renderer is supplied by librustyui-gtk.
