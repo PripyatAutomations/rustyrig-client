@@ -9953,30 +9953,16 @@ static void map_layer_opacity_changed(GtkRange *scale,gpointer user) {
    map_view.layer_opacity[id]=(guint)CLAMP(lround(gtk_range_get_value(scale)),0,100);
    map_layers_apply(&map_view);
 }
-/* Consume wheel events on the slider itself: GTK's default range
- * handler can move by a full page increment (0 to 100 in one notch). */
-static gboolean map_layer_scale_scroll(GtkWidget *widget,
+/* The wheel is navigation within the Layers sidebar, never a value edit.
+ * GTK3 ranges/spin buttons otherwise intercept the event and change values
+ * merely because the pointer happened to cross a control while scrolling.
+ * Forward the event to the shared sidebar scroller and consume it here. */
+static gboolean map_layers_window_scroll(GtkWidget *window,
+   GdkEventScroll *event,gpointer user);
+static gboolean map_layer_control_scroll(GtkWidget *widget,
    GdkEventScroll *event,gpointer unused) {
    (void)unused;
-   double delta;
-   switch(event->direction) {
-   case GDK_SCROLL_UP:delta=-1.;break;
-   case GDK_SCROLL_DOWN:delta=1.;break;
-   case GDK_SCROLL_SMOOTH: {
-      double dx=0.,dy=0.;
-      if(!gdk_event_get_scroll_deltas((GdkEvent *)event,&dx,&dy) ||
-         !isfinite(dy))return FALSE;
-      delta=dy;break;
-   }
-   default:return FALSE;
-   }
-   GtkAdjustment *adj=gtk_range_get_adjustment(GTK_RANGE(widget));
-   const double step=gtk_adjustment_get_step_increment(adj);
-   gtk_range_set_value(GTK_RANGE(widget),
-      CLAMP(gtk_range_get_value(GTK_RANGE(widget))-delta*step,
-         gtk_adjustment_get_lower(adj),
-         gtk_adjustment_get_upper(adj)));
-   return TRUE;
+   return map_layers_window_scroll(widget,event,&map_view);
 }
 /* Empty panel area is not a scroll dead zone: redirect unhandled wheel
  * events to the Layers list. Native scroll handling on the list and
@@ -10592,7 +10578,7 @@ static void map_layers_rebuild(MapView *v) {
       gtk_widget_set_size_request(scale,70,-1);
       gtk_range_set_value(GTK_RANGE(scale),v->layer_opacity[id]);
       g_signal_connect(scale,"scroll-event",
-         G_CALLBACK(map_layer_scale_scroll),NULL);
+         G_CALLBACK(map_layer_control_scroll),NULL);
       g_signal_connect(scale,"value-changed",
          G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(controls),scale,TRUE,TRUE,0);
@@ -10609,6 +10595,8 @@ static void map_layers_rebuild(MapView *v) {
          gtk_widget_set_tooltip_text(refresh,
             "Minimum minutes between upstream requests; provider floor enforced.");
          gtk_widget_set_sensitive(refresh,map_layer_ready(id));
+         g_signal_connect(refresh,"scroll-event",
+            G_CALLBACK(map_layer_control_scroll),NULL);
          g_signal_connect(refresh,"value-changed",
             G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
@@ -10772,6 +10760,8 @@ static void map_layers_rebuild(MapView *v) {
       GtkWidget *spin=gtk_spin_button_new_with_range(
          map_layer_refresh_floor(id),MAP_AURORA_MAX_REFRESH,5);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin),v->layer_refresh_min[id]);
+      g_signal_connect(spin,"scroll-event",
+         G_CALLBACK(map_layer_control_scroll),NULL);
       g_signal_connect(spin,"value-changed",
          G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_end(GTK_BOX(row),spin,FALSE,FALSE,0);
@@ -11374,7 +11364,7 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    gtk_scale_set_value_pos(GTK_SCALE(line_slider),GTK_POS_RIGHT);
    gtk_range_set_value(GTK_RANGE(line_slider),v->spot_line_width);
    g_signal_connect(line_slider,"scroll-event",
-      G_CALLBACK(map_layer_scale_scroll),NULL);
+      G_CALLBACK(map_layer_control_scroll),NULL);
    gtk_widget_set_tooltip_text(line_slider,
       "Line width in logical map units for locally heard paths and APRS trails.");
    g_signal_connect(line_slider,"value-changed",
@@ -11389,7 +11379,7 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    gtk_scale_set_value_pos(GTK_SCALE(marker_slider),GTK_POS_RIGHT);
    gtk_range_set_value(GTK_RANGE(marker_slider),round(v->marker_scale*100.));
    g_signal_connect(marker_slider,"scroll-event",
-      G_CALLBACK(map_layer_scale_scroll),NULL);
+      G_CALLBACK(map_layer_control_scroll),NULL);
    gtk_widget_set_tooltip_text(marker_slider,
       "Scale decoder, APRS, saved-marker and SDR receiver symbols (15–200%).");
    g_signal_connect(marker_slider,"value-changed",
