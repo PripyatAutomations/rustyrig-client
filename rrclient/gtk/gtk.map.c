@@ -9897,6 +9897,33 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
    const int h=gtk_widget_get_allocated_height(widget);
    if(w<1 || h<1)return FALSE;
    const double period=w*v->zoom;
+   /* Match the receiving markers actually drawn on the map. Connected
+    * remote rig sources are not necessarily in the SDR directory. */
+   MapListeningSource sources[32]={0};
+   const guint count=map_listening_sources(v,
+      gtk_audio_routing_snapshot_view(),sources,G_N_ELEMENTS(sources));
+   double listening_nearest=14.*14.;
+   const MapListeningSource *listening=NULL;
+   for(guint i=0;i<count;i++) {
+      double x,y;
+      project(v,sources[i].lon,sources[i].lat,w,h,&x,&y);
+      const double dx=period>0.?remainder(x-px,period):x-px;
+      const double distance=dx*dx+(y-py)*(y-py);
+      if(distance<listening_nearest) {
+         listening_nearest=distance;
+         listening=&sources[i];
+      }
+   }
+   if(listening) {
+      char *summary=g_strdup_printf(
+         "%s (active receiver)\n%s%s%s\n%.5f°, %.5f°",
+         listening->name,listening->profile,
+         listening->room[0]?" / ":"",listening->room,
+         listening->lat,listening->lon);
+      gtk_tooltip_set_text(tip,summary);
+      g_free(summary);
+      return TRUE;
+   }
    if(v->sdr_receivers && v->receivers) {
       double closest=14.*14.;
       const rr_receiver_directory_snapshot_row_t *found=NULL;
