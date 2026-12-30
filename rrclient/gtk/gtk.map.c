@@ -10130,8 +10130,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          listening->name,listening->profile,
          listening->room[0]?" / ":"",listening->room,
          listening->lat,listening->lon);
-      gtk_tooltip_set_text(tip,summary);
-      g_free(summary);
+      gchar *details=map_marker_details_with_receiver(v,summary,
+                                      listening->lat,listening->lon,NULL);
+      gtk_tooltip_set_text(tip,details);
+      g_free(details);g_free(summary);
       return TRUE;
    }
    if(v->sdr_receivers && v->receivers) {
@@ -10157,7 +10159,13 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
             found->name[0]?found->name:"SDR receiver",found->grid,
             found->driver[0]?found->driver:"Unknown",
             connected?"Connected":"Not connected",found->url);
-         gtk_tooltip_set_text(tip,summary);
+         rr_map_bounds_t position={0};
+         if(rr_map_grid_bounds(found->grid,&position)) {
+            gchar *details=map_marker_details_with_receiver(v,summary,
+                                  position.lat,position.lon,NULL);
+            gtk_tooltip_set_text(tip,details);
+            g_free(details);
+         } else gtk_tooltip_set_text(tip,summary);
          g_free(summary);
          return TRUE;
       }
@@ -10173,8 +10181,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          char *summary=g_strdup_printf(
             "NOAA NDBC %s\nSea temperature: %.1f°C (%.1f°F)",
             p->id,p->celsius,p->celsius*1.8+32.);
-         gtk_tooltip_set_text(tip,summary);
-         g_free(summary);
+         gchar *details=map_marker_details_with_receiver(v,summary,
+                                             p->lat,p->lon,NULL);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);g_free(summary);
          return TRUE;
       }
    }
@@ -10193,8 +10203,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          char *summary=g_strdup_printf(
             "Earthquake M %.1f\n%s\nDepth: %.1f km",
             q->magnitude,q->place,q->depth_km);
-         gtk_tooltip_set_text(tip,summary);
-         g_free(summary);
+         gchar *details=map_marker_details_with_receiver(v,summary,
+                                             q->latitude,q->longitude,NULL);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);g_free(summary);
          return TRUE;
       }
    }
@@ -10227,7 +10239,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          char *summary=g_strdup_printf(
             "METAR %s\nTemperature: %s\nWind: %s",
             best->icao,temperature,wind);
-         gtk_tooltip_set_text(tip,summary);
+         gchar *details=map_marker_details_with_receiver(v,summary,
+                                      best->latitude,best->longitude,NULL);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);
          g_free(temperature);g_free(wind);g_free(summary);
          return TRUE;
       }
