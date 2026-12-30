@@ -3549,7 +3549,7 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
       G_CALLBACK(panel_visibility_all_toggled),p);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),all_entry);
    GtkWidget *yes=gtk_menu_item_new_with_label("Select all known tabs");
-   GtkWidget *no=gtk_menu_item_new_with_label("Unselect all except current tab");
+   GtkWidget *no=gtk_menu_item_new_with_label("Unselect others");
    g_object_set_data(G_OBJECT(yes),"rr-visible",GINT_TO_POINTER(1));
    g_signal_connect(yes,"activate",G_CALLBACK(panel_visibility_batch),p);
    g_signal_connect(no,"activate",G_CALLBACK(panel_visibility_batch),p);
