@@ -1023,7 +1023,7 @@ static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
    g_ptr_array_sort(panels,main_panel_compare);
 
    GtkWidget *dialog=gtk_dialog_new_with_buttons(
-       "Show windows in this view",
+       "Panel Visibility",
        GTK_IS_WINDOW(main_window)?GTK_WINDOW(main_window):NULL,
        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
        "_Cancel",GTK_RESPONSE_CANCEL,
@@ -1143,7 +1143,7 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    rr_floating_panel_foreach(main_panel_collect, panels);
    g_ptr_array_sort(panels, main_panel_compare);
    GtkWidget *menu = gtk_menu_new();
-   main_panel_action(menu,"Show multiple windows in this view…",
+   main_panel_action(menu,"Panel Visibility…",
                      main_panel_bulk_open,NULL,NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
                          gtk_separator_menu_item_new());
