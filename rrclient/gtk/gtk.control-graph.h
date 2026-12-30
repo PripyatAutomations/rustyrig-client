@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #ifndef RRCLIENT_GTK_CONTROL_GRAPH_H
 #define RRCLIENT_GTK_CONTROL_GRAPH_H
+/* Common datum for gate DATA jack drawing, hit-testing and wire ends. */
+#define RR_GTK_LOGIC_DATA_PORT_BOTTOM_INSET 22.
 #include <gtk/gtk.h>
 #include <stdbool.h>
 #include <stdint.h>
