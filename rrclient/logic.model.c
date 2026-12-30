@@ -565,6 +565,11 @@ static gboolean logic_timer_pulse_end(gpointer user) {
 static void logic_timer_emit(gate_view_t *b) {
    logic_timer_event(b->id,b->id);
    if(b->timer_output_mode==0)return;
+   /* A repeat interval shorter than the HIGH duration must not postpone
+    * the falling edge indefinitely. While the timed pulse is active,
+    * further firings emit events but do not retrigger the CV expiry. */
+   if(b->timer_output_mode==1 && b->timer_pulse_deadline_us>0)
+      return;
    if(b->timer_pulse_source) {
       g_source_remove(b->timer_pulse_source);
       b->timer_pulse_source=0;
