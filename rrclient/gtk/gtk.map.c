@@ -216,6 +216,8 @@ typedef struct {
    sqlite3 *data[2];
    gboolean enabled[2], grid, cq_only, hide_unlocated, aprs_positions, aprs_trails;
    gboolean layer_visible[MAP_LAYER_COUNT];
+   gboolean layer_hidden[MAP_LAYER_COUNT];
+   GtkWidget *layer_find;
    guint layer_opacity[MAP_LAYER_COUNT], layer_order[MAP_LAYER_COUNT], active_layer;
    guint layer_refresh_min[MAP_LAYER_COUNT]; /* 0: locally computed / event driven */
    rr_map_cache_meta_t cache_meta[MAP_LAYER_COUNT];
@@ -9809,6 +9811,22 @@ static void map_layers_load(MapView *v) {
       g_strfreev(parts);
       g_free(saved);
    }
+   /* Hidden is a sidebar grouping independent of the rendering stack.
+    * Hidden layers always start disabled, including after client restart. */
+   gchar *hidden=rrclient_database_setting_get("map.layers.sidebar.hidden");
+   if(hidden) {
+      gchar **parts=g_strsplit(hidden,",",-1);
+      for(guint i=0;parts[i];i++) {
+         char *end=NULL;
+         guint64 id=g_ascii_strtoull(parts[i],&end,10);
+         if(end!=parts[i] && !*end && id<MAP_LAYER_COUNT) {
+            v->layer_hidden[id]=TRUE;
+            v->layer_visible[id]=FALSE;
+         }
+      }
+      g_strfreev(parts);
+      g_free(hidden);
+   }
    /* On first use, radar/satellite/weather fields are a background:
     * render them before APRS, decoder, SDR and saved-marker overlays.
     * Preserve operator-customized z-order exactly as stored. */
@@ -10488,6 +10506,43 @@ static void map_layer_open_api_keys(GtkButton *button,gpointer user) {
    /* API key state may have changed; rebuild in the same Layers panel. */
    map_layers_rebuild(v);
 }
+static void map_layer_hidden_save(MapView *v) {
+   GString *ids=g_string_new(NULL);
+   for(guint id=0;id<MAP_LAYER_COUNT;id++)
+      if(v->layer_hidden[id])g_string_append_printf(ids,"%u,",id);
+   rrclient_database_setting_set("map.layers.sidebar.hidden",ids->str);
+   g_string_free(ids,TRUE);
+}
+static void map_layer_hide_activate(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   guint id=GPOINTER_TO_UINT(user);
+   if(id>=MAP_LAYER_COUNT)return;
+   map_view.layer_hidden[id]=!map_view.layer_hidden[id];
+   if(map_view.layer_hidden[id])map_view.layer_visible[id]=FALSE;
+   map_layer_hidden_save(&map_view);
+   map_layers_apply(&map_view);
+   map_layers_rebuild(&map_view);
+}
+static gboolean map_layer_row_context(GtkWidget *row,GdkEventButton *event,
+                                      gpointer user) {
+   (void)row;
+   if(event->type!=GDK_BUTTON_PRESS || event->button!=3)return FALSE;
+   guint id=GPOINTER_TO_UINT(user);
+   if(id>=MAP_LAYER_COUNT)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   GtkWidget *item=gtk_menu_item_new_with_label(
+      map_view.layer_hidden[id]?"Show in list":"Hide");
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_signal_connect(item,"activate",G_CALLBACK(map_layer_hide_activate),GUINT_TO_POINTER(id));
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
+static void map_layer_find_changed(GtkEditable *entry,gpointer user) {
+   (void)entry;
+   map_layers_rebuild(user);
+}
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
@@ -10507,10 +10562,29 @@ static void map_layers_rebuild(MapView *v) {
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
    g_list_free(children);
+   const char *find=v->layer_find?gtk_entry_get_text(GTK_ENTRY(v->layer_find)):"";
+   gchar *needle=g_utf8_casefold(find,-1);
+   gboolean hidden_header=FALSE;
+   for(guint pass=0;pass<2;pass++) {
    for(guint position=0;position<MAP_LAYER_COUNT;position++) {
       const guint id=v->layer_order[position];
-      if(id==MAP_KP || id==MAP_XRAY)continue;
+      if(id==MAP_KP || id==MAP_XRAY || v->layer_hidden[id]!=(pass==1))continue;
+      gchar *folded=g_utf8_casefold(map_layer_names[id],-1);
+      gboolean found=!needle || !*needle || strstr(folded,needle)!=NULL;
+      g_free(folded);
+      if(!found)continue;
+      if(pass==1 && !hidden_header) {
+         GtkWidget *divider=gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+         gtk_box_pack_start(GTK_BOX(v->layer_list),divider,FALSE,FALSE,8);
+         GtkWidget *heading=gtk_label_new("— Hidden Layers —");
+         gtk_label_set_xalign(GTK_LABEL(heading),0.);
+         gtk_style_context_add_class(gtk_widget_get_style_context(heading),"dim-label");
+         gtk_box_pack_start(GTK_BOX(v->layer_list),heading,FALSE,FALSE,3);
+         hidden_header=TRUE;
+      }
       GtkWidget *group=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
+      gtk_widget_add_events(group,GDK_BUTTON_PRESS_MASK);
+      g_signal_connect(group,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
       const char *required=map_layer_api_credential(id);
       const gboolean has_key=map_layer_has_key(id);
@@ -10531,7 +10605,7 @@ static void map_layers_rebuild(MapView *v) {
       if(!can_enable)v->layer_visible[id]=FALSE;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),
          can_enable && v->layer_visible[id]);
-      gtk_widget_set_sensitive(check,can_enable);
+      gtk_widget_set_sensitive(check,can_enable && !v->layer_hidden[id]);
       if(!has_key && required)gtk_widget_set_tooltip_text(check,
          "API Key Reqd — configure this provider in API Keys.");
       else if(id==MAP_WUNDERGROUND && !map_wu_has_station())
@@ -10746,6 +10820,8 @@ static void map_layers_rebuild(MapView *v) {
       gtk_box_pack_start(GTK_BOX(v->layer_list),
          gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,0);
    }
+   }
+   g_free(needle);
    GtkWidget *heading=gtk_label_new("Global legend feeds (minimum refresh)");
    gtk_label_set_xalign(GTK_LABEL(heading),0.);
    gtk_label_set_line_wrap(GTK_LABEL(heading),TRUE);
@@ -11277,6 +11353,7 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    v->layers_window=NULL;
    v->layers_scroll=NULL;
    v->layer_list=NULL;
+   v->layer_find=NULL;
    v->alerts_status=NULL;
    v->metar_status=NULL;
    v->quakes_status=NULL;
@@ -11355,6 +11432,12 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    g_signal_connect(close,"clicked",G_CALLBACK(map_layers_sidebar_close),v);
    gtk_box_pack_end(GTK_BOX(header),close,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(panel),header,FALSE,FALSE,0);
+   GtkWidget *find=gtk_search_entry_new();
+   v->layer_find=find;
+   gtk_entry_set_placeholder_text(GTK_ENTRY(find),"Find layers…");
+   gtk_widget_set_tooltip_text(find,"Search visible and hidden layers by name");
+   g_signal_connect(find,"changed",G_CALLBACK(map_layer_find_changed),v);
+   gtk_box_pack_start(GTK_BOX(panel),find,FALSE,FALSE,0);
    GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
    gtk_label_set_xalign(GTK_LABEL(line_label),0.);
    gtk_box_pack_start(GTK_BOX(panel),line_label,FALSE,FALSE,0);
