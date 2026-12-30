@@ -11,6 +11,7 @@ impl=(root/"gtk/gtk.notify.c").read_text()
 # Only the branch that adds gtk.notify.o may enable its callers. The generic
 # build_config.h USE_LIBNOTIFY macro is not a reliable module-link contract.
 assert "gtk_module_objs += gtk/gtk.notify.o" in rules
+assert "Always link the GTK notification provider" in rules
 assert "GTK_CFLAGS += -DRR_GTK_HAS_LIBNOTIFY=1" in rules
 assert 'ifeq (${USE_LIBNOTIFY},true)' in rules
 assert "notify_ldflags" in rules and "${notify_ldflags}" in rules
@@ -21,6 +22,9 @@ assert "#ifdef USE_LIBNOTIFY" not in header
 assert core.count("#ifdef RR_GTK_HAS_LIBNOTIFY") == 2
 assert "#ifdef RR_GTK_HAS_LIBNOTIFY" in header
 assert "bool ui_notify_message(" in impl
+assert "#ifdef RR_GTK_HAS_LIBNOTIFY" in impl
+assert "no-op stub" in rules
+assert "return false;" in impl
 
 print("PASS: GTK libnotify calls only compile with the linked optional object")
 
