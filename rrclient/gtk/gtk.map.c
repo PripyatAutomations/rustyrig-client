@@ -213,6 +213,7 @@ typedef struct {
    GtkWidget *tle_status, *satellite_search, *satellite_pass_status;
    guint satellite_pass_tick, satellite_alert_tick;
    guint64 satellite_selected;
+   GHashTable *satellite_visible_ids; /* guint64 NORAD identifiers */
    GArray *satellite_alerts; /* MapSatelliteAlert; persisted per client. */
    GtkWidget *satellite_alert_rows, *satellite_lead, *satellite_elevation;
    gboolean metar_fetching,metar_stopping;
@@ -2964,6 +2965,189 @@ static void map_satellite_picker_populate(MapView *v) {
    g_object_unref(completion);g_object_unref(store);
 }
 
+/* Visible satellites are an explicit set, independent of the one tracked
+ * for ground tracks and pass alerts. Preserve NORAD IDs across catalog reloads. */
+#define MAP_SAT_VISIBLE_KEY "map.satellite.visible.ids"
+static void map_sat_visible_save(MapView *v) {
+   GString *ids=g_string_new(NULL);
+   if(v->satellite_visible_ids) {
+      GHashTableIter iter;
+      gpointer key;
+      g_hash_table_iter_init(&iter,v->satellite_visible_ids);
+      while(g_hash_table_iter_next(&iter,&key,NULL)) {
+         if(ids->len)g_string_append_c(ids,',');
+         g_string_append_printf(ids,"%"G_GUINT64_FORMAT,*(guint64 *)key);
+      }
+   }
+   rrclient_database_setting_set(MAP_SAT_VISIBLE_KEY,ids->str);
+   g_string_free(ids,TRUE);
+}
+static gboolean map_sat_visible_has(MapView *v,guint64 id) {
+   return v->satellite_visible_ids &&
+          g_hash_table_contains(v->satellite_visible_ids,&id);
+}
+static void map_sat_visible_set(MapView *v,guint64 id,gboolean visible) {
+   if(!v->satellite_visible_ids)return;
+   if(visible) {
+      if(!g_hash_table_contains(v->satellite_visible_ids,&id)) {
+         guint64 *key=g_new(guint64,1);
+         *key=id;
+         g_hash_table_add(v->satellite_visible_ids,key);
+      }
+   } else g_hash_table_remove(v->satellite_visible_ids,&id);
+}
+static void map_satellite_icon(cairo_t *cr,double x,double y,
+                               double scale,gboolean focused) {
+   /* Solar wings + bus + antenna: unmistakable satellite silhouette at
+    * HiDPI and small scale, never one of the six decoder spot polygons. */
+   cairo_save(cr);
+   cairo_translate(cr,x,y);
+   cairo_scale(cr,scale,scale);
+   cairo_set_source_rgba(cr,focused?1.:.52,focused?.78:.84,
+                         focused?.24:1.,focused?1.:.88);
+   cairo_set_line_width(cr,1.15);
+   cairo_new_path(cr);
+   cairo_rectangle(cr,-11.,-4.,7.,8.);
+   cairo_rectangle(cr,4.,-4.,7.,8.);
+   cairo_rectangle(cr,-2.5,-3.,5.,6.);
+   cairo_fill_preserve(cr);
+   cairo_set_source_rgba(cr,.07,.13,.20,.98);
+   cairo_stroke(cr);
+   cairo_new_path(cr);
+   cairo_move_to(cr,-4.,0.);cairo_line_to(cr,4.,0.);
+   cairo_move_to(cr,-7.5,-4.);cairo_line_to(cr,-7.5,4.);
+   cairo_move_to(cr,7.5,-4.);cairo_line_to(cr,7.5,4.);
+   cairo_move_to(cr,0.,-3.);cairo_line_to(cr,2.,-8.);
+   cairo_set_line_width(cr,1.15);
+   cairo_stroke(cr);
+   cairo_restore(cr);
+}
+typedef struct {
+   MapView *view;
+   GtkListStore *store;
+   GtkTreeModel *filtered;
+   GtkWidget *search;
+} MapSatVisibleDialog;
+static gboolean map_sat_visible_filter(GtkTreeModel *model,
+                                        GtkTreeIter *iter,gpointer data) {
+   MapSatVisibleDialog *ui=data;
+   const char *query=gtk_entry_get_text(GTK_ENTRY(ui->search));
+   if(!query || !*query)return TRUE;
+   gchar *name=NULL;
+   gtk_tree_model_get(model,iter,1,&name,-1);
+   gchar *hay=g_utf8_casefold(name?name:"",-1);
+   gchar *needle=g_utf8_casefold(query,-1);
+   gboolean found=hay && needle && strstr(hay,needle)!=NULL;
+   g_free(name);g_free(hay);g_free(needle);
+   return found;
+}
+static void map_sat_visible_search(GtkEditable *entry,gpointer data) {
+   (void)entry;
+   MapSatVisibleDialog *ui=data;
+   gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(ui->filtered));
+}
+static void map_sat_visible_toggle(GtkCellRendererToggle *renderer,
+                                   gchar *path,gpointer data) {
+   (void)renderer;
+   MapSatVisibleDialog *ui=data;
+   GtkTreeIter filtered,child;
+   if(!gtk_tree_model_get_iter_from_string(ui->filtered,&filtered,path))return;
+   gtk_tree_model_filter_convert_iter_to_child_iter(
+       GTK_TREE_MODEL_FILTER(ui->filtered),&child,&filtered);
+   gboolean enabled=FALSE;
+   guint64 id=0;
+   gtk_tree_model_get(GTK_TREE_MODEL(ui->store),&child,0,&enabled,2,&id,-1);
+   gtk_list_store_set(ui->store,&child,0,!enabled,-1);
+   map_sat_visible_set(ui->view,id,!enabled);
+   map_sat_visible_save(ui->view);
+   if(ui->view->canvas)gtk_widget_queue_draw(ui->view->canvas);
+}
+static void map_sat_visible_bulk(GtkButton *button,gpointer data) {
+   MapSatVisibleDialog *ui=data;
+   const gboolean enable=GPOINTER_TO_INT(g_object_get_data(
+                                G_OBJECT(button),"sat-visible-enable"));
+   GtkTreeIter iter;
+   gboolean valid=gtk_tree_model_get_iter_first(GTK_TREE_MODEL(ui->store),&iter);
+   while(valid) {
+      guint64 id=0;
+      gtk_tree_model_get(GTK_TREE_MODEL(ui->store),&iter,2,&id,-1);
+      gtk_list_store_set(ui->store,&iter,0,enable,-1);
+      map_sat_visible_set(ui->view,id,enable);
+      valid=gtk_tree_model_iter_next(GTK_TREE_MODEL(ui->store),&iter);
+   }
+   map_sat_visible_save(ui->view);
+   if(ui->view->canvas)gtk_widget_queue_draw(ui->view->canvas);
+}
+static void map_sat_visible_choose(GtkButton *button,gpointer user) {
+   (void)button;
+   MapView *v=user;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "Visible satellites",NULL,GTK_DIALOG_MODAL,
+      "_Close",GTK_RESPONSE_CLOSE,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog),450,460);
+   GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   MapSatVisibleDialog ui={0};
+   ui.view=v;
+   ui.store=gtk_list_store_new(3,G_TYPE_BOOLEAN,G_TYPE_STRING,G_TYPE_UINT64);
+   ui.search=gtk_search_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(ui.search),
+      "Filter satellite name, group or NORAD ID");
+   gtk_box_pack_start(GTK_BOX(content),ui.search,FALSE,FALSE,4);
+   GHashTable *seen=g_hash_table_new_full(g_int64_hash,g_int64_equal,g_free,NULL);
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
+      GArray *catalog=v->omm_elements[group];
+      if(!catalog)continue;
+      for(guint i=0;i<catalog->len;i++) {
+         const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
+         if(g_hash_table_contains(seen,&sat->norad_id))continue;
+         guint64 *key=g_new(guint64,1);*key=sat->norad_id;
+         g_hash_table_add(seen,key);
+         gchar *label=g_strdup_printf("%s  [%s, %"G_GUINT64_FORMAT"]",
+                   sat->name,map_tle_groups[group],sat->norad_id);
+         GtkTreeIter iter;
+         gtk_list_store_append(ui.store,&iter);
+         gtk_list_store_set(ui.store,&iter,
+             0,map_sat_visible_has(v,sat->norad_id),
+             1,label,2,sat->norad_id,-1);
+         g_free(label);
+      }
+   }
+   g_hash_table_unref(seen);
+   ui.filtered=gtk_tree_model_filter_new(GTK_TREE_MODEL(ui.store),NULL);
+   gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(ui.filtered),
+                                           map_sat_visible_filter,&ui,NULL);
+   g_signal_connect(ui.search,"changed",G_CALLBACK(map_sat_visible_search),&ui);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                  GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   GtkWidget *tree=gtk_tree_view_new_with_model(ui.filtered);
+   GtkCellRenderer *toggle=gtk_cell_renderer_toggle_new();
+   g_signal_connect(toggle,"toggled",G_CALLBACK(map_sat_visible_toggle),&ui);
+   gtk_tree_view_append_column(GTK_TREE_VIEW(tree),
+      gtk_tree_view_column_new_with_attributes("Map",toggle,"active",0,NULL));
+   GtkCellRenderer *name=gtk_cell_renderer_text_new();
+   gtk_tree_view_append_column(GTK_TREE_VIEW(tree),
+      gtk_tree_view_column_new_with_attributes("Satellite / group / NORAD",
+                                               name,"text",1,NULL));
+   gtk_container_add(GTK_CONTAINER(scroll),tree);
+   gtk_box_pack_start(GTK_BOX(content),scroll,TRUE,TRUE,4);
+   GtkWidget *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+   GtkWidget *all=gtk_button_new_with_label("Select all");
+   GtkWidget *none=gtk_button_new_with_label("Select none");
+   g_object_set_data(G_OBJECT(all),"sat-visible-enable",GINT_TO_POINTER(1));
+   g_signal_connect(all,"clicked",G_CALLBACK(map_sat_visible_bulk),&ui);
+   g_signal_connect(none,"clicked",G_CALLBACK(map_sat_visible_bulk),&ui);
+   gtk_box_pack_start(GTK_BOX(actions),all,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(actions),none,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(content),actions,FALSE,FALSE,4);
+   gtk_widget_show_all(dialog);
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+   g_object_unref(ui.filtered);
+   g_object_unref(ui.store);
+}
+
 static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    const MapOmmElement *selected=map_sgp4_find(v,v->satellite_selected);
    const double now=(double)time(NULL);
@@ -3017,24 +3201,20 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
       last_x=x;
    }
    if(started)cairo_stroke(cr);
-   /* Sparse other amateur satellite markers, without text at world zoom. */
-   guint other_count=0;
-   for(guint group=0;group<MAP_SAT_GROUP_COUNT && other_count<48;group++) {
+   /* User-selected catalog subset; never arbitrate by catalog order. */
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       GArray *catalog=v->omm_elements[group];
       if(!catalog)continue;
-      for(guint i=0;i<catalog->len && other_count<48;i++) {
+      for(guint i=0;i<catalog->len;i++) {
          const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
          if(sat->norad_id==v->satellite_selected ||
+            !map_sat_visible_has(v,sat->norad_id) ||
             !map_sgp4_position(sat,now,&lat,&lon,NULL))continue;
          double x,y;
          project(v,lon,lat,w,h,&x,&y);
          if(period>0.)x+=round((w*.5-x)/period)*period;
          if(x<0.||x>w||y<0.||y>h)continue;
-         cairo_new_path(cr);cairo_arc(cr,x,y,
-            2.5*map_marker_draw_scale(v),0.,2.*M_PI);
-         cairo_set_source_rgba(cr,.48,.78,.92,.66);
-         cairo_fill(cr);
-         other_count++;
+         map_satellite_icon(cr,x,y,MAX(.43,map_marker_draw_scale(v)*.65),FALSE);
       }
    }
    /* Restore selected satellite position after traversing catalog. */
@@ -3042,9 +3222,7 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
       double x,y;
       project(v,lon,lat,w,h,&x,&y);
       if(period>0.)x+=round((w*.5-x)/period)*period;
-      cairo_new_path(cr);
-      cairo_arc(cr,x,y,5.5*map_marker_draw_scale(v),0.,2.*M_PI);
-      cairo_set_source_rgba(cr,1.,.74,.22,.97);cairo_fill(cr);
+      map_satellite_icon(cr,x,y,MAX(.7,map_marker_draw_scale(v)),TRUE);
       cairo_set_source_rgba(cr,.99,.98,.89,.98);
       cairo_set_font_size(cr,map_label_font(v,10.));
       cairo_move_to(cr,x+10.,y-8.);
@@ -9185,6 +9363,13 @@ static void map_layers_rebuild(MapView *v) {
                           G_CALLBACK(map_satellite_search_enter),v);
          map_satellite_picker_populate(v);
          gtk_box_pack_start(GTK_BOX(group),entry,FALSE,FALSE,1);
+         GtkWidget *visible=gtk_button_new_with_label("Choose visible satellites…");
+         gtk_widget_set_tooltip_text(visible,
+            "Choose exactly which cached satellites appear on the map; "
+            "the tracked satellite above is always shown.");
+         g_signal_connect(visible,"clicked",
+                          G_CALLBACK(map_sat_visible_choose),v);
+         gtk_box_pack_start(GTK_BOX(group),visible,FALSE,FALSE,1);
          v->satellite_pass_status=gtk_label_new(NULL);
          gtk_label_set_line_wrap(GTK_LABEL(v->satellite_pass_status),TRUE);
          gtk_label_set_xalign(GTK_LABEL(v->satellite_pass_status),0.);
@@ -9436,6 +9621,20 @@ void rr_gtk_map_init(void) {
    v->hide_unlocated = TRUE;
    v->zoom = 1.;
    map_sat_alerts_load(v);
+   v->satellite_visible_ids=g_hash_table_new_full(
+         g_int64_hash,g_int64_equal,g_free,NULL);
+   char *visible_ids=rrclient_database_setting_get(MAP_SAT_VISIBLE_KEY);
+   if(visible_ids) {
+      gchar **tokens=g_strsplit(visible_ids,",",-1);
+      for(guint i=0;tokens[i];i++) {
+         char *end=NULL;
+         guint64 id=g_ascii_strtoull(tokens[i],&end,10);
+         if(end!=tokens[i] && !*end && id>0 && id<1000000000ULL)
+            map_sat_visible_set(v,id,TRUE);
+      }
+      g_strfreev(tokens);
+      g_free(visible_ids);
+   }
    v->satellite_selected=25544; /* ISS; selection is persistent. */
    char *sat_setting=rrclient_database_setting_get("map.satellite.norad");
    if(sat_setting && *sat_setting) {
