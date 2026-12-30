@@ -234,6 +234,39 @@ static char *panel_view_name(GtkWidget *page) {
    }
    return g_strdup("main");
 }
+/* Persist a reversible registry of visited notebook views. Visibility and
+ * geometry keys intentionally use SHA-256 hashes, so they cannot otherwise
+ * be enumerated after a tab or room closes. The registry holds identities,
+ * never GTK widget pointers, and allows editing dormant views. */
+#define PANEL_KNOWN_VIEW_PREFIX "ui.panel.known-view."
+static void panel_view_remember(const char *view) {
+   if(!view || !*view)return;
+   char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,view,-1);
+   char *key=g_strconcat(PANEL_KNOWN_VIEW_PREFIX,hash,NULL);
+   char *saved=rrclient_database_setting_get(key);
+   if(g_strcmp0(saved,view))
+      rrclient_database_setting_set(key,view);
+   g_free(saved);g_free(key);g_free(hash);
+}
+static void panel_known_view_collect(const char *key,const char *value,
+                                      void *user) {
+   (void)key;
+   GPtrArray *views=user;
+   if(value && *value && !strchr(value,'\n'))
+      g_ptr_array_add(views,g_strdup(value));
+}
+static GPtrArray *panel_known_views(void) {
+   GPtrArray *views=g_ptr_array_new_with_free_func(g_free);
+   rrclient_database_setting_foreach_prefix(PANEL_KNOWN_VIEW_PREFIX,
+                                            panel_known_view_collect,views);
+   g_ptr_array_sort(views,(GCompareFunc)g_strcmp0);
+   return views;
+}
+static const char *panel_view_display_name(const char *view) {
+   if(g_str_has_prefix(view,"tab:"))return view+4;
+   if(g_str_has_prefix(view,"room:"))return view+5;
+   return view;
+}
 /* An explicit visibility selection turns the legacy implicit-all rule into
  * an allowlist. The 'all' choice is a template for tabs created later. */
 static char *panel_view_pref_named(const char *id,const char *view) {
@@ -1795,6 +1828,7 @@ void rr_floating_panels_view_changed(GtkWidget *page) {
       panel_view_snapshot(it->data,panel_active_view);
    g_free(panel_active_view);
    panel_active_view = name;
+   panel_view_remember(name);
    for (GList *it = floating_panels; it; it = it->next) {
       RRFloatPanel *panel = it->data;
       if (!panel || panel->modal) {
@@ -3416,9 +3450,20 @@ static void panel_visibility_mode(RRFloatPanel *p,gboolean all) {
    p->all_views=all;
 }
 static void panel_visibility_set_known(RRFloatPanel *p,gboolean selected) {
+   /* Batch operations include the remembered inactive tabs, so the menu
+    * does not silently leave stale visibility selections behind. */
+   GPtrArray *known=panel_known_views();
+   for(guint i=0;i<known->len;i++) {
+      const char *view=g_ptr_array_index(known,i);
+      char *key=panel_view_pref_named(p->id,view);
+      rrclient_database_setting_set(key,selected?"true":"false");
+      g_free(key);
+   }
+   g_ptr_array_unref(known);
    for(gint i=0;i<gtk_notebook_get_n_pages(p->tabs);i++) {
       GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,i);
       char *view=panel_view_name(page);
+      panel_view_remember(view);
       char *key=panel_view_pref_named(p->id,view);
       rrclient_database_setting_set(key,selected?"true":"false");
       g_free(key);g_free(view);
@@ -3499,9 +3544,12 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),yes);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),no);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   GHashTable *active=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    for(gint i=0;i<gtk_notebook_get_n_pages(p->tabs);i++) {
       GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,i);
       char *view=panel_view_name(page);
+      panel_view_remember(view);
+      g_hash_table_add(active,g_strdup(view));
       const char *title=gtk_notebook_get_tab_label_text(p->tabs,page);
       GtkWidget *entry=gtk_check_menu_item_new_with_label(
          title&&*title?title:view);
@@ -3515,6 +3563,32 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
          G_CALLBACK(panel_visibility_tab_toggled),choice);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
    }
+   GPtrArray *known=panel_known_views();
+   gboolean has_inactive=FALSE;
+   for(guint i=0;i<known->len;i++) {
+      const char *view=g_ptr_array_index(known,i);
+      if(g_hash_table_contains(active,view))continue;
+      if(!has_inactive) {
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+                               gtk_separator_menu_item_new());
+         has_inactive=TRUE;
+      }
+      char *label=g_strdup_printf("%s (inactive)",
+                                  panel_view_display_name(view));
+      GtkWidget *entry=gtk_check_menu_item_new_with_label(label);
+      g_free(label);
+      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(entry),
+                                     panel_view_allowed(p,view));
+      PanelViewChoice *choice=g_new0(PanelViewChoice,1);
+      choice->p=p;choice->view=g_strdup(view);
+      g_object_set_data_full(G_OBJECT(entry),"rr-panel-view-choice",
+         choice,panel_view_choice_free);
+      g_signal_connect(entry,"toggled",
+         G_CALLBACK(panel_visibility_tab_toggled),choice);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+   }
+   g_ptr_array_unref(known);
+   g_hash_table_unref(active);
    gtk_widget_show_all(menu);
 }
 static void panel_menu_add_action(RRFloatPanel *p, GtkWidget *box, const char *label, const char *action) {
