@@ -6727,10 +6727,15 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
    gtk_grid_set_row_spacing(GTK_GRID(grid),8);
    gtk_grid_set_column_spacing(GTK_GRID(grid),8);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),grid,TRUE,TRUE,0);
-   const char *titles[]={"Name","Callsign","Maidenhead locator","Latitude","Longitude","Notes"};
    GtkWidget *name=gtk_entry_new(),*call=gtk_entry_new(),*locator=gtk_entry_new();
-   GtkWidget *lat=gtk_spin_button_new_with_range(-90.,90.,.000001);
-   GtkWidget *lon=gtk_spin_button_new_with_range(-180.,180.,.000001);
+   GtkWidget *lat=gtk_entry_new(),*lon=gtk_entry_new();
+   GtkWidget *symbol=gtk_combo_box_text_new();
+   const char *symbols[]={"Pushpin","Dot","Star","Diamond","Flag","Cross"};
+   for(guint i=0;i<G_N_ELEMENTS(symbols);i++)
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(symbol),symbols[i]);
+   gtk_combo_box_set_active(GTK_COMBO_BOX(symbol),(gint)MIN(marker->symbol,5u));
+   gtk_entry_set_placeholder_text(GTK_ENTRY(lat),"e.g. 38.367000");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(lon),"e.g. -81.756000");
    GtkWidget *note=gtk_text_view_new();
    gtk_entry_set_max_length(GTK_ENTRY(name),127);
    gtk_entry_set_max_length(GTK_ENTRY(call),31);
@@ -6738,19 +6743,28 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
    gtk_entry_set_text(GTK_ENTRY(name),marker->name);
    gtk_entry_set_text(GTK_ENTRY(call),marker->callsign);
    gtk_entry_set_text(GTK_ENTRY(locator),marker->grid);
-   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(lat),6);
-   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(lon),6);
-   gtk_spin_button_set_value(GTK_SPIN_BUTTON(lat),marker->lat);
-   gtk_spin_button_set_value(GTK_SPIN_BUTTON(lon),marker->lon);
+   if(isfinite(marker->lat) && marker->lat>=-90. && marker->lat<=90.) {
+      char coordinate[40];
+      g_snprintf(coordinate,sizeof(coordinate),"%.6f",marker->lat);
+      gtk_entry_set_text(GTK_ENTRY(lat),coordinate);
+   }
+   if(isfinite(marker->lon) && marker->lon>=-180. && marker->lon<=180.) {
+      char coordinate[40];
+      g_snprintf(coordinate,sizeof(coordinate),"%.6f",marker->lon);
+      gtk_entry_set_text(GTK_ENTRY(lon),coordinate);
+   }
+   gtk_widget_set_tooltip_text(locator,
+      "Optional Maidenhead grid (2/4/6/8 characters). If supplied, its center is used instead of the coordinate fields.");
    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(note),GTK_WRAP_WORD_CHAR);
    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(note)),marker->note,-1);
-   GtkWidget *inputs[]={name,call,locator,lat,lon,note};
+   GtkWidget *inputs[]={name,call,locator,lat,lon,symbol,note};
+   const char *field_titles[]={"Label","Callsign","Maidenhead grid","Latitude","Longitude","Symbol","Notes"};
    for(guint i=0;i<G_N_ELEMENTS(inputs);i++) {
-      GtkWidget *label=gtk_label_new(titles[i]);
+      GtkWidget *label=gtk_label_new(field_titles[i]);
       gtk_label_set_xalign(GTK_LABEL(label),0.);
       gtk_widget_set_halign(label,GTK_ALIGN_START);
       gtk_grid_attach(GTK_GRID(grid),label,0,(gint)i,1,1);
-      if(i==5) {
+      if(i==6) {
          GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
          gtk_widget_set_size_request(scroll,320,100);
          gtk_container_add(GTK_CONTAINER(scroll),note);
@@ -6772,11 +6786,12 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
    GtkWidget *meta=gtk_label_new(provenance);
    gtk_label_set_xalign(GTK_LABEL(meta),0.);
    gtk_label_set_line_wrap(GTK_LABEL(meta),TRUE);
-   gtk_grid_attach(GTK_GRID(grid),meta,0,6,2,1);
+   gtk_grid_attach(GTK_GRID(grid),meta,0,7,2,1);
    g_free(created);g_free(heard);g_free(provenance);
    gtk_widget_show_all(dlg);
    gboolean saved=FALSE;
-   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT) {
+   for(;;) {
+      if(gtk_dialog_run(GTK_DIALOG(dlg))!=GTK_RESPONSE_ACCEPT)break;
       char *label=g_strdup(gtk_entry_get_text(GTK_ENTRY(name)));
       char *callsign=g_strdup(gtk_entry_get_text(GTK_ENTRY(call)));
       char *square=g_strdup(gtk_entry_get_text(GTK_ENTRY(locator)));
@@ -6786,17 +6801,34 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
       gtk_text_buffer_get_bounds(buf,&first,&last);
       char *memo=gtk_text_buffer_get_text(buf,&first,&last,FALSE);
       rr_map_bounds_t bounds={0};
+      gboolean grid_valid=*square && rr_map_grid_bounds(square,&bounds);
+      const char *latitude=gtk_entry_get_text(GTK_ENTRY(lat));
+      const char *longitude=gtk_entry_get_text(GTK_ENTRY(lon));
+      char *endlat=NULL,*endlon=NULL;
+      double latitude_value=g_ascii_strtod(latitude,&endlat);
+      double longitude_value=g_ascii_strtod(longitude,&endlon);
+      while(endlat && g_ascii_isspace(*endlat))endlat++;
+      while(endlon && g_ascii_isspace(*endlon))endlon++;
+      gboolean coordinates_valid=latitude && *latitude &&
+         longitude && *longitude && endlat!=latitude && endlon!=longitude &&
+         endlat && !*endlat && endlon && !*endlon &&
+         isfinite(latitude_value) && isfinite(longitude_value) &&
+         latitude_value>=-90. && latitude_value<=90. &&
+         longitude_value>=-180. && longitude_value<=180.;
       gboolean valid=!!*label && g_utf8_validate(label,-1,NULL) &&
           g_utf8_validate(memo,-1,NULL) && strlen(memo)<sizeof(marker->note) &&
-          (!*square || rr_map_grid_bounds(square,&bounds));
+          strlen(label)<sizeof(marker->name) &&
+          strlen(square)<sizeof(marker->grid) &&
+          (!*square || grid_valid) && (grid_valid || coordinates_valid);
       if(valid && (!creating || (map_view.user_markers &&
                      map_view.user_markers->len<MAP_USER_MARKER_LIMIT))) {
          g_strlcpy(marker->name,label,sizeof(marker->name));
          g_strlcpy(marker->callsign,callsign,sizeof(marker->callsign));
          g_strlcpy(marker->grid,square,sizeof(marker->grid));
          g_strlcpy(marker->note,memo,sizeof(marker->note));
-         marker->lat=gtk_spin_button_get_value(GTK_SPIN_BUTTON(lat));
-         marker->lon=gtk_spin_button_get_value(GTK_SPIN_BUTTON(lon));
+         marker->lat=grid_valid?bounds.lat:latitude_value;
+         marker->lon=grid_valid?bounds.lon:longitude_value;
+         marker->symbol=(guint)MAX(0,gtk_combo_box_get_active(GTK_COMBO_BOX(symbol)));
          if(creating) {
             MapUserMarker *copy=g_new0(MapUserMarker,1);
             *copy=*marker;
@@ -6812,11 +6844,14 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
       } else {
          GtkWidget *err=gtk_message_dialog_new(GTK_WINDOW(dlg),GTK_DIALOG_MODAL,
             GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
-            "Invalid name, locator, note, or saved-marker limit reached.");
+            "Enter a label and either a valid Maidenhead grid or both "
+            "latitude (-90..90) and longitude (-180..180). "
+            "Check text lengths and the saved-marker limit.");
          gtk_dialog_run(GTK_DIALOG(err));
          gtk_widget_destroy(err);
       }
       g_free(label);g_free(callsign);g_free(square);g_free(memo);
+      if(saved)break;
    }
    gtk_widget_destroy(dlg);
    return saved;
