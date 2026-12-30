@@ -6856,6 +6856,39 @@ static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
    gtk_widget_destroy(dlg);
    return saved;
 }
+/* All Place Marker entry points use the same persistent editor.
+ * The toolbar intentionally supplies no coordinates; a map context menu
+ * supplies the right-click geographic position. */
+typedef struct {
+   gboolean has_location;
+   double lat,lon;
+} MapPlaceMarkerLocation;
+static gboolean map_place_marker_idle(gpointer data) {
+   MapPlaceMarkerLocation *location=data;
+   if(!map_view.user_markers)map_user_markers_load();
+   MapUserMarker marker={0};
+   marker.lat=location->has_location?location->lat:NAN;
+   marker.lon=location->has_location?location->lon:NAN;
+   g_strlcpy(marker.source,"Manual",sizeof(marker.source));
+   gdk_rgba_parse(&marker.color,"#ffcc44");
+   (void)map_saved_marker_edit(&marker,TRUE);
+   return G_SOURCE_REMOVE;
+}
+static void map_place_marker_activate(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   MapPlaceMarkerLocation *location=g_object_get_data(
+      G_OBJECT(item),"map-place-location");
+   MapPlaceMarkerLocation *snapshot=g_new0(MapPlaceMarkerLocation,1);
+   if(location)*snapshot=*location;
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,map_place_marker_idle,
+                   snapshot,g_free);
+}
+static void map_place_marker_button_clicked(GtkButton *button,gpointer unused) {
+   (void)button;(void)unused;
+   MapPlaceMarkerLocation *location=g_new0(MapPlaceMarkerLocation,1);
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,map_place_marker_idle,
+                   location,g_free);
+}
 static void map_saved_marker_edit_clicked(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *uuid=g_object_get_data(G_OBJECT(item),"map-marker-id");
@@ -8577,6 +8610,18 @@ static void map_canvas_menu_add_item(GtkWidget *menu,const char *label,
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
 }
 static void map_canvas_menu_add_actions(GtkWidget *menu,GtkWidget *canvas) {
+   GtkWidget *place=gtk_menu_item_new_with_label("Place Marker…");
+   MapPlaceMarkerLocation *location=g_new0(MapPlaceMarkerLocation,1);
+   /* A right-click captured by any marker/country/measurement menu uses
+    * the same last canvas click. No coordinates leak from toolbar actions. */
+   MapPlaceMarkerLocation *clicked=g_object_get_data(
+      G_OBJECT(canvas),"map-last-context-location");
+   if(clicked)*location=*clicked;
+   g_object_set_data_full(G_OBJECT(place),"map-place-location",
+                          location,g_free);
+   g_signal_connect(place,"activate",
+                    G_CALLBACK(map_place_marker_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),place);
    GtkWidget *layers=g_object_get_data(G_OBJECT(canvas),"map-layers-button");
    GtkWidget *settings=g_object_get_data(G_OBJECT(canvas),"map-settings-button");
    GtkWidget *sidebar=g_object_get_data(G_OBJECT(canvas),"map-decodes-button");
@@ -8584,6 +8629,23 @@ static void map_canvas_menu_add_actions(GtkWidget *menu,GtkWidget *canvas) {
    map_canvas_menu_add_item(menu,"Settings",settings);
    map_canvas_menu_add_item(menu,
       map_view.decodes_visible?"Hide Decode Sidebar":"Show Decode Sidebar",sidebar);
+}
+static gboolean map_place_marker_context_capture(GtkWidget *canvas,
+                                               GdkEventButton *event,
+                                               gpointer unused) {
+   (void)unused;
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      event->type!=GDK_BUTTON_PRESS)return FALSE;
+   const int w=gtk_widget_get_allocated_width(canvas);
+   const int h=gtk_widget_get_allocated_height(canvas);
+   if(w<=0 || h<=0)return FALSE;
+   MapPlaceMarkerLocation *location=g_new0(MapPlaceMarkerLocation,1);
+   map_measure_pixel_to_geo(&map_view,event->x,event->y,w,h,
+                            &location->lat,&location->lon);
+   location->has_location=TRUE;
+   g_object_set_data_full(G_OBJECT(canvas),"map-last-context-location",
+                          location,g_free);
+   return FALSE;
 }
 static gboolean map_prefix_country_context(GtkWidget *widget,
    GdkEventButton *event,gpointer unused) {
@@ -11491,8 +11553,10 @@ void rr_gtk_map_show(void) {
    GtkWidget *options = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
    gtk_container_set_border_width(GTK_CONTAINER(options), 2);
    GtkWidget *lookup = gtk_button_new_with_label("Place Marker");
-   gtk_widget_set_tooltip_text(lookup, "Drop a persistent marker at the Maidenhead grid center and view nearby place details");
-   g_signal_connect(lookup, "clicked", G_CALLBACK(map_lookup_grid_clicked), NULL);
+   gtk_widget_set_tooltip_text(lookup,
+      "Create a persistent marker using a label, symbol and grid or coordinates");
+   g_signal_connect(lookup,"clicked",
+                    G_CALLBACK(map_place_marker_button_clicked),NULL);
    gtk_box_pack_start(GTK_BOX(options), lookup, FALSE, FALSE, 1);
    GtkWidget *history = gtk_button_new_with_label("Spots DB");
    gtk_widget_set_tooltip_text(history, "Configure persistent spots.sqlite3 retention, size, and recent decode history");
@@ -11717,6 +11781,10 @@ void rr_gtk_map_show(void) {
                     G_CALLBACK(map_marker_summary_tooltip), NULL);
    /* Legend hit-testing precedes map actions, but normal clicks still
     * reach receiver/marker handlers and the original pan handler. */
+   /* Capture BEFORE any provider-specific right-click handler consumes
+    * the event, so all canvas context menus can offer Place Marker. */
+   g_signal_connect(v->canvas,"button-press-event",
+                    G_CALLBACK(map_place_marker_context_capture),NULL);
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_scale_press),NULL);
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_measure_press),NULL);
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
