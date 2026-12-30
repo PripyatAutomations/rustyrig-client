@@ -18,6 +18,26 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 persistent panel Visibility menus (implemented / verify)
+
+- **Panel settings and compact `...` > Visibility:** `gtk.floating-panel.c`
+  `45852e07` replaces the auto-dismissing GTK3 native checklist with
+  a GtkPopover containing regular checkboxes and batch buttons.
+  Checkboxes remain editable through repeated clicks; Escape or clicking
+  outside ends the edit. `9a539a61` applies the resulting panel
+  visibility when the popover closes, so hiding the current tab cannot
+  destroy the selector while it is still in use.
+- **Main Panels menu:** `gtk.window.c` `f1f80b88` preserves the nested
+  `Visible in this view` checkbox menu on mouse or keyboard toggles;
+  `55693d01` guards unrelated outside clicks from being mistaken for
+  toggles. Ordinary menu commands still dismiss normally.
+- **Guardrails:** `rrclient/tests/test_gtk_floating_panel.sh`
+  `726f5f49` asserts the durable UI wiring, but has not been executed.
+  **VERIFY:** repeated multi-tab toggles, Select all/Unselect others,
+  hiding the current tab, menu Escape/outside dismissal, normal and
+  compact panel chrome, and the nested main Panels menu. No CI/build
+  run; development branch only.
+
 ## December 30 stable module pins and two-SDK graph bridge (implemented / verify)
 
 - Module lease `rrpb_lease_pins()` now supplies a stable numeric
