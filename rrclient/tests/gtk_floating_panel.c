@@ -115,6 +115,26 @@ int main(int argc, char **argv) {
    g_assert_cmpint(second_width, >, 0);
    g_assert_cmpint(second_height, >, 0);
 
+   /* CV SELECT and every other compact widget retain the shared
+    * overflow menu even while their usual panel header is suppressed. */
+   GtkWidget *compact_handle=gtk_event_box_new();
+   gtk_container_add(GTK_CONTAINER(compact_handle),
+                     gtk_label_new("CV SELECT"));
+   gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(second)),
+                      compact_handle,FALSE,FALSE,0);
+   rr_floating_panel_set_compact(second,compact_handle);
+   gtk_widget_show_all(rr_floating_panel_body(second));
+   drain_events();
+   g_assert_false(gtk_widget_get_visible(second->header));
+   g_assert_nonnull(second->compact_menu_button);
+   g_assert_true(gtk_widget_get_mapped(second->compact_menu_button));
+   g_assert_true(gtk_menu_button_get_popover(
+      GTK_MENU_BUTTON(second->compact_menu_button))==second->menu);
+   rr_floating_panel_set_graph_callback(second,
+      (void (*)(const char *,gpointer))NULL,"control.fixture",NULL);
+   /* An unbound graph action must remain unavailable. */
+   g_assert_false(gtk_widget_get_visible(second->menu_show_graph));
+
    /* Properties requests must coalesce and run only after dispatch. */
    rr_floating_panel_set_properties_callback(first, test_properties, NULL);
    rr_floating_panel_request_properties(first);
