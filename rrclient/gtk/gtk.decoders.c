@@ -347,6 +347,8 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
       gtk_box_pack_start(GTK_BOX(tab->page), tab->sstv_progress, FALSE, FALSE, 3);
       /* SSTV images get the main viewport; retain a compact transcript. */
       gtk_widget_set_vexpand(tab->scroll,FALSE);
+      gtk_box_set_child_packing(GTK_BOX(tab->page),tab->scroll,
+                                FALSE,TRUE,0,GTK_PACK_START);
       gtk_widget_set_size_request(tab->scroll,-1,100);
       GtkWidget *toolbar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
       gtk_box_pack_start(GTK_BOX(toolbar),gtk_label_new("Image size"),
@@ -1017,6 +1019,20 @@ static GtkWidget *sstv_gallery_image(decode_tab_t *tab,GdkPixbuf *pix,
    gtk_box_pack_start(GTK_BOX(column),label,FALSE,FALSE,0);
    gtk_container_add(GTK_CONTAINER(tile),column);
    gtk_flow_box_insert(GTK_FLOW_BOX(tab->sstv_gallery),tile,-1);
+   /* Bounded gallery memory: the independent PNG archive is permanent.
+    * Only evict completed image tiles, never the active SSTV receive. */
+   GList *children=gtk_container_get_children(GTK_CONTAINER(tab->sstv_gallery));
+   if(g_list_length(children)>300) {
+      for(GList *it=children;it && g_list_length(children)>300;it=it->next) {
+         GtkWidget *candidate=it->data;
+         GtkWidget *existing=g_object_get_data(G_OBJECT(candidate),"sstv-image");
+         if(existing!=tab->sstv_image && candidate!=tile) {
+            gtk_widget_destroy(candidate);
+            break;
+         }
+      }
+   }
+   g_list_free(children);
    gtk_widget_show_all(tile);
    return image;
 }
