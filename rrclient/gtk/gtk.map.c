@@ -3086,12 +3086,15 @@ static void map_metar_draw(MapView *v,cairo_t *cr,int width,int height) {
          displayed++;
       }
       if(!wind_only && !temp_only && !v->layer_visible[MAP_LAND_TEMP]) {
+         /* Aerodrome flag: METAR data must not masquerade as FT8. */
+         const double scale=map_marker_draw_scale(v);
          cairo_new_path(cr);
-         cairo_arc(cr,x,y,3.8*map_marker_draw_scale(v),0.,2.*M_PI);
+         cairo_move_to(cr,x-3.*scale,y+5.*scale);
+         cairo_line_to(cr,x-3.*scale,y-5.*scale);
+         cairo_line_to(cr,x+5.*scale,y-3.*scale);
+         cairo_line_to(cr,x-3.*scale,y-1.*scale);
          cairo_set_source_rgba(cr,.09,.68,.86,.87);
-         cairo_fill_preserve(cr);
-         cairo_set_source_rgba(cr,.07,.16,.23,.9);
-         cairo_set_line_width(cr,1.);
+         cairo_set_line_width(cr,1.8*scale);
          cairo_stroke(cr);
       }
       /* METAR wind direction indicates where the wind comes FROM.
@@ -3878,9 +3881,19 @@ static void map_land_temperature_draw(MapView *v,cairo_t *cr,int w,int h) {
          .green=shades[k].green+(shades[k+1].green-shades[k].green)*f,
          .blue=shades[k].blue+(shades[k+1].blue-shades[k].blue)*f,
          .alpha=1.};
+      /* Land station: thermometer with bulb and stem, not FT8 circle. */
       const double radius=MAX(3.5,5.5*map_marker_draw_scale(v));
       cairo_new_path(cr);
-      cairo_arc(cr,x,y,radius,0.,2.*M_PI);
+      cairo_move_to(cr,x,y-radius*1.6);
+      cairo_line_to(cr,x,y+radius*.35);
+      cairo_set_source_rgba(cr,.06,.11,.15,.95);
+      cairo_set_line_width(cr,MAX(3.,radius*.75));
+      cairo_stroke_preserve(cr);
+      map_source(cr,color,.98);
+      cairo_set_line_width(cr,MAX(1.5,radius*.42));
+      cairo_stroke(cr);
+      cairo_new_path(cr);
+      cairo_arc(cr,x,y+radius*.7,radius*.55,0.,2.*M_PI);
       map_source(cr,color,.98);
       cairo_fill_preserve(cr);
       cairo_set_source_rgba(cr,.06,.11,.15,.95);
@@ -4251,7 +4264,13 @@ static void map_pota_draw(MapView *v,cairo_t *cr,int width,int height) {
       if(g_hash_table_contains(occupied,GUINT_TO_POINTER(key)))continue;
       g_hash_table_add(occupied,GUINT_TO_POINTER(key));
       double radius=6.*map_marker_draw_scale(v);
-      cairo_rectangle(cr,x-radius,y-radius,radius*2.,radius*2.);
+      /* Park placard has a rounded canopy; avoid the PSK square. */
+      cairo_new_path(cr);
+      cairo_move_to(cr,x-radius,y+radius);
+      cairo_line_to(cr,x-radius,y-radius*.35);
+      cairo_curve_to(cr,x-radius,y-radius*1.55,x+radius,y-radius*1.55,x+radius,y-radius*.35);
+      cairo_line_to(cr,x+radius,y+radius);
+      cairo_close_path(cr);
       cairo_set_source_rgba(cr,.11,.52,.29,.96);
       cairo_fill_preserve(cr);
       cairo_set_source_rgba(cr,.95,.91,.54,.95);
@@ -4338,16 +4357,16 @@ static void map_quakes_draw(MapView *v,cairo_t *cr,int width,int height) {
       if(x< -30. || x>width+30. || y< -30. || y>height+30.)continue;
       const double r=CLAMP(2.5+MAX(0.,q.magnitude)*1.5,3.,16.)*
                      map_marker_draw_scale(v);
-      /* Seismograph waveform in a diamond frame. Do not reuse the round
-       * decoder/FT8 spot glyph. Keep symbol geometry in logical map units. */
+      /* Quake: exposed seismic trace with vertical rails, not the
+       * diamond reserved for WEFAX/SSTV decodes. */
       cairo_new_path(cr);
-      cairo_move_to(cr,x,y-r);
-      cairo_line_to(cr,x+r,y);
-      cairo_line_to(cr,x,y+r);
-      cairo_line_to(cr,x-r,y);
-      cairo_close_path(cr);
+      cairo_move_to(cr,x-r,y-r*.65);
+      cairo_line_to(cr,x-r,y+r*.65);
+      cairo_move_to(cr,x+r,y-r*.65);
+      cairo_line_to(cr,x+r,y+r*.65);
       cairo_set_source_rgba(cr,.08,.12,.17,.88);
-      cairo_fill_preserve(cr);
+      cairo_set_line_width(cr,MAX(2.,r*.35));
+      cairo_stroke(cr);
       if(q.magnitude>=5.)cairo_set_source_rgba(cr,.99,.36,.30,.96);
       else if(q.magnitude>=3.)cairo_set_source_rgba(cr,1.,.71,.24,.96);
       else cairo_set_source_rgba(cr,.82,.88,.48,.94);
@@ -5536,12 +5555,15 @@ static void map_user_markers_draw(MapView *v, cairo_t *cr, int width, int height
          map_source(cr, m->color, .98);
          cairo_set_line_width(cr,2.*map_marker_draw_scale(v));
          cairo_new_path(cr);
-         cairo_move_to(cr,px,y-10.*map_marker_draw_scale(v));
-         cairo_line_to(cr,px+7.*map_marker_draw_scale(v),y);
-         cairo_line_to(cr,px,y+10.*map_marker_draw_scale(v));
-         cairo_line_to(cr,px-7.*map_marker_draw_scale(v),y);
-         cairo_close_path(cr);
-         cairo_fill_preserve(cr);
+         /* Saved locations are pushpins, never WEFAX/SSTV diamonds. */
+         const double sz=map_marker_draw_scale(v);
+         cairo_arc(cr,px,y-4.*sz,5.*sz,0.,2.*M_PI);
+         cairo_fill(cr);
+         cairo_new_path(cr);
+         cairo_move_to(cr,px,y-1.*sz);
+         cairo_line_to(cr,px,y+10.*sz);
+         cairo_set_line_width(cr,2.5*sz);
+         cairo_stroke(cr);
          cairo_set_source_rgba(cr, 0., 0., 0., .73);
          cairo_set_line_width(cr, 1.);
          cairo_stroke(cr);
