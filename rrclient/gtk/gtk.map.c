@@ -3047,6 +3047,8 @@ static void map_satnogs_status_update(MapView *v) {
       if(v->satnogs_transmitters->len>count)
          g_string_append_printf(msg,"… %u more records\n",
                                   v->satnogs_transmitters->len-count);
+      if(v->satnogs_updated && (gint64)time(NULL)-v->satnogs_updated>86400)
+         g_string_append(msg,"Cached metadata is over 24 hours old.\n");
    }
    gtk_label_set_text(GTK_LABEL(v->satnogs_status),msg->str);
    g_string_free(msg,TRUE);
@@ -3056,7 +3058,7 @@ static void map_satnogs_select(MapView *v) {
    if(v->satnogs_transmitters)g_array_unref(v->satnogs_transmitters);
    v->satnogs_transmitters=NULL;
    v->satnogs_norad=v->satellite_selected;
-   v->satnogs_updated=0;v->satnogs_expires=0;
+   v->satnogs_updated=0;v->satnogs_attempt=0;v->satnogs_expires=0;
    gchar *path=map_satnogs_file(v->satnogs_norad,".json");
    gchar *body=NULL;
    GStatBuf st={0};
