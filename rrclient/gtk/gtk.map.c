@@ -6658,6 +6658,15 @@ static MapUserMarker *map_user_marker_at(GtkWidget *widget, double px, double py
    }
    return found;
 }
+/* Attach previously looked-up callbook details without refreshing QRZ or
+ * running callsign-lookup from a pointer-motion/tooltip callback. */
+static gchar *map_tooltip_with_callbook(const char *summary,const char *call) {
+   gchar *cached=rrclient_callsign_cached_details(call);
+   if(!cached)return g_strdup(summary);
+   gchar *result=g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",summary,cached);
+   g_free(cached);
+   return result;
+}
 static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gboolean keyboard, GtkTooltip *tooltip, gpointer unused) {
    (void)unused;
    if (keyboard) {
@@ -6677,7 +6686,9 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
       m->grid[0]?"Grid / coordinates":"Coordinates",m->lat,m->lon,
       freq,created,heard,m->note[0]?"\nNote: ":"",m->note);
    g_free(created);g_free(heard);
-   gtk_tooltip_set_text(tooltip, body);
+   gchar *details=map_tooltip_with_callbook(body,m->callsign);
+   gtk_tooltip_set_text(tooltip, details);
+   g_free(details);
    g_free(body);
    return TRUE;
 }
@@ -10182,8 +10193,9 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
             "POTA %s · %s\n%s\n%.3f MHz · %s",
             best->call,best->park,best->name,
             best->frequency_khz/1000.,best->mode);
-         gtk_tooltip_set_text(tip,summary);
-         g_free(summary);
+         gchar *details=map_tooltip_with_callbook(summary,best->call);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);g_free(summary);
          return TRUE;
       }
    }
@@ -10231,7 +10243,17 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       found=TRUE;
    }
    sqlite3_finalize(q);
-   if(found)gtk_tooltip_set_text(tip,summary);
+   if(found) {
+      /* Resolve the nearest displayed station's call from its summary
+       * header, never from potentially unrelated decoder text. */
+      const char *end=strchr(summary,' ');
+      if(end && end>summary && end-summary<=24) {
+         gchar *call=g_strndup(summary,(gsize)(end-summary));
+         gchar *details=map_tooltip_with_callbook(summary,call);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);g_free(call);
+      } else gtk_tooltip_set_text(tip,summary);
+   }
    g_free(summary);
    return found;
 }
