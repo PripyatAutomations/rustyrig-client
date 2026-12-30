@@ -5195,8 +5195,6 @@ static void server_audio_view_build(server_audio_view_t *v) {
               audio_remote_trunk_observe(addon->id):NULL;
          const guint8 peer_led=peer_state?peer_state->led:0u;
          rr_remote_audio_profile_t audio_profile={0};
-         if(remote_pair)
-            (void)rr_remote_audio_profile_from_trunk(addon,&audio_profile);
          const gboolean profile_valid=!remote_pair ||
             rr_remote_audio_profile_from_trunk(addon,&audio_profile);
          const gboolean media_selected=remote_pair && profile_valid &&
