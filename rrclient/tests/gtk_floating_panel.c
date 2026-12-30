@@ -640,7 +640,32 @@ int main(int argc, char **argv) {
    g_assert_false(panel_view_allowed(shared,"tab:View B"));
    panel_visibility_mode(shared,TRUE);
    g_assert_true(panel_view_allowed(shared,"tab:future-new-view"));
+   /* The All tabs default must not ignore an individual tab exclusion. */
+   g_assert_false(panel_view_allowed(shared,"tab:View B"));
+   rrclient_database_setting_set(view_key=panel_view_pref_named(
+      shared->id,"tab:View A"),"false");
+   g_free(view_key);
+   g_assert_false(panel_view_allowed(shared,"tab:View A"));
+   g_assert_true(panel_view_allowed(shared,"tab:future-new-view"));
+   /* Simulate the Visibility > All checkbox explicitly selecting every
+    * known tab again, without dropping the template for future pages. */
+   panel_visibility_set_known(shared,TRUE);
+   g_assert_true(panel_view_allowed(shared,"tab:View A"));
+   g_assert_true(panel_view_allowed(shared,"tab:View B"));
    rr_floating_panel_destroy(shared);
+
+   /* Regression: creating the Volume dialog does not present it.
+    * Switching to another page must never present it implicitly. */
+   RRFloatPanel *volume_fixture=rr_floating_panel_new(GTK_OVERLAY(overlay),
+        GTK_NOTEBOOK(tabs),"fixture-unopened-volume","Volume");
+   g_assert_nonnull(volume_fixture);
+   gtk_widget_hide(volume_fixture->frame);
+   g_assert_false(volume_fixture->ever_shown);
+   rr_floating_panels_view_changed(view_a);
+   rr_floating_panels_view_changed(view_b);
+   g_assert_false(gtk_widget_get_visible(volume_fixture->frame));
+   g_assert_false(volume_fixture->ever_shown);
+   rr_floating_panel_destroy(volume_fixture);
    gtk_widget_destroy(window);
 
    return 0;
