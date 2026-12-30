@@ -996,6 +996,26 @@ static void main_panel_bulk_set_all(GtkButton *button,gpointer data) {
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
           g_ptr_array_index(checks,i)),active);
 }
+static void main_panel_bulk_selection_changed(GtkToggleButton *button,
+                                              gpointer user) {
+   (void)button;
+   GtkWidget *dialog=user;
+   GPtrArray *checks=g_object_get_data(G_OBJECT(dialog),"rr-bulk-checks");
+   guint count=0;
+   for(guint i=0;checks && i<checks->len;i++)
+      count+=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(
+          g_ptr_array_index(checks,i)))!=FALSE;
+   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(
+       GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT),count>0);
+   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(
+       GTK_DIALOG(dialog),GTK_RESPONSE_APPLY),count>0);
+   GtkWidget *status=g_object_get_data(G_OBJECT(dialog),"rr-bulk-status");
+   if(status) {
+      char *text=g_strdup_printf("%u selected",count);
+      gtk_label_set_text(GTK_LABEL(status),text);
+      g_free(text);
+   }
+}
 static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    GPtrArray *panels=g_ptr_array_new_with_free_func(main_panel_entry_free);
@@ -1021,6 +1041,7 @@ static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
    gtk_box_pack_start(GTK_BOX(area),hint,FALSE,FALSE,0);
 
    GPtrArray *checks=g_ptr_array_new();
+   g_object_set_data(G_OBJECT(dialog),"rr-bulk-checks",checks);
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
                                   GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
@@ -1044,6 +1065,8 @@ static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
       gtk_widget_set_tooltip_text(check,panel->id);
       gtk_box_pack_start(GTK_BOX(list),check,FALSE,FALSE,0);
       g_ptr_array_add(checks,check);
+      g_signal_connect(check,"toggled",
+          G_CALLBACK(main_panel_bulk_selection_changed),dialog);
    }
    if(!panels->len) {
       GtkWidget *empty=gtk_label_new(
@@ -1059,12 +1082,14 @@ static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
       g_signal_connect(none,"clicked",G_CALLBACK(main_panel_bulk_set_all),checks);
       gtk_box_pack_start(GTK_BOX(actions),all,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(actions),none,FALSE,FALSE,0);
+      GtkWidget *count=gtk_label_new("0 selected");
+      gtk_widget_set_hexpand(count,TRUE);
+      gtk_label_set_xalign(GTK_LABEL(count),1);
+      g_object_set_data(G_OBJECT(dialog),"rr-bulk-status",count);
+      gtk_box_pack_end(GTK_BOX(actions),count,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(area),actions,FALSE,FALSE,0);
    }
-   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(
-       GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT),panels->len!=0);
-   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(
-       GTK_DIALOG(dialog),GTK_RESPONSE_APPLY),panels->len!=0);
+   main_panel_bulk_selection_changed(NULL,dialog);
    gtk_widget_show_all(dialog);
 
    const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
