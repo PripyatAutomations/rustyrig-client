@@ -505,7 +505,7 @@ static gchar *rr_gtk_compound_native_lv2_describe(const char *uri) {
       if(!path || !g_file_test(path,G_FILE_TEST_IS_EXECUTABLE)) {
          g_free(path);continue;
       }
-      gchar *argv[]={path,"--describe",(gchar *)uri,NULL};
+      gchar *argv[]={path,(gchar *)"--describe",(gchar *)uri,NULL};
       gchar *out=NULL,*err=NULL;
       gint status=0;GError *error=NULL;
       gboolean ran=g_spawn_sync(NULL,argv,NULL,0,NULL,NULL,
@@ -536,7 +536,7 @@ static gchar *rr_gtk_compound_choose_native_lv2(
       if(!found || !g_file_test(found,G_FILE_TEST_IS_EXECUTABLE)) {
          g_free(found);continue;
       }
-      gchar *argv[]={found,"--list",NULL};
+      gchar *argv[]={found,(gchar *)"--list",NULL};
       gchar *out=NULL,*err=NULL;
       int status=0;
       GError *error=NULL;
