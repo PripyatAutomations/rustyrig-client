@@ -815,6 +815,14 @@ gboolean rr_logic_timer_output_configure(const char *id, guint mode,
    b->timer_pulse_ms=pulse_ms;
    b->timer_pulse_deadline_us=0;
    b->timer_solar_deadline_us[0]=b->timer_solar_deadline_us[1]=0;
+   if(b->timer_mode>=4) {
+      for(unsigned edge=0;edge<2;edge++) {
+         char pin[RR_CONTROL_NAME_LEN];
+         g_snprintf(pin,sizeof(pin),"%s.%s",id,
+            edge==0 ? "dusk" : "dawn");
+         logic_timer_source_set(pin,true,false);
+      }
+   }
    if(b->timer_mode!=0)logic_timer_signal(id,false);
    rr_logic_save();
    return TRUE;
