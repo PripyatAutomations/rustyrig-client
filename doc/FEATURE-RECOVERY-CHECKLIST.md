@@ -18,6 +18,13 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 resizable Layers sidebar in Map tab (implemented / verify)
+
+- `rrclient/gtk/gtk.map.c` `0a53954b`: replaces the transient Layers GtkPopover with a persistent left-hand GtkPaned sidebar within the map tab. It shares the map pane with the existing right-hand Recent Decodes splitter; lists/opacity/ordering/refresh/marker controls remain functional. The scrolling layers list now grows to available height; no fixed popover geometry.
+- The Layers button is now the **first** map toolbar control and a synchronized toggle, and `423bfbc0` adds an in-sidebar close button. Canvas right-click Layers action reuses the same toolbar toggle.
+- `map.layers.sidebar.visible` and `map.layers.sidebar.width` persist visibility and last drag-adjusted width; default is open at 335 GTK logical pixels, with a 180-pixel minimum and reasonable space for the map. Existing per-layer preferences unchanged.
+- `rrclient/tests/test_map_canvas_menu.py` `0ee17f48` and `5edc8db6` replace stale popover expectations with sidebar/persistence/toggle regression guards. **No builds/tests/CI run.** Tester: verify draggable divider, small/large/HiDPI map windows, continuous overlay changes, context-menu toggle, page reopen and restored width. `main` untouched.
+
 ## December 30 arbitrary Place Marker from map canvas/toolbar (implemented / verify)
 
 - `rrclient/gtk/gtk.map.c` `cde03395`: persisted `MapUserMarker.symbol` selector (pushpin, dot, star, diamond, flag, cross), backward-compatible default pushpin for existing `map.user-markers.v1` records, dedicated Cairo shapes sharing existing marker labels/colors/visibility.
