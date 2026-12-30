@@ -774,6 +774,7 @@ static void routing_compound_open_action(GtkMenuItem *item,gpointer unused) {
       (void)routing_compound_open_page(shape.outside ?
                       shape.compound_page_id : shape.peer_page_id);
 }
+static double routing_pin_radius(void);
 static gboolean routing_trunk_pin_hit(double x, double y, char id[64], char pin[16]) {
    routing_trunks_ensure();
    if (!routing_trunk_graph) return FALSE;
