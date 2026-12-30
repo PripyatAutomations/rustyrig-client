@@ -18734,6 +18734,9 @@ static rr_control_result_t switch_configure(void *owner,const char *id,
       rr_control_result_t status=rr_block_property_validate(&descriptor,type,&value);
       if(status!=RR_CONTROL_OK) return status;
       if(type==VAL_STR) {
+         if(!strcmp(key,"title") &&
+            (strlen(value.s)>=sizeof(control->title)||strpbrk(value.s,"\r\n")))
+            return RR_CONTROL_INVALID;
          if(!strcmp(key,"label") &&
             (strlen(value.s)>=sizeof(control->label)||strpbrk(value.s,"\r\n")))
             return RR_CONTROL_INVALID;
