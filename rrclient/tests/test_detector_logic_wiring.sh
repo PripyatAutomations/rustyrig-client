@@ -15,6 +15,11 @@ grep -Fq 'return routing_onair_source_on_page(out);' "$src"
 # Input-first gestures use the same shared typed output hit callback.
 grep -Fq 'routing_detector_boolean_hit(x,y,out,NULL,NULL)' "$src"
 grep -Fq 'rr_logic_canvas_set_external_output_hit(routing_logic_external_output_hit)' "$src"
+# Saved logical wiring uses the exact visible Boolean detector port center.
+grep -Fq "if (info.kind == 'Y' || info.kind == 'V')" "$src"
+grep -Fq 'ports[p].signal!=RR_GTK_GRAPH_SIGNAL_BOOLEAN)continue;' "$src"
+grep -Fq '*x=routing_node_x(n)+ports[p].x;' "$src"
+grep -Fq '*y=routing_node_y(n)+ports[p].y;' "$src"
 # No generic utility block fallback in reverse-drag source selection.
 sed -n '/^static gboolean routing_logic_output_at(/,/^static gboolean routing_logic_bind_external(/p' "$src" |
    grep -Fq 'routing_detector_boolean_hit'
