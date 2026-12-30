@@ -23,5 +23,20 @@ int main(void) {
    assert(rr_map_provider_refresh_seconds(RR_MAP_LAYER_MAIDENHEAD, 99) == 0);
    assert(rr_map_provider_get(RR_MAP_LAYER_GREYLINE)->adapter_implemented);
    assert(!rr_map_provider_get(RR_MAP_LAYER_GLOTEC)->adapter_implemented);
+   assert(!rr_map_provider_get(RR_MAP_LAYER_REPEATERS)->adapter_implemented);
+   assert(rr_map_provider_get(RR_MAP_LAYER_POTA_SOTA)->adapter_implemented);
+   assert(rr_map_provider_refresh_seconds(RR_MAP_LAYER_POTA_SOTA,1)==300);
+   assert(rr_map_provider_get(RR_MAP_LAYER_PSKREPORTER)->adapter_implemented);
+   assert(rr_map_provider_refresh_seconds(RR_MAP_LAYER_PSKREPORTER,1)==300);
+   const rr_map_provider_id_t nasa[]={
+      RR_MAP_LAYER_EONET_OTHER,RR_MAP_LAYER_EONET_FIRES,
+      RR_MAP_LAYER_EONET_VOLCANOES,RR_MAP_LAYER_EONET_STORMS,
+      RR_MAP_LAYER_EONET_FLOODS,RR_MAP_LAYER_EONET_LANDSLIDES
+   };
+   for(size_t i=0;i<sizeof(nasa)/sizeof(nasa[0]);i++) {
+      const rr_map_provider_desc_t *p=rr_map_provider_get(nasa[i]);
+      assert(p && p->adapter_implemented && !p->requires_credentials);
+      assert(p->refresh_seconds==3600 && p->minimum_seconds==900);
+   }
    return 0;
 }
