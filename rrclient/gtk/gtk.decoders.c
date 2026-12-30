@@ -54,7 +54,8 @@ typedef struct {
    GdkPixbuf *wefax_pix, *wefax_full;
    guint wefax_rows;
    decode_image_origin_t wefax_origin;
-   GtkWidget *sstv_image;
+   GtkWidget *sstv_image, *sstv_gallery, *sstv_zoom;
+   guint sstv_thumbnail_width;
    GtkWidget *time_clock, *time_station, *time_status, *time_detail;
    GtkWidget *time_progress, *time_sync, *time_system_sync, *time_system_relinquish, *time_system_status;
    GSubprocess *time_authorizer;
@@ -870,7 +871,66 @@ static void decode_hell_column(decode_tab_t *tab, const char *payload) {
    gtk_widget_queue_draw(tab->hell_image);
 }
 
-/* SSTV uses the same GTK image-row/scrollback widget as WEFAX, but its
+/* Completed SSTV thumbnails retain their raw pixel buffer on the widget,
+ * allowing non-destructive resize without touching the PNG archive. */
+static guint sstv_tile_width(const decode_tab_t *tab) {
+   return tab->sstv_thumbnail_width ? tab->sstv_thumbnail_width : 240;
+}
+static void sstv_tile_render(GtkWidget *image,guint width) {
+   GdkPixbuf *raw=g_object_get_data(G_OBJECT(image),"sstv-raw");
+   if(!raw)return;
+   gint w=gdk_pixbuf_get_width(raw),h=gdk_pixbuf_get_height(raw);
+   if(w<=0 || h<=0)return;
+   gint scaled_w=MIN((gint)width,w*4);
+   gint scaled_h=MAX(1,(gint)round((double)scaled_w*h/w));
+   GdkPixbuf *scaled=gdk_pixbuf_scale_simple(raw,scaled_w,scaled_h,
+                                              GDK_INTERP_BILINEAR);
+   if(scaled) {
+      gtk_image_set_from_pixbuf(GTK_IMAGE(image),scaled);
+      g_object_unref(scaled);
+   }
+}
+static void sstv_zoom_changed(GtkRange *range,gpointer user) {
+   decode_tab_t *tab=user;
+   if(!tab->sstv_gallery)return;
+   tab->sstv_thumbnail_width=(guint)gtk_range_get_value(range);
+   GList *children=gtk_container_get_children(GTK_CONTAINER(tab->sstv_gallery));
+   for(GList *it=children;it;it=it->next) {
+      GtkWidget *image=g_object_get_data(G_OBJECT(it->data),"sstv-image");
+      if(image)sstv_tile_render(image,sstv_tile_width(tab));
+   }
+   g_list_free(children);
+}
+static void sstv_clear_clicked(GtkButton *button,gpointer user) {
+   (void)button;
+   decode_tab_t *tab=user;
+   if(!tab->sstv_gallery)return;
+   GList *children=gtk_container_get_children(GTK_CONTAINER(tab->sstv_gallery));
+   for(GList *it=children;it;it=it->next) {
+      GtkWidget *image=g_object_get_data(G_OBJECT(it->data),"sstv-image");
+      if(image==tab->sstv_image)tab->sstv_image=NULL;
+      gtk_widget_destroy(GTK_WIDGET(it->data));
+   }
+   g_list_free(children);
+}
+static GtkWidget *sstv_gallery_image(decode_tab_t *tab,GdkPixbuf *pix,
+                                    const char *title) {
+   if(!tab->sstv_gallery)return NULL;
+   GtkWidget *tile=gtk_flow_box_child_new();
+   GtkWidget *column=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+   GtkWidget *label=gtk_label_new(title);
+   gtk_label_set_ellipsize(GTK_LABEL(label),PANGO_ELLIPSIZE_END);
+   gtk_label_set_max_width_chars(GTK_LABEL(label),35);
+   GtkWidget *image=gtk_image_new_from_pixbuf(pix);
+   g_object_set_data(G_OBJECT(tile),"sstv-image",image);
+   gtk_box_pack_start(GTK_BOX(column),image,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(column),label,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(tile),column);
+   gtk_flow_box_insert(GTK_FLOW_BOX(tab->sstv_gallery),tile,-1);
+   gtk_widget_show_all(tile);
+   return image;
+}
+/* SSTV image rows now have their own scalable FlowBox gallery. Its
  * fragments contain RGB triples rather than grayscale samples. */
 static void decode_sstv_begin(decode_tab_t *tab, const char *payload) {
    unsigned long id = 0;
@@ -891,7 +951,7 @@ static void decode_sstv_begin(decode_tab_t *tab, const char *payload) {
    }
    gdk_pixbuf_fill(pix, 0x000000ff);
    gchar *label = g_strdup_printf("SSTV %s / VIS %u — RGB", mode, vis);
-   tab->sstv_image = decode_picture_pixbuf(tab, pix, label);
+   tab->sstv_image = sstv_gallery_image(tab, pix, label);
    g_free(label);
    if (!tab->sstv_image) {
       g_object_unref(pix);
