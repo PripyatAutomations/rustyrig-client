@@ -29,6 +29,9 @@ typedef struct {
    gint timer_on_offset_seconds, timer_off_offset_seconds;
    gboolean timer_solar_level; /* Running ON/OFF state, never persisted as permission. */
    guint timer_ms;
+   /* 0 = one event; otherwise duration of HIGH in milliseconds. */
+   guint timer_pulse_ms;
+   guint timer_solar_pulse_source[2]; /* Ephemeral dusk/dawn expirations. */
    guint timer_seconds_of_day;
    guint timer_source; /* Ephemeral GLib source; never persisted. */
    guint timer_pulse_source;
@@ -89,6 +92,7 @@ gate_view_t *rr_logic_add_slew(void);
 gboolean rr_logic_slew_timings(const char *id,double rise_ms,double fall_ms);
 
 gboolean rr_logic_timer_configure(const char *id, unsigned mode, guint milliseconds, unsigned seconds_of_day);
+gboolean rr_logic_timer_pulse_width(const char *id, guint pulse_ms);
 gboolean rr_logic_timer_start(const char *id);
 gboolean rr_logic_timer_solar_edge(const char *id, gboolean dawn);
 gboolean rr_logic_timer_solar_pair(const char *id, unsigned on_event, gint on_offset_seconds, unsigned off_event, gint off_offset_seconds);
