@@ -7176,7 +7176,13 @@ static gboolean routing_logic_output_at(double x, double y, char out[64],
        hypot(x - ptt_x - 150., y - ptt_y - 35.) <= radius) {
       g_strlcpy(out, RRCLIENT_ROUTING_PTT_LOCAL, 64);
    } else if (!routing_compact_cv_hit(x, y, out) && !rr_logic_canvas_output_at(x, y, out, 64)) {
-      /* Modem and utility control pins are outside the logic canvas. */
+      /* Utility DETECT/COS must resolve an actual Boolean descriptor.
+       * The old generic position guess could accept a non-Boolean
+       * utility output during reverse drag. Preserve its exact socket
+       * center for the wire preview and commit. */
+      if (routing_detector_boolean_hit(x, y, out, px, py))
+         return routing_onair_source_on_page(out);
+      /* Modem PTT remains a separate, explicitly typed source. */
       for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
          unsigned slot = 0;
@@ -7184,8 +7190,6 @@ static gboolean routing_logic_output_at(double x, double y, char out[64],
          if (sscanf(node->id, "modem%u.tx%c", &slot, &tail) == 1 &&
              slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
             g_snprintf(id, sizeof(id), "modem%u.ptt", slot);
-         } else if (g_str_has_prefix(node->id, "proc.utility.")) {
-            g_strlcpy(id, node->id, sizeof(id));
          } else {
             continue;
          }
