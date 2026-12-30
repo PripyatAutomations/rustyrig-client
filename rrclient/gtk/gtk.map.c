@@ -6953,6 +6953,23 @@ static gboolean map_legend_hit(MapView *v,int w,int h,double px,double py) {
       px>=x && py>=y && px<x+MAP_LEGEND_WIDTH && py<y+MAP_LEGEND_HEIGHT;
 }
 static void map_legend_save(MapView *v);
+/* The lower-left scale owns these controls, independent of toolbar DPI.
+ * Keep its hit rectangle identical to its Cairo-drawn background. */
+static double map_scale_x(MapView *v,int w,int h) {
+   double lx=0.,ly=0.;
+   return v->legend_visible && map_legend_rect(v,w,h,&lx,&ly) &&
+          lx<265. && ly+MAP_LEGEND_HEIGHT>h-60. && w>=490 ?
+          270. : 17.;
+}
+static gboolean map_scale_control_hit(MapView *v,int w,int h,
+                                      double px,double py,int *which) {
+   if(w<260 || h<75)return FALSE;
+   const double x=map_scale_x(v,w,h)+2.;
+   const double y=h-19.-67.;
+   if(px<x || py<y || px>=x+100. || py>=y+28.)return FALSE;
+   *which=(int)((px-x)/33.333333);
+   return TRUE;
+}
 static void map_draw_scale(MapView *v, cairo_t *cr, int w, int h) {
    if (w < 130 || h < 75 || v->zoom <= 0.) {
       return;
@@ -6991,9 +7008,22 @@ static void map_draw_scale(MapView *v, cairo_t *cr, int w, int h) {
    cairo_text_extents_t label_extents;
    cairo_text_extents(cr,label,&label_extents);
    cairo_set_source_rgba(cr, 0., 0., 0., .68);
-   cairo_rectangle(cr, x - 8., base - 32.,
-      MAX(pixels + 25.,label_extents.x_advance + 22.),43.);
+   cairo_rectangle(cr, x - 8., base - 76.,
+      MAX(MAX(pixels + 25.,label_extents.x_advance + 22.),114.),87.);
    cairo_fill(cr);
+   /* Three compact scale-owned actions: minus, plus, locate active SDR.
+    * Draw in logical pixels, no theme-dependent oversized toolbar buttons. */
+   const char *symbols[]={"−","+","⌖"};
+   cairo_set_font_size(cr,17.);
+   for(int i=0;i<3;i++) {
+      const double bx=x+2.+i*33.333333,by=base-67.;
+      cairo_set_source_rgba(cr,.28,.36,.42,.82);
+      cairo_rectangle(cr,bx,by,32.,28.);
+      cairo_fill(cr);
+      cairo_set_source_rgba(cr,.94,.97,1.,1.);
+      cairo_move_to(cr,bx+10.,by+20.);
+      cairo_show_text(cr,symbols[i]);
+   }
    cairo_set_source_rgb(cr, 1., 1., 1.);
    cairo_set_line_width(cr, 2.);
    cairo_move_to(cr, x, base - 8.);
@@ -7579,6 +7609,32 @@ static gboolean map_zoom_at(GtkWidget *widget, double x, double y, double factor
    v->zoom = new_zoom;
    map_normalize_pan(v,w,h);
    gtk_widget_queue_draw(widget);
+   return TRUE;
+}
+static void map_zoom_to_receiver(MapView *v) {
+   double lat,lon;
+   if(!map_follow_position(v,&lat,&lon))return;
+   v->manual_pan=TRUE; /* one-shot locate; do not silently enable Follow */
+   v->center_lat=lat;
+   v->center_lon=lon;
+   v->center_pending=TRUE;
+   v->zoom=MAX(v->zoom,4.);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static gboolean map_scale_press(GtkWidget *widget,GdkEventButton *event,
+                                gpointer unused) {
+   (void)unused;
+   if(event->button!=GDK_BUTTON_PRIMARY || event->type!=GDK_BUTTON_PRESS)
+      return FALSE;
+   MapView *v=&map_view;
+   int part=-1;
+   if(!map_scale_control_hit(v,gtk_widget_get_allocated_width(widget),
+       gtk_widget_get_allocated_height(widget),event->x,event->y,&part))
+      return FALSE;
+   if(part==2)map_zoom_to_receiver(v);
+   else (void)map_zoom_at(widget,gtk_widget_get_allocated_width(widget)/2.,
+      gtk_widget_get_allocated_height(widget)/2.,
+      part==1?1.25:1./1.25);
    return TRUE;
 }
 static void map_zoom_button_clicked(GtkButton *button, gpointer user) {
@@ -11155,17 +11211,6 @@ void rr_gtk_map_show(void) {
    g_signal_connect(clear_decodes, "clicked",
                     G_CALLBACK(map_clear_decodes_clicked), v);
    gtk_box_pack_start(GTK_BOX(options), clear_decodes, FALSE, FALSE, 1);
-   /* Compact center-anchored zoom buttons; wheel zoom remains pointer-anchored. */
-   GtkWidget *zoom_out = gtk_button_new_with_label("−");
-   gtk_widget_set_tooltip_text(zoom_out, "Zoom out");
-   g_signal_connect(zoom_out, "clicked", G_CALLBACK(map_zoom_button_clicked), v);
-   gtk_box_pack_start(GTK_BOX(options), zoom_out, FALSE, FALSE, 0);
-   GtkWidget *zoom_in = gtk_button_new_with_label("+");
-   g_object_set_data(G_OBJECT(zoom_in), "map-zoom-in", GINT_TO_POINTER(1));
-   gtk_widget_set_tooltip_text(zoom_in, "Zoom in");
-   g_signal_connect(zoom_in, "clicked", G_CALLBACK(map_zoom_button_clicked), v);
-   gtk_box_pack_start(GTK_BOX(options), zoom_in, FALSE, FALSE, 0);
-
    GtkWidget *follow_combo=gtk_combo_box_text_new();
    v->follow_combo=follow_combo;
    gtk_widget_set_tooltip_text(follow_combo,"Map reference radio; does not affect CAT or PTT");
@@ -11371,6 +11416,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
    /* Legend hit-testing precedes map actions, but normal clicks still
     * reach receiver/marker handlers and the original pan handler. */
+   g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_scale_press),NULL);
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_measure_press),NULL);
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
