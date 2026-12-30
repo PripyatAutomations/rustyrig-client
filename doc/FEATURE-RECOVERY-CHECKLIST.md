@@ -18,6 +18,25 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 timer and graph-widget face cleanup (implemented / verify)
+
+- **PB-09:** `gtk.control-graph.c` now trusts the shared port renderer for
+  timer socket captions. The old redundant OUT overprint was wrong for
+  EVENT output (`3201d5a9`), while the extra solar OUT/DUSK/DAWN
+  captions overlapped the named sockets (`8a6b923d`). Live LED indicators
+  and logical port identities are unchanged. Verify GTK/HIDPI in each
+  timer mode and changing output EVENT/timed-CV/held-CV, particularly
+  solar source labels; no build/test/CI run.
+- Floating widget source audit: `gtk.floating-panel.c` already
+  conditionally provides Show in graph in panel context/settings menus.
+  Graph callbacks are already attached to meter, ON AIR, compact-control,
+  sign and Beep Buster notch panels. AF waterfall has its own context
+  action in `gtk.spectrum.c`. Leave remaining callback parity and actual
+  navigation marked unverified; no duplicate command path added.
+- Typed DETECT-to-gate wiring has a Boolean signal aware drop handler in
+  `gtk.audio-routing.c` (does not assume fixed pin index). Requires live
+  user verification to close the reported regression.
+
 ## December 30 RPC observability and IC persistence follow-up
 
 - **B13 partial:** Server `dc7d4427` publishes six bounded server-wide
