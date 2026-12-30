@@ -5,6 +5,12 @@
 #include "../gtk/gtk.mdi-dialog.h"
 
 static unsigned property_calls;
+static unsigned graph_calls;
+static void test_graph_focus(const char *identity,gpointer unused) {
+   (void)unused;
+   g_assert_cmpstr(identity,==,"control.fixture");
+   graph_calls++;
+}
 static void test_properties(GtkWidget *widget, gpointer user) {
    (void)user;
    g_assert_true(gtk_widget_get_mapped(widget));
@@ -131,9 +137,10 @@ int main(int argc, char **argv) {
    g_assert_true(gtk_menu_button_get_popover(
       GTK_MENU_BUTTON(second->compact_menu_button))==second->menu);
    rr_floating_panel_set_graph_callback(second,
-      (void (*)(const char *,gpointer))NULL,"control.fixture",NULL);
-   /* An unbound graph action must remain unavailable. */
-   g_assert_false(gtk_widget_get_visible(second->menu_show_graph));
+      test_graph_focus,"control.fixture",NULL);
+   g_assert_true(gtk_widget_get_visible(second->menu_show_graph));
+   panel_menu_action(GTK_BUTTON(second->menu_show_graph),second);
+   g_assert_cmpuint(graph_calls,==,1);
 
    /* Properties requests must coalesce and run only after dispatch. */
    rr_floating_panel_set_properties_callback(first, test_properties, NULL);
