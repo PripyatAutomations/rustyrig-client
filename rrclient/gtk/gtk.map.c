@@ -10161,6 +10161,121 @@ static gboolean map_scale_tooltip(GtkWidget *widget,gint px,gint py,
       part==1?"Zoom in":"Locate selected / active receiver");
    return TRUE;
 }
+/* Point-marker hit testing shared by hover and Details for orbital,
+ * solar and antipodal builtins. These are rendered geographic points; do
+ * not confuse an image overlay or a coverage curve with a marker. */
+typedef struct {
+   char name[160],note[160];
+   double lat,lon;
+} MapReferenceHit;
+static gboolean map_reference_hit(GtkWidget *canvas,double px,double py,
+                                  MapReferenceHit *hit) {
+   MapView *v=&map_view;
+   const int w=gtk_widget_get_allocated_width(canvas);
+   const int h=gtk_widget_get_allocated_height(canvas);
+   if(w<=0 || h<=0)return FALSE;
+   const double period=w*v->zoom;
+   double nearest=14.*14.;
+   gboolean found=FALSE;
+#define MAP_TRY_REFERENCE(LAT,LON,NAME,NOTE) do { \
+   double _lat=(LAT),_lon=(LON),_x=0.,_y=0.; \
+   project(v,_lon,_lat,w,h,&_x,&_y); \
+   double _dx=period>0.?remainder(_x-px,period):_x-px; \
+   double _d=_dx*_dx+(_y-py)*(_y-py); \
+   if(_d<nearest){nearest=_d;found=TRUE;hit->lat=_lat;hit->lon=_lon; \
+      g_strlcpy(hit->name,(NAME),sizeof(hit->name)); \
+      g_strlcpy(hit->note,(NOTE),sizeof(hit->note));} \
+} while(0)
+   if(v->layer_visible[MAP_SOLAR_SUBPOINT] ||
+      v->layer_visible[MAP_ANTISOLAR_POINT]) {
+      double lat,lon;
+      map_solar_subpoint(time(NULL),&lat,&lon);
+      if(v->layer_visible[MAP_SOLAR_SUBPOINT])
+         MAP_TRY_REFERENCE(lat,lon,"Solar noon","Subsolar point");
+      if(v->layer_visible[MAP_ANTISOLAR_POINT])
+         MAP_TRY_REFERENCE(-lat,remainder(lon+180.,360.),
+                           "Solar midnight","Antisolar point");
+   }
+   if(v->layer_visible[MAP_ANTIPODE] && v->station_valid)
+      MAP_TRY_REFERENCE(-v->station_lat,remainder(v->station_lon+180.,360.),
+                         "Station antipode","Opposite the configured station");
+   if(v->layer_visible[MAP_SATELLITES]) {
+      const double now=(double)time(NULL);
+      const MapOmmElement *selected=map_sgp4_find(v,v->satellite_selected);
+      gboolean selected_ok=FALSE;
+      double lat=0.,lon=0.,alt=0.;
+      if(selected)selected_ok=map_sgp4_position(selected,now,&lat,&lon,&alt);
+      if(selected_ok) {
+         char note[160];
+         g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km",
+                    selected->norad_id,alt);
+         MAP_TRY_REFERENCE(lat,lon,selected->name,note);
+         double observer_lat=0.,observer_lon=0.;
+         const gboolean have_observer=!v->satellite_above_horizon ||
+            map_follow_position(v,&observer_lat,&observer_lon);
+         if(have_observer)for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
+            GArray *catalog=v->omm_elements[group];
+            if(!catalog)continue;
+            for(guint i=0;i<catalog->len;i++) {
+               const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
+               if(sat->norad_id==v->satellite_selected ||
+                  !map_sat_visible_has(v,sat->norad_id) ||
+                  !map_sgp4_position(sat,now,&lat,&lon,&alt))continue;
+               if(v->satellite_above_horizon) {
+                  sgp4_look_angles_t look={0};
+                  if(!map_sgp4_look(sat,now,observer_lat,observer_lon,&look) ||
+                     sgp4_rad_to_deg(look.elevation_rad)<v->satellite_min_elevation)
+                     continue;
+               }
+               char note[160];
+               g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km",
+                          sat->norad_id,alt);
+               MAP_TRY_REFERENCE(lat,lon,sat->name,note);
+            }
+         }
+      } else if(v->satellite_selected==25544 &&
+                v->iss_updated && (gint64)time(NULL)-v->iss_updated<=180) {
+         MAP_TRY_REFERENCE(v->iss_lat,v->iss_lon,"ISS",
+                           "Live ISS telemetry position");
+      }
+   }
+#undef MAP_TRY_REFERENCE
+   return found;
+}
+static gboolean map_reference_marker_tooltip(GtkWidget *widget,gint px,gint py,
+                                            gboolean keyboard,GtkTooltip *tip,
+                                            gpointer unused) {
+   (void)unused;
+   if(keyboard)return FALSE;
+   MapReferenceHit hit={0};
+   if(!map_reference_hit(widget,px,py,&hit))return FALSE;
+   gchar *summary=g_strdup_printf("%s\n%s\n%.5f°, %.5f°",
+                                hit.name,hit.note,hit.lat,hit.lon);
+   gchar *details=map_marker_details_with_receiver(&map_view,summary,
+                                                    hit.lat,hit.lon,NULL);
+   gtk_tooltip_set_text(tip,details);
+   g_free(details);g_free(summary);
+   return TRUE;
+}
+static gboolean map_reference_marker_context(GtkWidget *widget,
+                                             GdkEventButton *event,
+                                             gpointer unused) {
+   (void)unused;
+   if(event->button!=GDK_BUTTON_SECONDARY || event->type!=GDK_BUTTON_PRESS)
+      return FALSE;
+   MapReferenceHit hit={0};
+   if(!map_reference_hit(widget,event->x,event->y,&hit))return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *summary=g_strdup_printf("%s\n%s\n%.5f°, %.5f°",
+                                 hit.name,hit.note,hit.lat,hit.lon);
+   map_marker_details_menu_add(menu,summary,hit.lat,hit.lon,NULL);
+   g_free(summary);
+   g_signal_connect_swapped(menu,"selection-done",
+                            G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
 static gboolean map_eonet_marker_tooltip(GtkWidget *widget,gint px,gint py,
                                           gboolean keyboard,GtkTooltip *tip,
                                           gpointer unused) {
@@ -12093,6 +12208,8 @@ void rr_gtk_map_show(void) {
                     G_CALLBACK(map_weather_icons_tooltip),NULL);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
    g_signal_connect(v->canvas, "query-tooltip",
+                    G_CALLBACK(map_reference_marker_tooltip), NULL);
+   g_signal_connect(v->canvas, "query-tooltip",
                     G_CALLBACK(map_eonet_marker_tooltip), NULL);
    g_signal_connect(v->canvas, "query-tooltip",
                     G_CALLBACK(map_marker_summary_tooltip), NULL);
@@ -12113,6 +12230,8 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_eonet_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_pota_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event",
+                    G_CALLBACK(map_reference_marker_context),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas,"button-press-event",
