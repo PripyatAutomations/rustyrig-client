@@ -25,7 +25,7 @@ assert "map_marker_summary_tooltip" in signals
 assert "map_scale_press" in signals
 hover=src[src.index("static gboolean map_marker_summary_tooltip("):
           src.index("static gboolean map_layers_window_scroll(")]
-for token in ("v->receivers","MAP_SEA_TEMP_POINTS","MAP_USGS_QUAKES",
+for token in ("map_listening_sources(v,","v->receivers","MAP_SEA_TEMP_POINTS","MAP_USGS_QUAKES",
               "MAP_METAR_OBS","MAP_POTA","v->store.spots",
               "sqlite3_finalize(q);","g_strndup(message?message",):
     assert token in hover,token
