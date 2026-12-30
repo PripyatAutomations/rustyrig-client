@@ -5197,27 +5197,54 @@ static void server_audio_view_build(server_audio_view_t *v) {
          rr_remote_audio_profile_t audio_profile={0};
          if(remote_pair)
             (void)rr_remote_audio_profile_from_trunk(addon,&audio_profile);
-         const gboolean media_selected=remote_pair &&
+         const gboolean profile_valid=!remote_pair ||
+            rr_remote_audio_profile_from_trunk(addon,&audio_profile);
+         const gboolean media_selected=remote_pair && profile_valid &&
             audio_profile.codec!=RR_REMOTE_AUDIO_OFF;
          const char *peer_text=peer_led==1?"MESSAGE connected":
             peer_led==2?"connecting":
             peer_led==3?"disconnected":
             peer_led==4?"unwired":"unverified";
-         const char *audio_text=!media_selected?"":!peer_state?
+         const char *audio_text=!remote_pair?"":!profile_valid?
+            " · INVALID AUDIO PROFILE":!media_selected?
+            " · media off":!peer_state?
             " · audio unverified":peer_state->audio==4?
             " · CODEC MISMATCH":peer_state->audio==3?
             " · codec agreed; media inactive":
             " · audio negotiation pending";
+         /* Requested media caps are not proof of active PCM. The nominal
+          * raw PCM bandwidth has fractional kbit/s at 44.1 kHz. */
+         gchar *media_caps=NULL;
+         if(remote_pair) {
+            if(!profile_valid)
+               media_caps=g_strdup("Invalid stored audio profile");
+            else if(!media_selected)
+               media_caps=g_strdup("Audio: OFF (MESSAGE only)");
+            else {
+               const char *codec=rr_remote_audio_codec_name(audio_profile.codec);
+               const gboolean pcm=audio_profile.codec==RR_REMOTE_AUDIO_PCM_LQ ||
+                                  audio_profile.codec==RR_REMOTE_AUDIO_PCM_HQ;
+               const double kbps=(double)audio_profile.rate_hz *
+                                 (double)audio_profile.channels * 16./1000.;
+               media_caps=pcm?
+                  g_strdup_printf("Audio requested: %s · %u Hz · %s · raw %.1f kbit/s per direction",
+                     codec,audio_profile.rate_hz,
+                     audio_profile.channels==2?"stereo":"mono",kbps):
+                  g_strdup_printf("Audio requested: %s · %u Hz · %s · codec bitrate unobserved",
+                     codec,audio_profile.rate_hz,
+                     audio_profile.channels==2?"stereo":"mono");
+            }
+         }
          v->details[n]=native_cv?
             (native_slew?
                g_strdup_printf("Rise/Fall %s ms · native CV",addon->state):
                g_strdup("Script-controlled 0–10 V source")):
             message?
             (remote_pair || remote_in || remote_out?
-               g_strdup_printf("%s · %s · TX %s / RX %s · %s%s",
+               g_strdup_printf("%s · %s · TX %s / RX %s · %s%s%s%s",
                   binding.remote_node,binding.endpoint,
                   tx_wired?"wired":"unwired",rx_wired?"wired":"unwired",
-                  peer_text,audio_text):
+                  peer_text,audio_text,media_caps?"\n":"",media_caps?media_caps:""):
                g_strdup(rpc?
                   "RPC sockets staged; no service dispatch or authorization active":
                   local_source?"RustyScript MESSAGE producer":
@@ -5225,6 +5252,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
             g_strdup_printf(
                "IC %s • %s • worker health not yet subscribed; external pins inactive",
                addon->id,definition?definition:"unresolved add-on");
+         g_free(media_caps);
          rr_gtk_graph_port_t *pins=&v->ports[n*256u];
          guint inputs=0,outputs=0;
          const guint pcm_channels=remote_pair &&
