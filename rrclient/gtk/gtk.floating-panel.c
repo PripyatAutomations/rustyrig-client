@@ -1781,11 +1781,15 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
    gtk_widget_set_no_show_all(p->frame,p->explicitly_hidden || p->minimized);
    p->pinned=state.pinned;
    if(p->menu_on_top) {
-      g_signal_handlers_block_by_func(p->menu_on_top,
-         G_CALLBACK(panel_on_top_changed),p);
+      /* Match the toggled signal and user data without casting a C
+       * function pointer to gpointer (invalid under -Wpedantic). */
+      const guint toggled=g_signal_lookup("toggled",GTK_TYPE_TOGGLE_BUTTON);
+      const GSignalMatchType match=G_SIGNAL_MATCH_ID|G_SIGNAL_MATCH_DATA;
+      g_signal_handlers_block_matched(p->menu_on_top,match,toggled,
+                                      0,NULL,NULL,p);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(p->menu_on_top),p->pinned);
-      g_signal_handlers_unblock_by_func(p->menu_on_top,
-         G_CALLBACK(panel_on_top_changed),p);
+      g_signal_handlers_unblock_matched(p->menu_on_top,match,toggled,
+                                        0,NULL,NULL,p);
    }
    p->saved_width=CLAMP(state.width,0,8192);
    p->saved_height=CLAMP(state.height,0,8192);
