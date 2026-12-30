@@ -7637,15 +7637,6 @@ static gboolean map_scale_press(GtkWidget *widget,GdkEventButton *event,
       part==1?1.25:1./1.25);
    return TRUE;
 }
-static void map_zoom_button_clicked(GtkButton *button, gpointer user) {
-   MapView *v = user;
-   if (!v->canvas) {
-      return;
-   }
-   int w = gtk_widget_get_allocated_width(v->canvas);
-   int h = gtk_widget_get_allocated_height(v->canvas);
-   (void)map_zoom_at(v->canvas, w / 2., h / 2., GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "map-zoom-in")) ? 1.25 : 1. / 1.25);
-}
 static gboolean scroll_event(GtkWidget *widget, GdkEventScroll *event, gpointer unused) {
    (void)unused;
    double factor;
@@ -10059,11 +10050,13 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       char freq[72];
       map_rf_frequency_label(hz>0?(guint64)hz:0,freq,sizeof(freq));
       g_free(summary);
+      char *excerpt=g_strndup(message?message:"",160);
       summary=g_strdup_printf(
          "%s · %s%s%s\nFrequency: %s\nHeard: %lld min ago%s%s",
          call,mode,grid&&*grid?" · ":"",grid?grid:"",
          freq,(long long)MAX((gint64)0,((gint64)time(NULL)-received)/60),
-         message&&*message?"\n":"",message?message:"");
+         *excerpt?"\n":"",excerpt);
+      g_free(excerpt);
       found=TRUE;
    }
    sqlite3_finalize(q);
