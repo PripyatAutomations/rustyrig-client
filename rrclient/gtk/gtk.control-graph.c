@@ -946,10 +946,19 @@ skip_preview:;
          }
          ports[j] = (rr_gtk_graph_port_t){b->slew?"CV IN":names[j], RR_GTK_GRAPH_SIGNAL_BOOLEAN, FALSE, input_x(b, j) - b->x, pin_y(b, j) - b->y, FALSE};
       }
-      ports[b->inputs] = (rr_gtk_graph_port_t){b->slew?"CV OUT":"OUT", RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, output_x(b) - b->x, 56., FALSE};
+      const rr_gtk_graph_signal_t timer_out_signal =
+         b->timer && b->timer_mode!=0 && b->timer_mode<4 &&
+         b->timer_output_mode==0 ?
+            RR_GTK_GRAPH_SIGNAL_MESSAGE : RR_GTK_GRAPH_SIGNAL_BOOLEAN;
+      ports[b->inputs] = (rr_gtk_graph_port_t){
+         b->slew ? "CV OUT" : b->timer && b->timer_output_mode==0 &&
+         b->timer_mode!=0 && b->timer_mode<4 ? "EVENT" : "OUT",
+         timer_out_signal, TRUE, output_x(b) - b->x, 56., FALSE};
       if (b->timer && b->timer_mode >= 4) {
-         ports[b->inputs + 1] = (rr_gtk_graph_port_t){"DUSK", RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, output_x(b) - b->x, 28., FALSE};
-         ports[b->inputs + 2] = (rr_gtk_graph_port_t){"DAWN", RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, output_x(b) - b->x, 84., FALSE};
+         const rr_gtk_graph_signal_t event_signal=b->timer_output_mode==0 ?
+            RR_GTK_GRAPH_SIGNAL_MESSAGE : RR_GTK_GRAPH_SIGNAL_BOOLEAN;
+         ports[b->inputs + 1] = (rr_gtk_graph_port_t){"DUSK", event_signal, TRUE, output_x(b) - b->x, 28., FALSE};
+         ports[b->inputs + 2] = (rr_gtk_graph_port_t){"DAWN", event_signal, TRUE, output_x(b) - b->x, 84., FALSE};
       }
       rr_gtk_graph_node_t view = {.x = b->x,
                                   .y = b->y,
@@ -1182,7 +1191,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
    if (b->timer) {
       GtkWidget *dialog = gtk_dialog_new_with_buttons(
          "Timer block", GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
-         "_Remove", GTK_RESPONSE_REJECT, "_Stop", GTK_RESPONSE_NO, "_Start", GTK_RESPONSE_YES, "_Apply", GTK_RESPONSE_ACCEPT, NULL);
+         "_Remove", GTK_RESPONSE_REJECT, "_Stop", GTK_RESPONSE_NO, "_Reset CV", GTK_RESPONSE_APPLY, "_Start", GTK_RESPONSE_YES, "_Apply", GTK_RESPONSE_ACCEPT, NULL);
       GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
       gtk_container_set_border_width(GTK_CONTAINER(box), 12);
       GtkWidget *mode = gtk_combo_box_text_new();
@@ -1283,6 +1292,8 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       } else if (response == GTK_RESPONSE_NO) {
          rr_logic_timer_stop(b->id);
          changed();
+      } else if (response == GTK_RESPONSE_APPLY) {
+         if(rr_logic_timer_reset(b->id))changed();
       } else if (response == GTK_RESPONSE_ACCEPT || response == GTK_RESPONSE_YES) {
          guint which = (guint)gtk_combo_box_get_active(GTK_COMBO_BOX(mode));
          if (which == 4) {
