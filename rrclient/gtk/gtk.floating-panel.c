@@ -3476,21 +3476,24 @@ static void panel_visibility_set_known(RRFloatPanel *p,gboolean selected) {
       g_free(key);g_free(view);
    }
 }
-static void panel_visibility_all_toggled(GtkCheckMenuItem *item,gpointer data) {
+/* A visibility checklist is an editing surface, not a command menu:
+ * GtkMenuShell dismisses on activation, including checkbox activation.
+ * GtkPopover with ordinary GtkToggleButtons instead stays up until the
+ * user presses Escape or clicks outside. Both normal and compact "..."
+ * panel chrome use this same popover. */
+static void panel_visibility_sync(GtkWidget *popover,RRFloatPanel *p);
+static void panel_visibility_all_toggled(GtkToggleButton *item,gpointer data) {
    RRFloatPanel *p=data;
-   const gboolean all=gtk_check_menu_item_get_active(item);
+   const gboolean all=gtk_toggle_button_get_active(item);
    if(all) {
-      /* Explicit Select All clears any older per-tab exclusions, while
-       * preserving the All tabs template for tabs added in the future. */
       panel_visibility_mode(p,TRUE);
       panel_visibility_set_known(p,TRUE);
    } else {
-      /* Freeze both currently open and remembered tab checkboxes before
-       * withdrawing the inherited All tabs default. */
+      /* Preserve present choices before turning off inherited All tabs. */
       GPtrArray *known=panel_known_views();
       for(guint i=0;i<known->len;i++) {
          const char *view=g_ptr_array_index(known,i);
-         const gboolean enabled=panel_view_allowed(p,view);
+         gboolean enabled=panel_view_allowed(p,view);
          char *key=panel_view_pref_named(p->id,view);
          rrclient_database_setting_set(key,enabled?"true":"false");
          g_free(key);
@@ -3507,27 +3510,27 @@ static void panel_visibility_all_toggled(GtkCheckMenuItem *item,gpointer data) {
       panel_visibility_mode(p,FALSE);
    }
    panel_visibility_refresh(p);
+   panel_visibility_sync(gtk_widget_get_ancestor(GTK_WIDGET(item),GTK_TYPE_POPOVER),p);
 }
-static void panel_visibility_tab_toggled(GtkCheckMenuItem *item,gpointer data) {
+static void panel_visibility_tab_toggled(GtkToggleButton *item,gpointer data) {
    PanelViewChoice *choice=data;
    RRFloatPanel *p=choice->p;
-   /* Do not turn off All tabs when overriding just this tab. The override
-    * wins locally, while never-before-seen tabs inherit the template. */
+   /* A per-view override is allowed even under an All tabs template. */
    char *key=panel_view_pref_named(p->id,choice->view);
    rrclient_database_setting_set(key,
-      gtk_check_menu_item_get_active(item)?"true":"false");
+      gtk_toggle_button_get_active(item)?"true":"false");
    g_free(key);
    panel_visibility_refresh(p);
+   panel_visibility_sync(gtk_widget_get_ancestor(GTK_WIDGET(item),GTK_TYPE_POPOVER),p);
 }
-static void panel_visibility_batch(GtkMenuItem *item,gpointer data) {
+static void panel_visibility_batch(GtkButton *item,gpointer data) {
    RRFloatPanel *p=data;
    gboolean enabled=GPOINTER_TO_INT(g_object_get_data(
       G_OBJECT(item),"rr-visible"))!=0;
    panel_visibility_mode(p,FALSE);
    panel_visibility_set_known(p,enabled);
    if(!enabled) {
-      /* Keep the panel on the active tab. Otherwise Unselect all could
-       * immediately hide the very widget whose menu was just used. */
+      /* Keep the active panel visible so its editing popover survives. */
       GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,
          gtk_notebook_get_current_page(p->tabs));
       char *view=page?panel_view_name(page):
@@ -3538,28 +3541,54 @@ static void panel_visibility_batch(GtkMenuItem *item,gpointer data) {
       g_free(view);
    }
    panel_visibility_refresh(p);
+   panel_visibility_sync(gtk_widget_get_ancestor(GTK_WIDGET(item),GTK_TYPE_POPOVER),p);
 }
-static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
+static void panel_visibility_sync(GtkWidget *popover,RRFloatPanel *p) {
+   if(!GTK_IS_POPOVER(popover))return;
+   GtkWidget *box=gtk_bin_get_child(GTK_BIN(popover));
+   if(!GTK_IS_CONTAINER(box))return;
+   GList *children=gtk_container_get_children(GTK_CONTAINER(box));
+   for(GList *it=children;it;it=it->next) {
+      GtkWidget *widget=it->data;
+      if(!GTK_IS_TOGGLE_BUTTON(widget))continue;
+      PanelViewChoice *choice=g_object_get_data(G_OBJECT(widget),"rr-panel-view-choice");
+      gboolean selected=choice?panel_view_allowed(p,choice->view):
+         !panel_visibility_custom(p->id);
+      gpointer context=choice?(gpointer)choice:(gpointer)p;
+      GCallback callback=choice?G_CALLBACK(panel_visibility_tab_toggled):
+                                G_CALLBACK(panel_visibility_all_toggled);
+      g_signal_handlers_block_by_func(widget,callback,context);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),selected);
+      g_signal_handlers_unblock_by_func(widget,callback,context);
+   }
+   g_list_free(children);
+}
+static void panel_visibility_menu_show(GtkWidget *popover,gpointer data) {
    RRFloatPanel *p=data;
-   GList *children=gtk_container_get_children(GTK_CONTAINER(menu));
+   GtkWidget *box=gtk_bin_get_child(GTK_BIN(popover));
+   if(!GTK_IS_BOX(box))return;
+   GList *children=gtk_container_get_children(GTK_CONTAINER(box));
    for(GList *it=children;it;it=it->next)
       gtk_widget_destroy(GTK_WIDGET(it->data));
    g_list_free(children);
    gboolean all=!panel_visibility_custom(p->id);
-   GtkWidget *all_entry=gtk_check_menu_item_new_with_label(
+   GtkWidget *all_entry=gtk_check_button_new_with_label(
       "All tabs (including new tabs)");
-   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(all_entry),all);
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(all_entry),all);
    g_signal_connect(all_entry,"toggled",
       G_CALLBACK(panel_visibility_all_toggled),p);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),all_entry);
-   GtkWidget *yes=gtk_menu_item_new_with_label("Select all known tabs");
-   GtkWidget *no=gtk_menu_item_new_with_label("Unselect others");
+   gtk_box_pack_start(GTK_BOX(box),all_entry,FALSE,FALSE,0);
+   GtkWidget *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+   GtkWidget *yes=gtk_button_new_with_label("Select all known tabs");
+   GtkWidget *no=gtk_button_new_with_label("Unselect others");
    g_object_set_data(G_OBJECT(yes),"rr-visible",GINT_TO_POINTER(1));
-   g_signal_connect(yes,"activate",G_CALLBACK(panel_visibility_batch),p);
-   g_signal_connect(no,"activate",G_CALLBACK(panel_visibility_batch),p);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),yes);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),no);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   g_signal_connect(yes,"clicked",G_CALLBACK(panel_visibility_batch),p);
+   g_signal_connect(no,"clicked",G_CALLBACK(panel_visibility_batch),p);
+   gtk_box_pack_start(GTK_BOX(actions),yes,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(actions),no,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(box),actions,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(box),gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),
+                      FALSE,FALSE,3);
    GHashTable *active=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    for(gint i=0;i<gtk_notebook_get_n_pages(p->tabs);i++) {
       GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,i);
@@ -3567,9 +3596,9 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
       panel_view_remember(view);
       g_hash_table_add(active,g_strdup(view));
       const char *title=gtk_notebook_get_tab_label_text(p->tabs,page);
-      GtkWidget *entry=gtk_check_menu_item_new_with_label(
+      GtkWidget *entry=gtk_check_button_new_with_label(
          title&&*title?title:view);
-      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(entry),
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(entry),
          panel_view_allowed(p,view));
       PanelViewChoice *choice=g_new0(PanelViewChoice,1);
       choice->p=p;choice->view=view;
@@ -3577,7 +3606,7 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
          choice,panel_view_choice_free);
       g_signal_connect(entry,"toggled",
          G_CALLBACK(panel_visibility_tab_toggled),choice);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+      gtk_box_pack_start(GTK_BOX(box),entry,FALSE,FALSE,0);
    }
    GPtrArray *known=panel_known_views();
    gboolean has_inactive=FALSE;
@@ -3585,27 +3614,27 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
       const char *view=g_ptr_array_index(known,i);
       if(g_hash_table_contains(active,view))continue;
       if(!has_inactive) {
-         gtk_menu_shell_append(GTK_MENU_SHELL(menu),
-                               gtk_separator_menu_item_new());
+         gtk_box_pack_start(GTK_BOX(box),
+            gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,3);
          has_inactive=TRUE;
       }
       char *label=g_strdup_printf("%s (inactive)",
                                   panel_view_display_name(view));
-      GtkWidget *entry=gtk_check_menu_item_new_with_label(label);
+      GtkWidget *entry=gtk_check_button_new_with_label(label);
       g_free(label);
-      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(entry),
-                                     panel_view_allowed(p,view));
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(entry),
+                                   panel_view_allowed(p,view));
       PanelViewChoice *choice=g_new0(PanelViewChoice,1);
       choice->p=p;choice->view=g_strdup(view);
       g_object_set_data_full(G_OBJECT(entry),"rr-panel-view-choice",
          choice,panel_view_choice_free);
       g_signal_connect(entry,"toggled",
          G_CALLBACK(panel_visibility_tab_toggled),choice);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+      gtk_box_pack_start(GTK_BOX(box),entry,FALSE,FALSE,0);
    }
    g_ptr_array_unref(known);
    g_hash_table_unref(active);
-   gtk_widget_show_all(menu);
+   gtk_widget_show_all(box);
 }
 static void panel_menu_add_action(RRFloatPanel *p, GtkWidget *box, const char *label, const char *action) {
    GtkWidget *button = gtk_button_new_with_label(label);
@@ -4717,9 +4746,13 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
       GtkWidget *visibility=gtk_menu_button_new();
       gtk_button_set_label(GTK_BUTTON(visibility),"Visibility ▸");
       gtk_button_set_relief(GTK_BUTTON(visibility),GTK_RELIEF_NONE);
-      GtkWidget *visibility_menu=gtk_menu_new();
-      gtk_menu_button_set_popup(GTK_MENU_BUTTON(visibility),visibility_menu);
-      g_signal_connect(visibility_menu,"show",
+      GtkWidget *visibility_popover=gtk_popover_new(visibility);
+      gtk_popover_set_position(GTK_POPOVER(visibility_popover),GTK_POS_BOTTOM);
+      GtkWidget *visibility_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+      gtk_container_set_border_width(GTK_CONTAINER(visibility_list),8);
+      gtk_container_add(GTK_CONTAINER(visibility_popover),visibility_list);
+      gtk_menu_button_set_popover(GTK_MENU_BUTTON(visibility),visibility_popover);
+      g_signal_connect(visibility_popover,"show",
          G_CALLBACK(panel_visibility_menu_show),p);
       gtk_box_pack_start(GTK_BOX(settings),visibility,FALSE,FALSE,0);
       GtkWidget *stack=gtk_menu_button_new();
