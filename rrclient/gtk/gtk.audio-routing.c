@@ -14988,7 +14988,7 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
  * geometry. Stable IDs identify the target, not its row. */
 typedef struct routing_compact_control {
    char id[64], uuid[40];
-   char label[32], kind[16], unit[16];
+   char label[32], title[128], kind[16], unit[16];
    char midi_source[96]; /* stable logical controller source, not a device index */
    gboolean midi_invert;
    char midi_mode[24];
@@ -15556,11 +15556,8 @@ static void routing_compact_apply_widget(routing_compact_control_t *control) {
    routing_compact_toggle_sync(control);
 
    if (control->panel) {
-      rr_floating_panel_set_title(control->panel, control->label);
-   }
-
-   if (control->label_widget) {
-      gtk_label_set_text(GTK_LABEL(control->label_widget), control->label);
+      rr_floating_panel_set_title(control->panel,
+         control->title[0]?control->title:control->label);
    }
 
    if (control->knob) {
@@ -17306,19 +17303,7 @@ static void routing_compact_menu_action(GtkMenuItem *item, gpointer data) {
                       g_strdup(control->uuid), g_free);
    } else if (!g_strcmp0(action, "delete")) {
       g_idle_add(routing_compact_delete_idle, g_strdup(control->uuid));
-   } else if (!g_strcmp0(action, "move")) {
-      gtk_widget_set_tooltip_text(control->move_handle, "Drag this label to reposition the control");
-      GdkWindow *window = gtk_widget_get_window(control->move_handle);
 
-      if (window) {
-         GdkDisplay *display = gdk_window_get_display(window);
-         GdkCursor *cursor = gdk_cursor_new_from_name(display, "move");
-
-         if (cursor) {
-            gdk_window_set_cursor(window, cursor);
-            g_object_unref(cursor);
-         }
-      }
    }
 }
 
@@ -17337,8 +17322,8 @@ static gboolean routing_compact_context(GtkWidget *widget, GdkEventButton *event
       return FALSE;
    }
    GtkWidget *menu = gtk_menu_new();
-   const char *items[] = {"Move (drag label)", "Hide"};
-   const char *actions[] = {"move", "hide"};
+   const char *items[] = {"Hide"};
+   const char *actions[] = {"hide"};
 
    for (guint i = 0; i < G_N_ELEMENTS(items); i++) {
       GtkWidget *entry = gtk_menu_item_new_with_label(items[i]);
@@ -17453,6 +17438,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
       control->effect_value = .5; /* Probably Speech */
    }
    routing_compact_apply_hints(control);
+   g_strlcpy(control->title,control->label,sizeof(control->title));
    /* Distribute newly created graph controls rather than stacking all unbound/LV2 controls at the same point. Saved positions win below. */
    guint ordinal = routing_compact_controls->len;
    control->x = GRAPH_LAYOUT_MARGIN + 15. + (ordinal % 4) * 135.;
@@ -17496,17 +17482,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
         routing_panel_show_graph,control_graph_id,NULL);
    GtkWidget *body = rr_floating_panel_body(control->panel);
    gtk_box_set_spacing(GTK_BOX(body), 0);
-   GtkWidget *handle = gtk_event_box_new();
-   gtk_event_box_set_visible_window(GTK_EVENT_BOX(handle), FALSE);
-   GtkWidget *title = gtk_label_new(control->label);
-   control->label_widget = title;
-   control->move_handle = handle;
-   gtk_widget_set_tooltip_text(handle, "Drag label to move; right-click for menu");
-   gtk_container_add(GTK_CONTAINER(handle), title);
-   gtk_box_pack_start(GTK_BOX(body), handle, FALSE, FALSE, 0);
-   rr_floating_panel_set_compact(control->panel, handle);
-   g_signal_connect(handle, "button-press-event", G_CALLBACK(routing_compact_context), control);
-
+   /* Normal floating-panel header supplies drag, title and Properties chrome. */
    gboolean vertical = !g_strcmp0(kind, "vertical");
    gboolean selector = !g_strcmp0(kind, "selector") || !g_strcmp0(kind, "enum") ||
                        !g_strcmp0(kind, "cvselect") || !g_strcmp0(kind, "speech");
@@ -17625,7 +17601,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
       Log(LOG_WARN, "gtk.routing", "Could not save control index; controls may not restore next session");
    }
    g_string_free(ids, TRUE);
-   const char *fields[] = {"target",  "label",           "kind",    "port",     "channel",  "x",        "y",         "min",   "max",     "step",
+   const char *fields[] = {"target",  "label", "title",           "kind",    "port",     "channel",  "x",        "y",         "min",   "max",     "step",
                            "unit",    "worker",          "element", "property", "hint-min", "hint-max", "hint-step", "value", "default", "hidden",
                            "choices", "selected-string", "page", "switch-style", "momentary", "on_color", "off_color",
                            "midi-source", "midi-invert", "midi-mode"};
@@ -17651,6 +17627,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
    char *on_color=gdk_rgba_to_string(&control->on_color), *off_color=gdk_rgba_to_string(&control->off_color);
    const char *values[] = {control->id,
                            control->has_label ? control->label : "",
+                           control->title,
                            control->kind,
                            port,
                            channel,
@@ -17726,6 +17703,7 @@ static void routing_compact_restore(void) {
       }
       char *target = routing_compact_field(parts[i], "target");
       char *label = routing_compact_field(parts[i], "label");
+      char *title = routing_compact_field(parts[i], "title");
       char *kind = routing_compact_field(parts[i], "kind");
       char *port = routing_compact_field(parts[i], "port");
       char *channel = routing_compact_field(parts[i], "channel");
@@ -17767,6 +17745,11 @@ static void routing_compact_restore(void) {
 
          if (routing_compact_controls && routing_compact_controls->len > before) {
             routing_compact_control_t *item = g_ptr_array_index(routing_compact_controls, routing_compact_controls->len - 1);
+            if(title && *title && strlen(title)<sizeof(item->title) &&
+               !strpbrk(title,"\r\n")) {
+               g_strlcpy(item->title,title,sizeof(item->title));
+               rr_floating_panel_set_title(item->panel,item->title);
+            }
             if (page) {
                guint64 id = g_ascii_strtoull(page, NULL, 10);
                for (size_t j = 0; j < rr_logic_page_count(); j++) {
@@ -17860,6 +17843,7 @@ static void routing_compact_restore(void) {
       }
       g_free(target);
       g_free(label);
+      g_free(title);
       g_free(kind);
       g_free(port);
       g_free(channel);
@@ -18308,6 +18292,7 @@ static void routing_compact_draw(cairo_t *cr) {
 /* Switch provider: one schema, native values, shared GTK/script setter.
  * All calls are on the GTK owner thread. */
 static const rr_property_descriptor_t switch_properties[]={
+   {.name="title",.label="Title",.type=VAL_STR,.readable=true,.writable=true},
    {.name="label",.label="Label",.type=VAL_STR,.readable=true,.writable=true},
    {.name="style",.label="Style",.type=VAL_STR,.readable=true,.writable=true,
       .enum_values="toggle rocker button lever checkbox led",.has_default=true,.default_value={.s="toggle"}},
@@ -18656,6 +18641,7 @@ static bool switch_read(void *owner,const char *id,const char *name,rr_property_
    if(!c||!out||!switch_describe(NULL,id,name,&d)) return false;
    *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
    if(!strcmp(name,"momentary")) out->value.i=c->momentary!=FALSE;
+   else if(!strcmp(name,"title")) out->value.s=c->title;
    else if(!strcmp(name,"label")) out->value.s=c->label;
    else if(!strcmp(name,"style")) out->value.s=c->switch_style[0]?c->switch_style:"toggle";
    else if(!strcmp(name,"midi_source")) out->value.s=c->midi_source;
@@ -18684,6 +18670,11 @@ static rr_control_result_t switch_write(void *owner,const char *id,const char *n
          if(c->value) gtk_range_set_value(GTK_RANGE(c->value),0.);
          if(c->toggle && gtk_widget_has_grab(c->toggle)) gtk_grab_remove(c->toggle);
       }
+   } else if(!strcmp(name,"title")) {
+      if(strlen(v->s)>=sizeof(c->title)||strpbrk(v->s,"\r\n"))
+         return RR_CONTROL_INVALID;
+      g_strlcpy(c->title,v->s,sizeof(c->title));
+      routing_compact_apply_widget(c);
    } else if(!strcmp(name,"label")) {
       if(strlen(v->s)>=sizeof(c->label)||strpbrk(v->s,"\r\n")) return RR_CONTROL_INVALID;
       g_strlcpy(c->label,v->s,sizeof(c->label));c->has_label=c->label[0]!=0;
@@ -18763,6 +18754,7 @@ static const rr_block_property_provider_t switch_provider={
 /* Editable widget metadata is another provider, not a bespoke dialog.
  * The same generic Properties editor works for knobs, sliders and enums. */
 static const rr_property_descriptor_t compact_metadata[]={
+   {.name="title",.label="Title",.type=VAL_STR,.readable=true,.writable=true},
    {.name="kind",.label="Widget kind",.type=VAL_STR,.readable=true},
    {.name="style",.label="Widget style",.type=VAL_STR,.readable=true,.writable=true,
       .enum_values="horizontal vertical knob"},
@@ -18823,6 +18815,7 @@ static bool compact_metadata_read(void *owner,const char *id,const char *name,rr
    *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
    if(!strcmp(name,"kind") || !strcmp(name,"style")) out->value.s=c->kind;
    else if(!strcmp(name,"target")) out->value.s=c->id;
+   else if(!strcmp(name,"title")) out->value.s=c->title;
    else if(!strcmp(name,"label")) out->value.s=c->has_label?c->label:"";
    else if(!strcmp(name,"minimum")) out->value.d=c->minimum;
    else if(!strcmp(name,"maximum")) out->value.d=c->maximum;
@@ -18860,6 +18853,7 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
       if(status!=RR_CONTROL_OK) return status;
       if(type==VAL_STR && (strpbrk(value.s,"\r\n") ||
          (!strcmp(name,"label") && strlen(value.s)>=sizeof(staged.label)) ||
+          (!strcmp(name,"title") && strlen(value.s)>=sizeof(staged.title)) ||
          (!strcmp(name,"unit") && strlen(value.s)>=sizeof(staged.unit)) ||
          (!strcmp(name,"choices") && strlen(value.s)>=sizeof(staged.choices))))
          return RR_CONTROL_INVALID;
@@ -18868,6 +18862,8 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
             return RR_CONTROL_INVALID;
          }
          g_strlcpy(staged.kind, value.s, sizeof(staged.kind));
+      } else if(!strcmp(name,"title")) {
+         g_strlcpy(staged.title,value.s,sizeof(staged.title));
       } else if(!strcmp(name,"label")) {
          staged.has_label=*value.s!=0;
          if(staged.has_label) g_strlcpy(staged.label,value.s,sizeof(staged.label));
