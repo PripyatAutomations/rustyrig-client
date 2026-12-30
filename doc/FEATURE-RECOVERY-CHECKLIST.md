@@ -18,6 +18,28 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 blank initially rolled-up panels (implemented / verify)
+
+- **Reported regression (Channel Memories, luldangs):** Opening a saved rolled-up
+  panel can leave its scrolled content at an old/zero-height allocation on
+  roll-down, displaying a blank window even though its child widgets exist.
+- **Shared fix:** `rrclient/gtk/gtk.floating-panel.c` `a0361185`
+  queues a coalesced GTK idle relayout of the remapped scroller, child and
+  panel after roll-down, beyond the immediate resize already requested by
+  `panel_chrome()`. Idle ownership pins only the frame `GObject`, not
+  the `RRFloatPanel` state, so destruction while queued cannot access
+  a freed panel.
+- **Reproduction:** `rrclient/tests/gtk_floating_panel.c` `9e4b7c0e`
+  creates a Channel-Memories-style tree view on a panel initialized
+  `rolled=TRUE` *before first show*, unrolls it and asserts mapped rows,
+  actual scroller/child allocation and intact data. `049d86ab` also
+  updates the existing Visibility fixture for the new persistent popover
+  callbacks (the prior GTK-menu fixture was stale).
+- **VERIFY:** A fresh Channel Memories window whose saved initial state is
+  rolled up; roll-down after a tab switch; floating and docked modes;
+  preserve expanded sizes and manual resizes. **Not built/tested; main
+  unchanged.**
+
 ## December 30 persistent panel Visibility menus (implemented / verify)
 
 - **Panel settings and compact `...` > Visibility:** `gtk.floating-panel.c`
