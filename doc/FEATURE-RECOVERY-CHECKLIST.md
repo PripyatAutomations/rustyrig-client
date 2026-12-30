@@ -90,6 +90,25 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - [ ] B14 Make scripting/IC wrappers consume RPC events without independent network stacks.
 - [ ] B15 Two-server request/reply plus unauthorized and disconnected smoke tests.
 
+### December 30 Remote Trunk PCM visibility pass — implemented / verify
+
+- **C03/C05/C13 (partial):** Remote Routing's existing Remote Trunk Pair
+  already stores strict codec/rate/channels and receives authenticated
+  MESSAGE peer probes; those probes do **not** activate media.
+  Graph face now displays the actual *requested* codec, sample rate and
+  mono/stereo setting. Raw PCM offers include the exact nominal
+  uncompressed kbit/s per direction (44.1 kHz is fractional), while
+  compressed formats explicitly say the bitrate is unobserved.
+  Malformed stored audio profiles are labeled INVALID rather than
+  appearing to be disabled/off. Commits `f4d4601a`, `5d2d47cc`;
+  source regression guard `178756c6`. No build or runtime test run.
+- **C04/C05/C07/C10–C15 remain open:** saved graph PCM sockets and
+  reciprocal profile matching are only control-plane foundations.
+  An actual authorized PCM send/receive stream, fwdsp codec workers,
+  queue/backpressure limits, reconnection and media-ready telemetry
+  are **not** established by this UI change. Never use MESSAGE payloads
+  as an improvised PCM transport or infer TX/PTT permission.
+
 ## Batch C — real Remote Trunk PCM (15 small tasks)
 - [ ] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
 - [ ] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
