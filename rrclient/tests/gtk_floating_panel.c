@@ -310,6 +310,38 @@ int main(int argc, char **argv) {
       gtk_tree_view_get_model(GTK_TREE_VIEW(memory_view)),NULL),==,1);
    g_assert_cmpint(gtk_widget_get_allocated_height(first->content_scroller),>,1);
 
+   /* Reproducer for Channel Memories: persisted roll-up BEFORE first
+    * presentation means the GtkScrolledWindow has NEVER had an expanded
+    * allocation. Unroll must allocate the tree and display its rows. */
+   RRFloatPanel *initial_rolled=rr_floating_panel_new(
+       GTK_OVERLAY(overlay),GTK_NOTEBOOK(tabs),
+       "test-first-rolled-memory","First rolled channel memories");
+   GtkWidget *saved_rows=gtk_tree_view_new();
+   GtkListStore *saved_store=gtk_list_store_new(1,G_TYPE_STRING);
+   GtkTreeIter saved_iter;
+   gtk_list_store_append(saved_store,&saved_iter);
+   gtk_list_store_set(saved_store,&saved_iter,0,"Remembered channel",-1);
+   gtk_tree_view_set_model(GTK_TREE_VIEW(saved_rows),GTK_TREE_MODEL(saved_store));
+   g_object_unref(saved_store);
+   gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(initial_rolled)),
+                      saved_rows,TRUE,TRUE,0);
+   initial_rolled->rolled=TRUE; /* restore-before-first-show path */
+   rr_floating_panel_set_dimensions(initial_rolled,360,260);
+   rr_floating_panel_show(initial_rolled);
+   drain_events();
+   g_assert_true(initial_rolled->rolled);
+   g_assert_false(gtk_widget_get_visible(initial_rolled->content_scroller));
+   panel_roll(NULL,initial_rolled);
+   drain_events();
+   g_assert_false(initial_rolled->rolled);
+   g_assert_true(gtk_widget_get_mapped(saved_rows));
+   g_assert_cmpint(gtk_widget_get_allocated_height(initial_rolled->content_scroller),>,1);
+   g_assert_cmpint(gtk_widget_get_allocated_height(saved_rows),>,1);
+   g_assert_cmpint(gtk_tree_model_iter_n_children(
+       gtk_tree_view_get_model(GTK_TREE_VIEW(saved_rows)),NULL),==,1);
+   rr_floating_panel_destroy(initial_rolled);
+   drain_events();
+
    /* Transient hiding is not minimizing: preserve the set of panels that were visible, even when manual and tab reasons overlap. */
    rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB, TRUE);
    g_assert_false(gtk_widget_get_visible(first_frame));
