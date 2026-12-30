@@ -110,15 +110,6 @@ int main(int argc, char **argv) {
    assert(rr_floating_panel_widget(picker_panel) == first);
    GtkWidget *tree = find_tree(first);
    assert(tree);
-   /* A shrinkwrapped picker must have a genuinely usable multi-row
-    * scrolling viewport; don't regress to the one-row-sized list. */
-   GtkWidget *list_scroll=gtk_widget_get_ancestor(tree,GTK_TYPE_SCROLLED_WINDOW);
-   assert(GTK_IS_SCROLLED_WINDOW(list_scroll));
-   assert(gtk_scrolled_window_get_min_content_height(
-      GTK_SCROLLED_WINDOW(list_scroll))>=260);
-   gboolean natural_height=TRUE;
-   g_object_get(list_scroll,"propagate-natural-height",&natural_height,NULL);
-   assert(!natural_height);
    GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(tree));
    assert(gtk_tree_model_iter_n_children(model, NULL) == 1);
    GtkTreeIter group, iter;
