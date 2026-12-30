@@ -11,6 +11,8 @@ assert "legend_bottom_left" in scale
 zoom=src[src.index("static void map_zoom_to_receiver("):
          src.index("static gboolean scroll_event(")]
 assert "map_follow_position(v,&lat,&lon)" in zoom
+assert 'if(!strcmp(v->follow_target,"station"))return;' in zoom
+assert "map_listening_sources(v,gtk_audio_routing_snapshot_view()" in zoom
 assert "v->zoom=MAX(v->zoom,4.)" in zoom
 assert "v->center_pending=TRUE" in zoom
 assert "map_scale_control_hit(" in zoom
