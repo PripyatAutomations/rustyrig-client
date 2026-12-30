@@ -31,3 +31,10 @@ assert sig > ld, "GTK signature must include finalized link flags"
 assert "GTK_BUILD_SIGNATURE_FILE" in rules[sig:]
 assert "rm -f $(gtk_module_real_objs) $(gtk_module)" in rules[sig:]
 assert "grep -Eq ' ui_notify_message$'" in rules
+
+# Make recipes must not contain unescaped shell end anchors or duplicate checks.
+link=rules[rules.index('${gtk_module}:'):rules.index('${BUILD_DIR}/rrclient/%.o:')]
+assert link.count("ui_notify_message") == 2  # one command plus its diagnostic
+assert "grep -Fq ' ui_notify_message'" in link
+assert "ui_notify_message$'" not in link
+assert 'rrui_gtk_schematic_draw)$$' in link
