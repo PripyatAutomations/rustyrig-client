@@ -369,7 +369,6 @@ endif
 GTK_CFLAGS := ${GTK_MODULE_CFLAGS} ${VTE_CFLAGS}
 ifeq (${USE_LIBNOTIFY},true)
 GTK_CFLAGS += -DRR_GTK_HAS_LIBNOTIFY=1 ${notify_cflags}
-GTK_LDFLAGS += ${notify_ldflags}
 endif
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
@@ -390,6 +389,9 @@ endif
 endif
 endif
 GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
+ifeq (${USE_LIBNOTIFY},true)
+GTK_LDFLAGS += ${notify_ldflags}
+endif
 ifeq ($(OS),WIN64)
 # Unlike ELF dlopen(), PE/COFF requires the GTK DLL to resolve all direct
 # references at link time. Import executable-owned functions from rrclient.exe.a
