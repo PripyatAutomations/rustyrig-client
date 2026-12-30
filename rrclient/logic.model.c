@@ -537,7 +537,9 @@ static void logic_timer_emit(gate_view_t *block) {
    if (block->timer_pulse_source) {
       g_source_remove(block->timer_pulse_source);
    }
-   block->timer_pulse_source = rrscript_timer_schedule(100, FALSE, logic_timer_pulse_end, g_strdup(block->id), g_free);
+   block->timer_pulse_source = rrscript_timer_schedule(
+      block->timer_pulse_ms ? block->timer_pulse_ms : 100u,
+      FALSE, logic_timer_pulse_end, g_strdup(block->id), g_free);
    if (!block->timer_pulse_source) {
       logic_timer_signal(block->id, false);
    }
@@ -671,6 +673,12 @@ static void logic_timer_cancel_sources(gate_view_t *block) {
       g_source_remove(block->timer_pulse_source);
       block->timer_pulse_source = 0;
    }
+   for(unsigned edge=0;edge<2;edge++) {
+      if(block->timer_solar_pulse_source[edge]) {
+         g_source_remove(block->timer_solar_pulse_source[edge]);
+         block->timer_solar_pulse_source[edge]=0;
+      }
+   }
 }
 gboolean rr_logic_timer_stop(const char *id) {
    gate_view_t *b = rr_logic_find(id);
@@ -687,6 +695,14 @@ gboolean rr_logic_timer_stop(const char *id) {
       g_snprintf(pin, sizeof(pin), "%s.dawn", id);
       logic_timer_source_set(pin, true, false);
    }
+   return TRUE;
+}
+gboolean rr_logic_timer_pulse_width(const char *id, guint pulse_ms) {
+   gate_view_t *b=rr_logic_find(id);
+   if(!b || !b->timer || pulse_ms>1209600000u)return FALSE;
+   if(b->timer_pulse_ms==pulse_ms)return TRUE;
+   b->timer_pulse_ms=pulse_ms;
+   rr_logic_save();
    return TRUE;
 }
 gboolean rr_logic_timer_start(const char *id) {
@@ -816,6 +832,7 @@ gate_view_t *rr_logic_add_timer(unsigned mode, guint milliseconds, unsigned seco
                       .timer_on_event = 0,
                       .timer_off_event = 1,
                       .timer_ms = milliseconds,
+                       .timer_pulse_ms = 0u,
                       .timer_seconds_of_day = seconds_of_day,
                       .x = 100. + (rr_logic_block_count % 3) * 240.,
                       .y = 600. + (rr_logic_block_count / 3) * 165.};
@@ -907,6 +924,7 @@ static gchar *logic_serialize(void) {
          g_key_file_set_integer(k, group, "timer_on_offset_seconds", rr_logic_blocks[i].timer_on_offset_seconds);
          g_key_file_set_integer(k, group, "timer_off_offset_seconds", rr_logic_blocks[i].timer_off_offset_seconds);
          g_key_file_set_integer(k, group, "timer_ms", (int)rr_logic_blocks[i].timer_ms);
+         g_key_file_set_integer(k, group, "timer_pulse_ms", (int)rr_logic_blocks[i].timer_pulse_ms);
          g_key_file_set_integer(k, group, "timer_seconds_of_day", (int)rr_logic_blocks[i].timer_seconds_of_day);
          g_key_file_set_boolean(k, group, "timer_location_set", rr_logic_blocks[i].timer_location_set);
          g_key_file_set_double(k, group, "timer_latitude", rr_logic_blocks[i].timer_latitude);
@@ -1727,6 +1745,8 @@ static void restore_model(const gchar *saved) {
                b->timer_off_event = 1;
             }
             b->timer_ms = (guint)g_key_file_get_integer(k, group, "timer_ms", NULL);
+            b->timer_pulse_ms = g_key_file_has_key(k,group,"timer_pulse_ms",NULL) ?
+               CLAMP(g_key_file_get_integer(k,group,"timer_pulse_ms",NULL),0,1209600000) : 0u;
             b->timer_seconds_of_day = (guint)g_key_file_get_integer(k, group, "timer_seconds_of_day", NULL);
             b->timer_location_set = g_key_file_get_boolean(k, group, "timer_location_set", NULL);
             b->timer_latitude = g_key_file_get_double(k, group, "timer_latitude", NULL);
