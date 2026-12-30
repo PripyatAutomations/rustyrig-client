@@ -3115,13 +3115,24 @@ static void map_satnogs_received(GObject *obj,GAsyncResult *result,gpointer user
                if(end!=last && age<ttl)ttl=(guint)age;
             }
          }
-         g_free(headers);g_free(path);
-         v->satnogs_expires=v->satnogs_updated+ttl;
+         gchar *lower=headers?g_ascii_strdown(headers,-1):NULL;
+         const gboolean no_store=lower && strstr(lower,"no-store")!=NULL;
+         g_free(lower);g_free(headers);g_free(path);
+         v->satnogs_expires=no_store?v->satnogs_updated:
+                             v->satnogs_updated+ttl;
+         if(no_store) {
+            path=map_satnogs_file(*id,".json");
+            (void)g_remove(path);g_free(path);
+         }
          path=map_satnogs_file(*id,".expiry");
-         gchar *text=g_strdup_printf("%"G_GINT64_FORMAT,v->satnogs_expires);
-         (void)g_file_set_contents_full(path,text,-1,
-                 G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
-         g_free(text);g_free(path);
+         if(no_store)(void)g_remove(path);
+         else {
+            gchar *text=g_strdup_printf("%"G_GINT64_FORMAT,v->satnogs_expires);
+            (void)g_file_set_contents_full(path,text,-1,
+                    G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+            g_free(text);
+         }
+         g_free(path);
          map_satnogs_status_update(v);
       }
    }
@@ -5113,12 +5124,23 @@ static void map_eonet_receive(GObject *object,GAsyncResult *result,gpointer user
                if(end!=found && seconds<=86400)ttl=(guint)seconds;
             }
          }
-         g_free(headers);g_free(headers_path);
-         v->eonet_valid_until=now+ttl;
+         gchar *lower=headers?g_ascii_strdown(headers,-1):NULL;
+         const gboolean no_store=lower && strstr(lower,"no-store")!=NULL;
+         g_free(lower);g_free(headers);g_free(headers_path);
+         v->eonet_valid_until=now+(no_store?0:ttl);
+         if(no_store) {
+            gchar *cache=map_eonet_cache_file(".json");
+            (void)g_remove(cache);g_free(cache);
+         }
          gchar *expiry=map_eonet_cache_file(".expiry");
-         gchar *date=g_strdup_printf("%"G_GINT64_FORMAT,v->eonet_valid_until);
-         (void)g_file_set_contents_full(expiry,date,-1,G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
-         g_free(date);g_free(expiry);
+         if(no_store)(void)g_remove(expiry);
+         else {
+            gchar *date=g_strdup_printf("%"G_GINT64_FORMAT,v->eonet_valid_until);
+            (void)g_file_set_contents_full(expiry,date,-1,
+                     G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+            g_free(date);
+         }
+         g_free(expiry);
          if(v->canvas)gtk_widget_queue_draw(v->canvas);
       }
    } else if(!v->eonet_stopping)
