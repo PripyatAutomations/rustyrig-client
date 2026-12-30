@@ -18,6 +18,29 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 graph authority accepted-type admission (implemented / verify)
+
+- **Headless provider and graph:** `librustyrig/v1.2.1-pre`
+  introduces optional `rr_block_pin_provider_t` descriptor enumeration
+  (`68a2b438`), graph port accepted-type registration and concrete
+  type selection (`c7e91796`, `7bca37f0`). Provider roles are
+  copied into the graph and checked for COS/PTT mismatch
+  (`3bd37071`, `da666152`); snapshots carry advertised masks,
+  and namespaced graph imports retain concrete resolved wire types
+  (`167405d8`).
+- **Regression guard:** `tests/audio_graph_pin_contract.c`
+  (`b2c0bdf6`, `76c7a6e9`) covers per-cable PCM/CV fanout, invalid
+  declarations, ambiguous intersections, namespaced snapshot reimport,
+  and COS/PTT role isolation. `bded5507` registers the test
+  in Makefile. No builds, tests or CI executed.
+- **Remaining:** No real module has opted into the new provider yet;
+  GTK/TUI/Remote interfaces still use their existing fixed-signal socket
+  inventories. Wire admission is graph-authoritative, not visual.
+  Add real provider enumeration, discoverable accepted masks,
+  explicit choice UI for ambiguous intersections, per-instance
+  type locking for switches, local/server parity and TUI verification.
+  The local graph does not yet claim polymorphic MIDI or MESSAGE support.
+
 ## December 30 headless multi-type contract and GTK/TUI projection (implemented / verify)
 
 - **Implemented shared contract (not yet wired into all authorities):**
