@@ -18,6 +18,18 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 detector wire endpoint consistency (implemented / verify)
+
+- **PB-02 / PB-09 partial:** Persisted graph wiring for utility detector
+  sources formerly used an approximate hardcoded output Y even when the
+  Tone Detector (`Y`) and speech/squelch detector (`V`) publish typed
+  Boolean sockets at different, potentially dynamic positions.
+  `f1eb1da4` now uses the published Boolean port geometry for the
+  visible wire origin. Source guard `574744ab` covers this alongside
+  the reverse-drag change. Untyped F-path behavior was not modified.
+  No builds/tests/CI; tester must check wire endpoints and gate signals
+  after movement, zoom, restart, and changing detector properties.
+
 ## December 30 typed DETECT-to-gate reverse wiring (implemented / verify)
 
 - **PB-09 / PB-02 (partial):** Reverse dragging into a utility Boolean
