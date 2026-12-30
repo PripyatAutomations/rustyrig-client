@@ -18,6 +18,30 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 headless multi-type contract and GTK/TUI projection (implemented / verify)
+
+- **Implemented shared contract (not yet wired into all authorities):**
+  `librustyaxe/v1.2.1-pre` `c037479a` adds plain-C accepted-type
+  masks to `rr_signal_port_contract_t`, directed per-wire concrete
+  resolution, ambiguity rejection, fixed-vs-ANY validation and PTT/COS
+  role-mismatch rejection. Regression assertions `b2a825d8` added.
+- **TUI-ready adapter:** `librustyui/patchbay.pin.h` (`5486e152`)
+  formats accepted types as `[PCM|MIDI]` independently of GTK or
+  curses; `fc5dc830` makes short-buffer failures atomic; tests
+  `a98d7e65` and `5a6869ce`. Existing TUI application menus are
+  **not yet connected** to this adapter.
+- **GTK view only:** Shared RustyUI `rr_gtk_graph_port_t` now projects
+  optional accepted-type masks (`dcc4f466`) and outlines explicitly
+  multi-type pins with a thin orange rim in standard/rackbay rendering
+  (`3aa1764a`); no authorization, topology or audio runtime changes.
+  Pin legend updated (`bc7d29ac`).
+- **OPEN:** Add module socket metadata and per-cable negotiation to real
+  graph authorities; populate the optional view field only from those
+  descriptors; TUI displays and selection lists to consume shared
+  contracts; Remote Routing/IC parity; maintain one negotiated
+  signal type across switch data pins and separate PTT authority.
+  No builds, CI or tests run, user GTK/TUI verification required.
+
 ## December 30 typed pin and hit testing audit (implemented / verify)
 
 - **PB-09 / type-neutral SPARE:** Paired trunk pins use the existing
