@@ -11764,7 +11764,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          }
          const double x1=gate->x+4.;
          const double y1=gate->y+
-            MAX((double)RR_GTK_GRAPH_NODE_H,64.+26.*gate->inputs)-9.;
+            MAX((double)RR_GTK_GRAPH_NODE_H,64.+26.*gate->inputs)-RR_GTK_LOGIC_DATA_PORT_BOTTOM_INSET;
          const unsigned rate=source->downstream_rate_hz ?
             source->downstream_rate_hz : source->rate_hz;
          const gboolean ready=rate && source->health==RR_AG_HEALTHY &&
@@ -11810,7 +11810,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          if(!mixer || !routing_block_on_page(mixer->id))continue;
          const double x0=gate->x+RR_GTK_GRAPH_NODE_W-4.;
          const double y0=gate->y+
-            MAX((double)RR_GTK_GRAPH_NODE_H,64.+26.*gate->inputs)-9.;
+            MAX((double)RR_GTK_GRAPH_NODE_H,64.+26.*gate->inputs)-RR_GTK_LOGIC_DATA_PORT_BOTTOM_INSET;
          const double x1=routing_node_x(mixer)+4.;
          const double y1=routing_node_y(mixer)+
             (node->route=='R' ? RR_GTK_GRAPH_PIN_R_Y :
@@ -20854,8 +20854,7 @@ static const rr_gtk_graph_port_t *routing_face_ports(const rr_ag_view_node_t *no
       rr_logic_find(node->id) : NULL;
    if(gate && !gate->constant && !gate->sign && !gate->timer && !gate->slew) {
       static rr_gtk_graph_port_t data_ports[2];
-      const double y=MAX((double)RR_GTK_GRAPH_NODE_H,
-         64.+26.*gate->inputs)-9.;
+      const double y=MAX((double)RR_GTK_GRAPH_NODE_H,64.+26.*gate->inputs)-RR_GTK_LOGIC_DATA_PORT_BOTTOM_INSET;
       data_ports[0]=(rr_gtk_graph_port_t){.name="DATA IN",
          .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
          .x=4.,.y=y};
