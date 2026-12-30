@@ -1199,7 +1199,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
       gtk_container_set_border_width(GTK_CONTAINER(box), 12);
       GtkWidget *mode = gtk_combo_box_text_new();
-      const char *labels[] = {"Duration (HIGH until timeout)", "Delay (one-shot pulse)", "Repeat (periodic pulse)", "Daily (local wall-clock pulse)",
+      const char *labels[] = {"Duration (HIGH until timeout)", "Delay (one-shot trigger)", "Repeat (periodic trigger)", "Daily (local wall-clock trigger)",
                               "Solar Timer (OUT / DUSK / DAWN)"};
       for (unsigned i = 0; i < G_N_ELEMENTS(labels); i++) {
          gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(mode), labels[i]);
@@ -1245,7 +1245,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(pulse_row),pulse_mode,TRUE,TRUE,0);
       gtk_box_pack_start(GTK_BOX(pulse_row),pulse_length,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(pulse_row),gtk_label_new("seconds"),FALSE,FALSE,0);
-      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Output type (Delay / Repeat / Daily / Solar)"),FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Output on trigger (Delay / Repeat / Daily / Solar)"),FALSE,FALSE,4);
       gtk_box_pack_start(GTK_BOX(box),pulse_row,FALSE,FALSE,4);
 
       GtkWidget *daily = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
