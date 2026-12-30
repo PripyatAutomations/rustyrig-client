@@ -9403,6 +9403,22 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             const rr_ag_view_node_t *producer = &graph_snapshot->nodes[src];
             unsigned slot = 0;
             const rr_ag_view_node_t *consumer = &graph_snapshot->nodes[dst];
+            /* graph_port_at returns an ordinal among ports on the hit
+             * side, NOT an index into the combined typed-port array.
+             * Resolve the actual center so a near-ring drop doesn't
+             * leave a ghost endpoint offset from the painted socket. */
+            const rr_ag_view_node_t *peer_node=&graph_snapshot->nodes[peer];
+            guint peer_ports_count=0,peer_ordinal=0;
+            const rr_gtk_graph_port_t *peer_ports=
+               routing_face_ports(peer_node,&peer_ports_count);
+            const rr_gtk_graph_port_t *peer_port=NULL;
+            for(guint k=0;peer_ports && k<peer_ports_count;k++) {
+               if(peer_ports[k].output==input)continue;
+               if(peer_ordinal++==(guint)pin) {
+                  peer_port=&peer_ports[k];
+                  break;
+               }
+            }
             /* Numbered output streams are independent mono producers.
              * Bind the actual Nn stream before any parent utility planner
              * can interpret its slot prefix as an ordinary DSP output. */
@@ -9414,10 +9430,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                    routing_trunk_port_signal(dst, dst_pin, TRUE, NULL) != RR_SIGNAL_PCM ||
                    !routing_source_can_feed_mix(producer, consumer->id))
                   return FALSE;
+               if(!peer_port)return FALSE;
                graph_drag_dest_channel = dst_pin;
                *source_index = src;
-               *snap_x = x;
-               *snap_y = y;
+               *snap_x = routing_node_x(peer_node)+peer_port->x;
+               *snap_y = routing_node_y(peer_node)+peer_port->y;
                return TRUE;
             }
             if (routing_modem_slot(&graph_snapshot->nodes[dst], &slot) &&
@@ -9427,11 +9444,12 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                    !routing_modem_source_compatible(routing_modem_active_engine(slot), producer->id)) {
                   return FALSE;
                }
+               if(!peer_port)return FALSE;
                graph_drag_modem_target = (gint)slot;
                graph_drag_modem_source_pin = (unsigned)src_pin;
                *source_index = src;
-               *snap_x = x;
-               *snap_y = y;
+               *snap_x = routing_node_x(peer_node)+peer_port->x;
+               *snap_y = routing_node_y(peer_node)+peer_port->y;
                return TRUE;
             }
          }
