@@ -17,6 +17,11 @@ assert "gtk_module_objs += gtk/gtk.notify.o" in rules
 assert "pkg-config --exists libnotify" in rules
 assert "GTK_CFLAGS += -DRR_GTK_HAS_LIBNOTIFY=1" in rules
 assert "GTK_LDFLAGS += ${notify_ldflags}" in rules
+# Signature input must be written by GNU make, not interpolated into
+# shell single quotes: CFLAGS_RRCLI contains nested quoted macro values.
+assert "GTK_BUILD_SIGNATURE_INPUT" in rules
+assert "$(file >$(GTK_BUILD_SIGNATURE_INPUT)," in rules
+assert "printf '%s\\n' '$(CC)' '$(CFLAGS)'" not in rules
 debian_rules=(root.parent/"debian/rules").read_text()
 assert "RRPK_OPT_NOTIFY" in debian_rules
 assert "DEB_WITH_NOTIFY" in debian_rules
