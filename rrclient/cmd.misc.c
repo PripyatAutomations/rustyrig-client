@@ -668,6 +668,20 @@ static void lookup_hover_ingest(const char *line) {
       return;
    const char *colon=strchr(line,':');
    if(!colon || colon==line || colon-line>40)return;
+   /* Public station summary only. Do not put street addresses, email,
+    * phone numbers, passwords or full QRZ response data into hover text. */
+   gchar *field=g_ascii_strdown(line,(gssize)(colon-line));
+   g_strstrip(field);
+   const char *const allowed[]={
+      "name","first name","last name","callsign","qth","city","state",
+      "province","country","county","grid","gridsquare","dxcc",
+      "license","class","operator",NULL
+   };
+   gboolean show=FALSE;
+   for(guint i=0;allowed[i];i++)
+      if(!strcmp(field,allowed[i])) { show=TRUE; break; }
+   g_free(field);
+   if(!show)return;
    gsize len=strlen(line);
    if(len>180 || strchr(line,'\r') || strchr(line,'\n'))return;
    gchar *previous=g_hash_table_lookup(lookup_hover_cache,lookup_hover_current);
