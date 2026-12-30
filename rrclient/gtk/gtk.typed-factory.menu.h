@@ -1112,14 +1112,6 @@ static inline gboolean rr_gtk_typed_page_block_hit(
    const rr_compound_graph_t *graph=rr_compound_catalog_graph(catalog,name);
    gboolean found=FALSE;
    if(graph && rr_compound_graph_page_type(graph)==(rr_compound_page_type_t)type) {
-      double min_x=G_MAXDOUBLE;
-      for(size_t i=0;i<rr_compound_graph_node_count(graph);i++) {
-         rr_compound_node_view_t node={0};
-         if(rr_compound_graph_node_at(graph,i,&node))
-            min_x=MIN(min_x,node.x);
-      }
-      if(min_x==G_MAXDOUBLE) min_x=320.;
-      const double shift=MAX(0.,290.-min_x);
       for(size_t i=rr_compound_graph_node_count(graph);i>0;i--) {
          rr_compound_node_view_t node={0};
          if(!rr_compound_graph_node_at(graph,i-1,&node) ||
