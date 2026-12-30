@@ -1683,6 +1683,18 @@ static void panel_view_snapshot(RRFloatPanel *p,const char *view) {
    rrclient_database_setting_set(dock_key,dock);
    g_free(dock);g_free(dock_key);g_free(key);
 }
+static void panel_view_set_face_visible(RRFloatPanel *p,const char *view) {
+   if(!p || !p->frame)return;
+   const guint mask=p->all_views?
+      panel_hide_reasons & ~RR_FLOATING_HIDE_TAB : panel_hide_reasons;
+   const gboolean allowed=panel_view_allowed(p,view) &&
+      !p->room_hidden && !p->explicitly_hidden && !p->minimized &&
+      (!mask || p->rooted_workspace);
+   if(allowed)
+      gtk_widget_show(p->frame);
+   else
+      gtk_widget_hide(p->frame);
+}
 static void panel_view_restore(RRFloatPanel *p,const char *view) {
    if(!p || p->modal || !p->frame || !view || p->rooted_workspace)return;
    char *key=panel_view_layout_key(p,view);
@@ -1698,6 +1710,7 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
       p->explicitly_hidden=FALSE;
       p->minimized=FALSE;
       gtk_widget_set_no_show_all(p->frame,FALSE);
+      panel_view_set_face_visible(p,view);
       g_free(dock);
       return;
    }
@@ -1765,6 +1778,7 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
    gtk_widget_queue_resize(p->frame);
    p->last_saved_valid=FALSE;
    p->restoring_state=FALSE;
+   panel_view_set_face_visible(p,view);
 }
 void rr_floating_panels_view_changed(GtkWidget *page) {
    char *name = panel_view_name(page);
