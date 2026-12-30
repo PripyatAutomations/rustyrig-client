@@ -5371,6 +5371,7 @@ static void map_eonet_draw(MapView *v,cairo_t *cr,int w,int h,guint layer) {
    cairo_save(cr);
    for(guint i=0;i<v->eonet_points->len;i++) {
       MapEonetPoint *p=&g_array_index(v->eonet_points,MapEonetPoint,i);
+      if(map_eonet_category_layer(p->category)!=layer)continue;
       double x,y;project(v,p->lon,p->lat,w,h,&x,&y);
       if(x<0.||x>=w||y<0.||y>=h)continue;
       guint col=(guint)x/spacing,row=(guint)y/spacing;
@@ -5382,6 +5383,8 @@ static void map_eonet_draw(MapView *v,cairo_t *cr,int w,int h,guint layer) {
       if(!strcmp(p->category,"wildfires")){label="F";color=map_rgb(.96,.37,.19);}
       else if(!strcmp(p->category,"volcanoes")){label="V";color=map_rgb(.93,.48,.20);}
       else if(!strcmp(p->category,"severeStorms")){label="S";color=map_rgb(.32,.70,.95);}
+      else if(!strcmp(p->category,"floods")){label="W";color=map_rgb(.18,.58,.91);}
+      else if(!strcmp(p->category,"landslides")){label="L";color=map_rgb(.68,.47,.30);}
       else if(!strcmp(p->category,"dustHaze")){label="D";color=map_rgb(.86,.75,.48);}
       const double r=MAX(7.,8.*map_marker_draw_scale(v));
       cairo_new_path(cr);
@@ -5417,6 +5420,7 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
    double distance=225.;
    for(guint i=0;i<v->eonet_points->len;i++) {
       MapEonetPoint *p=&g_array_index(v->eonet_points,MapEonetPoint,i);
+      if(!v->layer_visible[map_eonet_category_layer(p->category)])continue;
       double x,y;project(v,p->lon,p->lat,w,h,&x,&y);
       double dx=x-event->x,dy=y-event->y;
       if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
@@ -9940,7 +9944,13 @@ static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
       m->has_data=v->eonet_points!=NULL;
       m->fetching=v->eonet_fetching;
       m->stale_after_seconds=172800;
-      if(v->eonet_points)m->records=v->eonet_points->len;
+      if(v->eonet_points) {
+         for(guint i=0;i<v->eonet_points->len;i++) {
+            const MapEonetPoint *point=&g_array_index(
+               v->eonet_points,MapEonetPoint,i);
+            if(map_eonet_category_layer(point->category)==id)m->records++;
+         }
+      }
       break;
    case MAP_SATELLITES:
       m->source="CelesTrak · GP OMM/CSV (orbital epochs)";
