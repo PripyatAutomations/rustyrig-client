@@ -30,6 +30,15 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   No builds/tests/CI run. B11 (ack/failure/timeout visualization),
   B12 (disconnect semantics), and full B13 remain open.
 
+## December 30 Remote Trunk malformed-profile status (implemented / verify)
+
+- **C03 / C05 partial:** The server's control-plane status batch retains
+  paired trunks whose saved PCM profile is malformed. Such rows report
+  `invalid` rather than disappearing or being mistaken for `off`,
+  `compatible`, or running media. Server commits `b112772b`,
+  `4c82f202`. Actual streaming remains C04/C07/C10-C15; no build
+  or live test performed.
+
 ## December 30 recovery notes (not acceptance-tested)
 
 - **PB-06 / panel views:** Bulk **Panel Visibility** picker with per-tab
