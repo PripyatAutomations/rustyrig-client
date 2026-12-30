@@ -8,6 +8,9 @@
 #if !defined(__rrclient_gtk_ptt_btn_h)
 #define __rrclient_gtk_ptt_btn_h
 #include <librustyaxe/config.h>
+#include <glib.h>
+/* Last observed own PTT, monotonic microseconds; zero if never seen. */
+extern gint64 ptt_button_last_own_tx_us(void);
 
 extern void ptt_button_refresh(void); // re-evaluate colors (userlist TX changes)
 extern void ptt_button_set_online(bool online);
