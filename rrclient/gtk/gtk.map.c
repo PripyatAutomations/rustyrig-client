@@ -3193,11 +3193,10 @@ static gchar *map_amsat_cache_path(void) {
                             "amsat-recent-reports.json",NULL);
 }
 static GHashTable *map_amsat_parse(const char *body,gint64 now) {
-   if(!body || strlen(body)>1024*1024 || *body!='{')return NULL;
+   if(!body || strlen(body)>2u*1024u*1024u || *body!='{')return NULL;
    dict *d=json2dict(body);
    if(!d)return NULL;
-   if(dict_get_type(d,"meta.count")==VAL_END ||
-      dict_get_type(d,"data")==VAL_END) {
+   if(dict_get_type(d,"meta.count")==VAL_END) {
       dict_free(d);return NULL;
    }
    GHashTable *reports=g_hash_table_new_full(g_int64_hash,g_int64_equal,g_free,g_free);
@@ -3271,7 +3270,7 @@ static gboolean map_amsat_refresh(gpointer unused) {
       !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
    const char *const args[]={"curl","--fail","--silent","--show-error",
       "--location","--proto","=https","--proto-redir","=https",
-      "--max-time","25","--max-filesize","1048576",
+      "--max-time","25","--max-filesize","2097152",
       "--header","User-Agent: RustyRig/1.2.1 (+https://github.com/PripyatAutomations/rustyrig-client)",
       MAP_AMSAT_URL,NULL};
    GError *error=NULL;
@@ -3292,7 +3291,7 @@ static gboolean map_amsat_refresh(gpointer unused) {
 static void map_amsat_load_cache(MapView *v) {
    gchar *path=map_amsat_cache_path(),*body=NULL;
    GStatBuf st={0};
-   if(g_stat(path,&st)==0 && st.st_size>0 && st.st_size<=1024*1024 &&
+   if(g_stat(path,&st)==0 && st.st_size>0 && st.st_size<=2*1024*1024 &&
       (gint64)time(NULL)-st.st_mtime<86400 &&
       g_file_get_contents(path,&body,NULL,NULL))
       map_amsat_accept(v,body,st.st_mtime,FALSE);
@@ -10094,6 +10093,13 @@ static void map_layers_rebuild(MapView *v) {
          gtk_box_pack_start(GTK_BOX(group),v->satnogs_status,FALSE,FALSE,4);
          map_satnogs_select(v);
          map_satnogs_status_update(v);
+         GtkWidget *amsat_note=gtk_label_new(
+            "Green halo: a recent positive AMSAT reception report (24h). "
+            "Only the newest 500 reports are sampled; no halo means unknown, "
+            "not a confirmed inactive satellite. Source: status.amsat.org (CC BY 4.0).");
+         gtk_label_set_xalign(GTK_LABEL(amsat_note),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(amsat_note),TRUE);
+         gtk_box_pack_start(GTK_BOX(group),amsat_note,FALSE,FALSE,3);
          v->satellite_pass_status=gtk_label_new(NULL);
          gtk_label_set_line_wrap(GTK_LABEL(v->satellite_pass_status),TRUE);
          gtk_label_set_xalign(GTK_LABEL(v->satellite_pass_status),0.);
