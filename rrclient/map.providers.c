@@ -20,11 +20,18 @@ static const rr_map_provider_desc_t providers[] = {
    {RR_MAP_LAYER_DRAP,       "space.drap",      "HF absorption (D-RAP)","NOAA/SWPC",            RR_MAP_PROVIDER_HTTP_RASTER, 300, 300, false, true},
    {RR_MAP_LAYER_SOLAR,      "space.solar",     "Solar indices",         "NOAA/SWPC",            RR_MAP_PROVIDER_STATUS,      300, 300, false, true},
    {RR_MAP_LAYER_DX_RBN,     "ham.dxrbn",       "DX spots / RBN",        "DX cluster / RBN",     RR_MAP_PROVIDER_STREAM,        0,   0, false, false},
-   {RR_MAP_LAYER_POTA_SOTA,  "ham.potasota",    "POTA / SOTA",           "POTA / SOTA",          RR_MAP_PROVIDER_HTTP_JSON,   300, 120, false, false},
+   {RR_MAP_LAYER_POTA_SOTA,  "ham.potasota",    "POTA activators",       "Parks on the Air",     RR_MAP_PROVIDER_HTTP_JSON,   300, 300, false, true},
    {RR_MAP_LAYER_GLOBAL_IR,  "weather.global_ir","Global infrared mosaic", "NOAA nowCOAST",      RR_MAP_PROVIDER_HTTP_RASTER,3600,1800,false, true},
    {RR_MAP_LAYER_LOCAL_WSPR, "ham.wspr_local",  "Locally heard WSPR",    "Local modem decodes",  RR_MAP_PROVIDER_LOCAL,       0,   0, false, true},
    {RR_MAP_LAYER_LOCAL_FT,   "ham.ft_local",    "Locally heard FT8/FT4", "Local modem decodes",  RR_MAP_PROVIDER_LOCAL,       0,   0, false, true},
-   {RR_MAP_LAYER_USGS_QUAKES,"geo.usgs_quakes", "USGS earthquakes",     "USGS",                 RR_MAP_PROVIDER_HTTP_JSON, 900,300,false,true}
+   {RR_MAP_LAYER_USGS_QUAKES,"geo.usgs_quakes", "USGS earthquakes",     "USGS",                 RR_MAP_PROVIDER_HTTP_JSON, 900,300,false,true},
+   {RR_MAP_LAYER_PSKREPORTER,"ham.pskreporter","PSK Reporter paths",  "PSK Reporter",         RR_MAP_PROVIDER_HTTP_JSON,300,300,false,true},
+   {RR_MAP_LAYER_EONET_OTHER, "nasa.eonet.other", "NASA other events",  "NASA EONET",            RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true},
+   {RR_MAP_LAYER_EONET_FIRES, "nasa.eonet.wildfires","NASA wildfires",  "NASA EONET",            RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true},
+   {RR_MAP_LAYER_EONET_VOLCANOES,"nasa.eonet.volcanoes","NASA volcanoes","NASA EONET",         RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true},
+   {RR_MAP_LAYER_EONET_STORMS,"nasa.eonet.storms","NASA severe storms","NASA EONET",           RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true},
+   {RR_MAP_LAYER_EONET_FLOODS,"nasa.eonet.floods","NASA floods",        "NASA EONET",            RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true},
+   {RR_MAP_LAYER_EONET_LANDSLIDES,"nasa.eonet.landslides","NASA landslides","NASA EONET",       RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true}
 };
 _Static_assert(sizeof(providers)/sizeof(providers[0]) == RR_MAP_LAYER_PROVIDER_COUNT,
                "provider registry and IDs out of sync");
