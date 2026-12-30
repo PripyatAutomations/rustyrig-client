@@ -1085,6 +1085,7 @@ static GtkWidget *sstv_gallery_image(decode_tab_t *tab,GdkPixbuf *pix,
    gtk_box_pack_start(GTK_BOX(row),gtk_label_new("Slant"),FALSE,FALSE,0);
    GtkWidget *slant=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,
                                              -.5,.5,.005);
+   gtk_range_set_value(GTK_RANGE(slant),0.);
    gtk_scale_set_digits(GTK_SCALE(slant),3);
    gtk_widget_set_tooltip_text(slant,
       "Horizontal shift in raw pixels per decoded line; 0 preserves original");
@@ -1135,7 +1136,11 @@ static void decode_sstv_begin(decode_tab_t *tab, const char *payload) {
    g_clear_object(&tab->sstv_full);
    tab->sstv_image = NULL;
    tab->sstv_rows = 0;
-   GdkPixbuf *pix = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, MIN(width, 640u), MIN(height, 512u));
+   const unsigned preview_width=MIN(width,sstv_tile_width(tab));
+   const unsigned preview_height=MAX(1u,(unsigned)round(
+      (double)height*preview_width/width));
+   GdkPixbuf *pix = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8,
+                                  preview_width,preview_height);
    if (!pix) {
       return;
    }
