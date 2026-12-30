@@ -15012,7 +15012,7 @@ typedef struct routing_compact_control {
    gboolean updating, knob_dragging;
    double knob_y, knob_initial;
    RRFloatPanel *panel;
-   GtkWidget *value, *knob, *selector, *toggle, *label_widget, *move_handle;
+   GtkWidget *value, *knob, *selector, *toggle;
 } routing_compact_control_t;
 typedef struct {
    char worker[64], element[96], property[96];
@@ -18297,6 +18297,7 @@ static void routing_compact_draw(cairo_t *cr) {
 /* Switch provider: one schema, native values, shared GTK/script setter.
  * All calls are on the GTK owner thread. */
 static const rr_property_descriptor_t switch_properties[]={
+   {.name="name",.label="Internal name",.type=VAL_STR,.readable=true},
    {.name="title",.label="Title",.type=VAL_STR,.readable=true,.writable=true},
    {.name="label",.label="Label",.type=VAL_STR,.readable=true,.writable=true},
    {.name="style",.label="Style",.type=VAL_STR,.readable=true,.writable=true,
@@ -18646,6 +18647,11 @@ static bool switch_read(void *owner,const char *id,const char *name,rr_property_
    if(!c||!out||!switch_describe(NULL,id,name,&d)) return false;
    *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
    if(!strcmp(name,"momentary")) out->value.i=c->momentary!=FALSE;
+   else if(!strcmp(name,"name")) {
+      static char internal_name[64];
+      g_snprintf(internal_name,sizeof(internal_name),"control.%s",c->uuid);
+      out->value.s=internal_name;
+   }
    else if(!strcmp(name,"title")) out->value.s=c->title;
    else if(!strcmp(name,"label")) out->value.s=c->label;
    else if(!strcmp(name,"style")) out->value.s=c->switch_style[0]?c->switch_style:"toggle";
@@ -18759,6 +18765,7 @@ static const rr_block_property_provider_t switch_provider={
 /* Editable widget metadata is another provider, not a bespoke dialog.
  * The same generic Properties editor works for knobs, sliders and enums. */
 static const rr_property_descriptor_t compact_metadata[]={
+   {.name="name",.label="Internal name",.type=VAL_STR,.readable=true},
    {.name="title",.label="Title",.type=VAL_STR,.readable=true,.writable=true},
    {.name="kind",.label="Widget kind",.type=VAL_STR,.readable=true},
    {.name="style",.label="Widget style",.type=VAL_STR,.readable=true,.writable=true,
@@ -18820,6 +18827,11 @@ static bool compact_metadata_read(void *owner,const char *id,const char *name,rr
    *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
    if(!strcmp(name,"kind") || !strcmp(name,"style")) out->value.s=c->kind;
    else if(!strcmp(name,"target")) out->value.s=c->id;
+   else if(!strcmp(name,"name")) {
+      static char internal_name[64];
+      g_snprintf(internal_name,sizeof(internal_name),"control.%s",c->uuid);
+      out->value.s=internal_name;
+   }
    else if(!strcmp(name,"title")) out->value.s=c->title;
    else if(!strcmp(name,"label")) out->value.s=c->has_label?c->label:"";
    else if(!strcmp(name,"minimum")) out->value.d=c->minimum;
