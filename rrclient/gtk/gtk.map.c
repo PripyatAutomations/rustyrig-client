@@ -9881,6 +9881,126 @@ static gboolean map_layer_scale_scroll(GtkWidget *widget,
 /* Empty panel area is not a scroll dead zone: redirect unhandled wheel
  * events to the Layers list. Native scroll handling on the list and
  * numeric controls runs before this window-level fallback. */
+/* Non-invasive hover summary for decoded and live receiver markers.
+ * This is deliberately read-only: context menus still own commands and
+ * detailed editing. Do not execute lookups or network requests on motion. */
+static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
+                                           gboolean keyboard,GtkTooltip *tip,
+                                           gpointer unused) {
+   (void)unused;
+   if(keyboard || map_view.dragging)return FALSE;
+   MapView *v=&map_view;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   if(w<1 || h<1)return FALSE;
+   const double period=w*v->zoom;
+   if(v->sdr_receivers && v->receivers) {
+      double closest=14.*14.;
+      const rr_receiver_directory_snapshot_row_t *found=NULL;
+      for(size_t i=0;i<v->receiver_count;i++) {
+         const rr_receiver_directory_snapshot_row_t *r=&v->receivers[i];
+         rr_map_bounds_t bounds;
+         if(r->deleted || !r->url[0] || !r->grid[0] ||
+            !rr_map_grid_bounds(r->grid,&bounds))continue;
+         double x,y;
+         project(v,bounds.lon,bounds.lat,w,h,&x,&y);
+         double dx=period>0.?remainder(x-px,period):x-px;
+         const double dy=y-py,dist=dx*dx+dy*dy;
+         if(dist<closest){closest=dist;found=r;}
+      }
+      if(found) {
+         const gboolean connected=
+            rrclient_local_bridge_ui_connected(found->url) ||
+            rrclient_receiver_is_connected_any(found->url);
+         char *summary=g_strdup_printf(
+            "%s\nGrid: %s\nDriver: %s\nStatus: %s\n%s",
+            found->name[0]?found->name:"SDR receiver",found->grid,
+            found->driver[0]?found->driver:"Unknown",
+            connected?"Connected":"Not connected",found->url);
+         gtk_tooltip_set_text(tip,summary);
+         g_free(summary);
+         return TRUE;
+      }
+   }
+   if(v->layer_visible[MAP_SEA_TEMP_POINTS] && v->sea_points &&
+      (gint64)time(NULL)-v->sea_points_updated<=21600) {
+      for(guint i=0;i<v->sea_points->len;i++) {
+         const MapSeaPoint *p=&g_array_index(v->sea_points,MapSeaPoint,i);
+         double x,y;
+         project(v,p->lon,p->lat,w,h,&x,&y);
+         const double dx=period>0.?remainder(x-px,period):x-px;
+         if(dx*dx+(y-py)*(y-py)>14.*14.)continue;
+         char *summary=g_strdup_printf(
+            "NOAA NDBC %s\nSea temperature: %.1f°C (%.1f°F)",
+            p->id,p->celsius,p->celsius*1.8+32.);
+         gtk_tooltip_set_text(tip,summary);
+         g_free(summary);
+         return TRUE;
+      }
+   }
+   if(v->layer_visible[MAP_USGS_QUAKES] && v->quakes_snapshot &&
+      (gint64)time(NULL)-v->quakes_updated<=7200) {
+      for(guint i=0;i<v->quakes_snapshot->events->len;i++) {
+         const rr_map_quake_t *q=&g_array_index(
+            v->quakes_snapshot->events,rr_map_quake_t,i);
+         double x,y;
+         project(v,q->longitude,q->latitude,w,h,&x,&y);
+         const double dx=period>0.?remainder(x-px,period):x-px;
+         if(dx*dx+(y-py)*(y-py)>15.*15.)continue;
+         char *summary=g_strdup_printf(
+            "Earthquake M %.1f\n%s\nDepth: %.1f km",
+            q->magnitude,q->place,q->depth_km);
+         gtk_tooltip_set_text(tip,summary);
+         g_free(summary);
+         return TRUE;
+      }
+   }
+   if(!v->store.spots)return FALSE;
+   sqlite3_stmt *q=NULL;
+   if(sqlite3_prepare_v2(v->store.spots,
+      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz "
+      "FROM spots ORDER BY received_at DESC LIMIT 700",
+      -1,&q,NULL)!=SQLITE_OK)return FALSE;
+   gboolean found=FALSE;
+   double closest=14.*14.;
+   char *summary=NULL;
+   while(sqlite3_step(q)==SQLITE_ROW) {
+      const char *call=(const char *)sqlite3_column_text(q,0);
+      const char *grid=(const char *)sqlite3_column_text(q,1);
+      const char *mode=(const char *)sqlite3_column_text(q,4);
+      if(!call || !mode)continue;
+      const gboolean aprs=!g_ascii_strcasecmp(mode,"aprs") &&
+                           (!grid || !*grid);
+      if((aprs && !v->aprs_positions) || (!aprs && !v->modem_decodes))
+         continue;
+      const gint64 received=sqlite3_column_int64(q,6);
+      if(!aprs && received<(gint64)time(NULL)-7200)continue;
+      const char *message=(const char *)sqlite3_column_text(q,5);
+      if(v->cq_only && !rr_map_message_is_cq(message))continue;
+      double lat=sqlite3_column_double(q,2),lon=sqlite3_column_double(q,3);
+      map_spot_display_position(call,grid,&lat,&lon);
+      double x,y;
+      project(v,lon,lat,w,h,&x,&y);
+      const double dx=period>0.?remainder(x-px,period):x-px;
+      const double dist=dx*dx+(y-py)*(y-py);
+      if(dist>=closest)continue;
+      closest=dist;
+      gint64 hz=sqlite3_column_int64(q,7);
+      char freq[72];
+      map_rf_frequency_label(hz>0?(guint64)hz:0,freq,sizeof(freq));
+      g_free(summary);
+      summary=g_strdup_printf(
+         "%s · %s%s%s\nFrequency: %s\nHeard: %lld min ago%s%s",
+         call,mode,grid&&*grid?" · ":"",grid?grid:"",
+         freq,(long long)MAX((gint64)0,((gint64)time(NULL)-received)/60),
+         message&&*message?"\n":"",message?message:"");
+      found=TRUE;
+   }
+   sqlite3_finalize(q);
+   if(found)gtk_tooltip_set_text(tip,summary);
+   g_free(summary);
+   return found;
+}
 static gboolean map_layers_window_scroll(GtkWidget *window,
    GdkEventScroll *event,gpointer user) {
    (void)window;
@@ -11414,6 +11534,8 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas,"query-tooltip",
                     G_CALLBACK(map_weather_icons_tooltip),NULL);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
+   g_signal_connect(v->canvas, "query-tooltip",
+                    G_CALLBACK(map_marker_summary_tooltip), NULL);
    /* Legend hit-testing precedes map actions, but normal clicks still
     * reach receiver/marker handlers and the original pan handler. */
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_scale_press),NULL);
