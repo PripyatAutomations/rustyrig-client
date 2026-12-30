@@ -18,6 +18,14 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 arbitrary Place Marker from map canvas/toolbar (implemented / verify)
+
+- `rrclient/gtk/gtk.map.c` `cde03395`: persisted `MapUserMarker.symbol` selector (pushpin, dot, star, diamond, flag, cross), backward-compatible default pushpin for existing `map.user-markers.v1` records, dedicated Cairo shapes sharing existing marker labels/colors/visibility.
+- `a1dac2eb`: existing saved-marker editor extended with chosen symbol, free-form label and note, and optional 2/4/6/8-character Maidenhead grid **or** explicit decimal latitude (-90..90) / longitude (-180..180). Grid takes precedence (its center is saved), with clear tooltip. Invalid/missing coordinates fail validation and keep editor open; no default station position.
+- `13101d14`: toolbar **Place Marker** opens the shared dialog with blank location; map canvas right-click **Place Marker…** prepopulates the clicked map position, captured before provider-specific right-click processing. An idle action copies the coordinates before the menu is destroyed, avoiding dangling GTK menu pointers.
+- `7e143fec`: removes the now-redundant older grid-only Place Marker editor and creation helper, while retaining saved marker edit, decode-to-marker, persistence and right-click actions.
+- `rrclient/tests/test_map_place_marker.py` `8c48684b`: static regression guards for menu/toolbar callbacks, symbols, persistence, location parsing, and deleted legacy code. **Not built/tested**. VERIFY manual placements (blank / clicked / lat+lon / grid), invalid coordinates, marker symbol reload/edit, antimeridian, and high-DPI. `main` unchanged.
+
 ## December 30 map marker hover, scale navigation, and compact toolbar (implemented / verify)
 
 - `rrclient/gtk/gtk.map.c` `8229b7d7`, `d06e7dd0`, `614e7bde`: extends existing saved-marker and weather-symbol GTK tooltips with read-only hover details for live SDR/remote rig listening sources, directory SDR markers, decoded spots, METAR stations, POTA spots, sea temperatures and USGS earthquakes. Decode summaries include callsign/mode/grid/frequency, relative age, a bounded message excerpt. Existing context menus remain for commands and editing; no network requests initiated from pointer hover.
