@@ -27,6 +27,14 @@ assert "map_layers_sidebar_new(" in layers
 assert "gtk_popover_popup(" not in layers
 assert "gtk_popover_popdown(" not in layers
 assert 'gtk_box_reorder_child(GTK_BOX(options),layers_shortcut,0);' in s
+assert 'gtk_toggle_button_new_with_label("Layers")' in s
+assert 'gtk_paned_pack1(GTK_PANED(v->layers_paned),layers_sidebar,FALSE,FALSE);' in s
+assert 'gtk_paned_pack2(GTK_PANED(v->layers_paned),v->decodes_paned,TRUE,FALSE);' in s
+assert 'gtk_box_pack_start(GTK_BOX(panel),scroll,TRUE,TRUE,0);' in s
+assert 'g_signal_connect(close,"clicked",G_CALLBACK(map_layers_sidebar_close),v);' in s
+assert 'rrclient_database_setting_get("map.layers.sidebar.visible")' in s
+assert 'rrclient_database_setting_get("map.layers.sidebar.width")' in s
+assert 'if(!v->layers_visible)' in s
 assert "map_great_circle_stroke(" in s
 assert 'rr_gtk_graph_photo_button_new_named(' in s
 assert 'GTK_ORIENTATION_HORIZONTAL,15,200,5' in s
