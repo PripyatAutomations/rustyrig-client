@@ -255,11 +255,14 @@ static void panel_known_view_collect(const char *key,const char *value,
    if(value && *value && !strchr(value,'\n'))
       g_ptr_array_add(views,g_strdup(value));
 }
+static gint panel_known_view_compare(gconstpointer a,gconstpointer b) {
+   return g_strcmp0(*(const char *const *)a,*(const char *const *)b);
+}
 static GPtrArray *panel_known_views(void) {
    GPtrArray *views=g_ptr_array_new_with_free_func(g_free);
    rrclient_database_setting_foreach_prefix(PANEL_KNOWN_VIEW_PREFIX,
                                             panel_known_view_collect,views);
-   g_ptr_array_sort(views,(GCompareFunc)g_strcmp0);
+   g_ptr_array_sort(views,panel_known_view_compare);
    return views;
 }
 static const char *panel_view_display_name(const char *view) {
