@@ -6881,6 +6881,21 @@ static void map_callsign_lookup(const char *call) {
    }
    g_free(url);g_free(escaped);
 }
+static void map_qrz_call_lookup(const char *call) {
+   if(!call || !*call || strlen(call)>24 || !rrclient_qrz_lookup_available())
+      return;
+   for(const unsigned char *p=(const unsigned char *)call;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='/' && *p!='-' && *p!='.')
+         return;
+   char *args[]={"qrz",(char *)call,NULL};
+   (void)cmd_qrz(2,args);
+}
+static void map_saved_marker_qrz_clicked(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *uuid=g_object_get_data(G_OBJECT(item),"map-marker-id");
+   MapUserMarker *m=map_user_marker_find(uuid);
+   if(m)map_qrz_call_lookup(m->callsign);
+}
 static void map_saved_marker_lookup_clicked(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *uuid=g_object_get_data(G_OBJECT(item),"map-marker-id");
@@ -6986,6 +7001,7 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
    } actions[] = {
       {"Edit Marker…",G_CALLBACK(map_saved_marker_edit_clicked)},
       {"Lookup Callsign",G_CALLBACK(map_saved_marker_lookup_clicked)},
+      {"Lookup on QRZ",G_CALLBACK(map_saved_marker_qrz_clicked)},
       {"Rename",G_CALLBACK(map_user_marker_rename)},
       {"Clear Marker",G_CALLBACK(map_user_marker_delete)},
       {"Change Color",G_CALLBACK(map_user_marker_color)}};
@@ -6993,6 +7009,8 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
       GtkWidget *action = gtk_menu_item_new_with_label(actions[i].name);
       g_object_set_data_full(G_OBJECT(action), "map-marker-id", g_strdup(m->uuid), g_free);
       if(i==1 && !m->callsign[0])gtk_widget_set_sensitive(action,FALSE);
+      if(i==2 && (!m->callsign[0] || !rrclient_qrz_lookup_available()))
+         gtk_widget_set_sensitive(action,FALSE);
       g_signal_connect(action, "activate", actions[i].callback, NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), action);
    }
@@ -8429,6 +8447,11 @@ static void map_decoded_lookup_action(GtkMenuItem *item,gpointer user) {
    MapDecodedContext *ctx=user;
    if(ctx)map_callsign_lookup(ctx->marker.callsign);
 }
+static void map_decoded_qrz_action(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   MapDecodedContext *ctx=user;
+   if(ctx)map_qrz_call_lookup(ctx->marker.callsign);
+}
 static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
    (void)item;
    MapDecodedContext *ctx=user;
@@ -8784,12 +8807,15 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
    const struct {const char *label;GCallback callback;} actions[]={
       {"Details…",G_CALLBACK(map_decoded_details_action)},
       {"Lookup Callsign",G_CALLBACK(map_decoded_lookup_action)},
+      {"Lookup on QRZ",G_CALLBACK(map_decoded_qrz_action)},
       {"Save Marker…",G_CALLBACK(map_decoded_save_action)},
       {"Clear Marker",G_CALLBACK(map_decoded_clear_action)}
    };
    for(guint i=0;i<G_N_ELEMENTS(actions);i++) {
       GtkWidget *action=gtk_menu_item_new_with_label(actions[i].label);
       if(i==1 && !picked->marker.callsign[0])
+         gtk_widget_set_sensitive(action,FALSE);
+      if(i==2 && (!picked->marker.callsign[0] || !rrclient_qrz_lookup_available()))
          gtk_widget_set_sensitive(action,FALSE);
       g_signal_connect(action,"activate",actions[i].callback,picked);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),action);
