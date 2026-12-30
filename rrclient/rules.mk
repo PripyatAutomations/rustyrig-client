@@ -368,16 +368,7 @@ endif
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
 
-# GNU make does not notice changes to a recipe's compiler flags. Keep a
-# signature of the effective GTK compile/link configuration and invalidate
-# GTK objects/module exactly when that configuration changes (for example,
-# USE_LIBNOTIFY toggling). This avoids stale objects retaining unresolved
-# optional-feature references after an incremental toolkit build.
-GTK_BUILD_SIGNATURE := $(shell printf '%s\n' '$(CC)' '$(CFLAGS)' '$(CFLAGS_RRCLI)' '$(GTK_CFLAGS)' '$(GTK_LDFLAGS)' '$(notify_ldflags)' '$(USE_LIBNOTIFY)' | sha256sum | cut -c1-32)
-GTK_BUILD_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-build.signature
-ifneq ($(shell cat $(GTK_BUILD_SIGNATURE_FILE) 2>/dev/null),$(GTK_BUILD_SIGNATURE))
-$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_FILE)); printf '%s\n' '$(GTK_BUILD_SIGNATURE)' > $(GTK_BUILD_SIGNATURE_FILE).tmp && mv -f $(GTK_BUILD_SIGNATURE_FILE).tmp $(GTK_BUILD_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
-endif
+
 # The entire graph and schematic renderer is supplied by librustyui-gtk.
 # Record a real DT_NEEDED dependency so dlopen never relies on accidentally
 # finding rrui_gtk_schematic_draw() in the client process.
@@ -401,6 +392,17 @@ ifeq ($(OS),WIN64)
 GTK_LDFLAGS += $(RRCLIENT_SCRIPT_LIBS) -lrustyrig -lfwdspmgr -lrrprotocol -lrustyaxe -lrustyirc -lcrypto -larchive
 GTK_LDFLAGS += -ldwmapi -ladvapi32 -lgdi32
 LDFLAGS_RRCLI += -ladvapi32
+endif
+
+# GNU make does not notice changes to a recipe's compiler flags. Keep a
+# signature of the effective GTK compile/link configuration and invalidate
+# GTK objects/module exactly when that configuration changes (for example,
+# USE_LIBNOTIFY toggling). This avoids stale objects retaining unresolved
+# optional-feature references after an incremental toolkit build.
+GTK_BUILD_SIGNATURE := $(shell printf '%s\n' '$(CC)' '$(CFLAGS)' '$(CFLAGS_RRCLI)' '$(GTK_CFLAGS)' '$(GTK_LDFLAGS)' '$(notify_ldflags)' '$(USE_LIBNOTIFY)' | sha256sum | cut -c1-32)
+GTK_BUILD_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-build.signature
+ifneq ($(shell cat $(GTK_BUILD_SIGNATURE_FILE) 2>/dev/null),$(GTK_BUILD_SIGNATURE))
+$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_FILE)); printf '%s\n' '$(GTK_BUILD_SIGNATURE)' > $(GTK_BUILD_SIGNATURE_FILE).tmp && mv -f $(GTK_BUILD_SIGNATURE_FILE).tmp $(GTK_BUILD_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
 endif
 
 # Generate a catalog of literal log subsystems for the GTK level composer.
