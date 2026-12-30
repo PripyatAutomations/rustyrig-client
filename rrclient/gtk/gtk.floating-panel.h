@@ -106,8 +106,12 @@ gboolean rr_floating_panel_visible_named(const char *id);
 gboolean rr_floating_panel_rolled_named(const char *id);
 gboolean rr_floating_panel_reveal_named(const char *id);
 gboolean rr_floating_panel_set_visible_named(const char *id, gboolean visible);
-/* Per-notebook-view visibility; independent of global Show/Hide and docking.
- * The policy is saved under the panel ID and the current view identity. */
+/* Per-notebook-view presentation. Switching pages snapshots and restores
+ * each live panel's own position, zoom, opacity, rolled/hidden/minimized flags
+ * and dock placement, without cloning the panel's backing GTK widget.
+ * Settings > Visibility selects individual known tabs or All tabs (also
+ * future tabs). A never-visited view inherits the last layout as a template.
+ * Explicit local selections override an all-views default. */
 void rr_floating_panels_view_changed(GtkWidget *page);
 gboolean rr_floating_panel_visible_in_view(const char *id);
 void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible);
