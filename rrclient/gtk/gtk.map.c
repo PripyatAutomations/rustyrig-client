@@ -5869,20 +5869,32 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                      }
                   if(clash)continue;
                   labels[shown_labels++]=bounds;
-                  map_source(cr,rank?map_rgb(.08,.09,.13):v->palette.land,
-                             rank?.93:.86*opacity);
-                  cairo_rectangle(cr,left,top,width,height);
-                  cairo_fill(cr);
-                  if(rank) {
-                     map_source(cr,marker_color,opacity);
-                     cairo_set_line_width(cr,1.5);
-                     cairo_rectangle(cr,left+.75,top+.75,width-1.5,height-1.5);
-                     cairo_stroke(cr);
+                  /* Watch hits need an unmistakable filled tag, not just
+                   * an outline around an otherwise ordinary decode label.
+                   * Keep black text on a bright opaque amber/yellow panel
+                   * legible across satellite, weather and dark map layers. */
+                  if (rank) {
+                     cairo_save(cr);
+                     cairo_set_line_width(cr,1.6);
+                     map_source(cr,map_rgb(.04,.055,.075),.95);
+                     cairo_rectangle(cr,left-1.,top-1.,width+2.,height+2.);
+                     cairo_fill(cr);
+                     map_source(cr,rank==2?map_rgb(1.,.9,.25):
+                                   map_rgb(1.,.59,.17),.97);
+                     cairo_rectangle(cr,left,top,width,height);
+                     cairo_fill(cr);
+                     map_source(cr,map_rgb(.11,.08,.04),1.);
+                     cairo_move_to(cr,left+4.,top+4.-ext.y_bearing);
+                     cairo_show_text(cr,text);
+                     cairo_restore(cr);
+                  } else {
+                     map_source(cr,v->palette.land,.86*opacity);
+                     cairo_rectangle(cr,left,top,width,height);
+                     cairo_fill(cr);
+                     map_source(cr,aprs?v->palette.aprs_text:v->palette.spot_text,opacity);
+                     cairo_move_to(cr,left+4.,top+4.-ext.y_bearing);
+                     cairo_show_text(cr,text);
                   }
-                  map_source(cr,rank?marker_color:
-                     (aprs?v->palette.aprs_text:v->palette.spot_text),opacity);
-                  cairo_move_to(cr,left+4.,top+4.-ext.y_bearing);
-                  cairo_show_text(cr,text);
                   break;
                }
             }
