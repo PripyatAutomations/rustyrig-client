@@ -9884,6 +9884,18 @@ static gboolean map_layer_scale_scroll(GtkWidget *widget,
 /* Non-invasive hover summary for decoded and live receiver markers.
  * This is deliberately read-only: context menus still own commands and
  * detailed editing. Do not execute lookups or network requests on motion. */
+static gboolean map_scale_tooltip(GtkWidget *widget,gint px,gint py,
+                                  gboolean keyboard,GtkTooltip *tip,
+                                  gpointer unused) {
+   (void)unused;
+   if(keyboard)return FALSE;
+   int part=-1;
+   if(!map_scale_control_hit(&map_view,gtk_widget_get_allocated_width(widget),
+      gtk_widget_get_allocated_height(widget),px,py,&part))return FALSE;
+   gtk_tooltip_set_text(tip,part==0?"Zoom out":
+      part==1?"Zoom in":"Locate selected / active receiver");
+   return TRUE;
+}
 static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
                                            gboolean keyboard,GtkTooltip *tip,
                                            gpointer unused) {
@@ -11014,7 +11026,12 @@ static void map_compact_button(GtkWidget *button) {
    if(!css) {
       css=gtk_css_provider_new();
       gtk_css_provider_load_from_data(css,
-         "button { min-height: 0; min-width: 0; padding: 3px 7px; font-size: 10pt; }",
+         /* GTK logical sizes: calmer chrome at 96 DPI without pixel-sized
+          * icons that become microscopic under fractional/HiDPI scaling. */
+         "button { min-height: 24px; min-width: 0; padding: 2px 6px;"
+         " font-size: 9pt; border-radius: 4px; border-width: 1px;"
+         " background-image: none; }"
+         "button:hover { background-color: alpha(@theme_selected_bg_color, .18); }",
          -1,NULL);
    }
    gtk_style_context_add_provider(gtk_widget_get_style_context(button),
@@ -11531,6 +11548,8 @@ void rr_gtk_map_show(void) {
    }
    g_signal_connect(v->canvas, "scroll-event", G_CALLBACK(scroll_event), NULL);
    gtk_widget_set_has_tooltip(v->canvas, TRUE);
+   g_signal_connect(v->canvas,"query-tooltip",
+                    G_CALLBACK(map_scale_tooltip),NULL);
    g_signal_connect(v->canvas,"query-tooltip",
                     G_CALLBACK(map_weather_icons_tooltip),NULL);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
