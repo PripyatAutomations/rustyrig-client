@@ -6208,6 +6208,47 @@ static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
     * receivers require explicit origin identity: never draw fake paths. */
    return count==1?0:-1;
 }
+/* Same physical receiving origins and geodesic as the map path overlay.
+ * If multiple receivers are active and provenance is unknown, list the
+ * candidates explicitly rather than attributing a spot to the wrong rig. */
+static gchar *map_marker_receiver_distance(MapView *v,double lat,double lon,
+                                           const char *source) {
+   if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
+      return g_strdup("Receiver distance: unknown (no valid position)");
+   const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
+   MapListeningSource sources[32]={0};
+   guint count=map_listening_sources(v,graph,sources,G_N_ELEMENTS(sources));
+   if(!count)return g_strdup("Receiver distance: unavailable (no located receiver)");
+   gint matched=source && *source?
+      map_listening_match(graph,sources,count,source):-1;
+   GString *result=g_string_new(NULL);
+   for(guint i=0;i<count;i++) {
+      if(matched>=0 && i!=(guint)matched)continue;
+      double km=0.,bearing=0.;
+      map_path_distance_bearing(sources[i].lat,sources[i].lon,lat,lon,
+                                &km,&bearing);
+      if(!isfinite(km)||!isfinite(bearing))continue;
+      char distance[96];
+      if(v->measure_metric)
+         g_snprintf(distance,sizeof(distance),"%.1f km (%.1f mi)",
+                    km,km*.621371192);
+      else
+         g_snprintf(distance,sizeof(distance),"%.1f mi (%.1f km)",
+                    km*.621371192,km);
+      g_string_append_printf(result,"%s%s: %s · %03.0f° initial bearing",
+          result->len?"\n":"From ",sources[i].name,distance,bearing);
+   }
+   if(!result->len)g_string_append(result,"Receiver distance: unavailable");
+   return g_string_free(result,FALSE);
+}
+static gchar *map_marker_details_with_receiver(MapView *v,const char *text,
+                                                double lat,double lon,
+                                                const char *source) {
+   gchar *distance=map_marker_receiver_distance(v,lat,lon,source);
+   gchar *details=g_strdup_printf("%s\n%s",text?text:"",distance);
+   g_free(distance);
+   return details;
+}
 static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
    MapListeningSource sources[32]={0};
@@ -6698,7 +6739,10 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
       m->grid[0]?"Grid / coordinates":"Coordinates",m->lat,m->lon,
       freq,created,heard,m->note[0]?"\nNote: ":"",m->note);
    g_free(created);g_free(heard);
-   gchar *details=map_tooltip_with_callbook(body,m->callsign);
+   gchar *positioned=map_marker_details_with_receiver(&map_view,body,
+                                                      m->lat,m->lon,NULL);
+   gchar *details=map_tooltip_with_callbook(positioned,m->callsign);
+   g_free(positioned);
    gtk_tooltip_set_text(tooltip, details);
    g_free(details);
    g_free(body);
@@ -8447,9 +8491,12 @@ static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
    MapDecodedContext *ctx=user;
    if(!ctx || !ctx->details)return;
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
+   gchar *details=map_marker_details_with_receiver(&map_view,ctx->details,
+        ctx->marker.lat,ctx->marker.lon,ctx->marker.source);
    GtkWidget *dlg=gtk_message_dialog_new(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",ctx->details);
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",details);
+   g_free(details);
    gtk_window_set_title(GTK_WINDOW(dlg),"Decoded station position");
    gtk_dialog_run(GTK_DIALOG(dlg));
    gtk_widget_destroy(dlg);
@@ -10205,9 +10252,11 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
             "POTA %s · %s\n%s\n%.3f MHz · %s",
             best->call,best->park,best->name,
             best->frequency_khz/1000.,best->mode);
-         gchar *details=map_tooltip_with_callbook(summary,best->call);
+         gchar *positioned=map_marker_details_with_receiver(v,summary,
+                                           best->latitude,best->longitude,NULL);
+         gchar *details=map_tooltip_with_callbook(positioned,best->call);
          gtk_tooltip_set_text(tip,details);
-         g_free(details);g_free(summary);
+         g_free(positioned);g_free(details);g_free(summary);
          return TRUE;
       }
    }
@@ -10220,6 +10269,8 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
    gboolean found=FALSE;
    double closest=14.*14.;
    char *summary=NULL;
+   double selected_lat=0.,selected_lon=0.;
+   char selected_source[128]={0};
    while(sqlite3_step(q)==SQLITE_ROW) {
       const char *call=(const char *)sqlite3_column_text(q,0);
       const char *grid=(const char *)sqlite3_column_text(q,1);
@@ -10241,6 +10292,9 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       const double dist=dx*dx+(y-py)*(y-py);
       if(dist>=closest)continue;
       closest=dist;
+      selected_lat=sqlite3_column_double(q,2);
+      selected_lon=sqlite3_column_double(q,3);
+      selected_source[0]=0;
       gint64 hz=sqlite3_column_int64(q,7);
       char freq[72];
       map_rf_frequency_label(hz>0?(guint64)hz:0,freq,sizeof(freq));
@@ -10259,12 +10313,15 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       /* Resolve the nearest displayed station's call from its summary
        * header, never from potentially unrelated decoder text. */
       const char *end=strchr(summary,' ');
+      gchar *positioned=map_marker_details_with_receiver(v,summary,
+                                     selected_lat,selected_lon,selected_source);
       if(end && end>summary && end-summary<=24) {
          gchar *call=g_strndup(summary,(gsize)(end-summary));
-         gchar *details=map_tooltip_with_callbook(summary,call);
+         gchar *details=map_tooltip_with_callbook(positioned,call);
          gtk_tooltip_set_text(tip,details);
          g_free(details);g_free(call);
-      } else gtk_tooltip_set_text(tip,summary);
+      } else gtk_tooltip_set_text(tip,positioned);
+      g_free(positioned);
    }
    g_free(summary);
    return found;
