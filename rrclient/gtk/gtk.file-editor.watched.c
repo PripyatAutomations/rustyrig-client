@@ -116,37 +116,63 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
       gtk_grid_attach(GTK_GRID(grid), fields[i], 1, i, 1, 1);
    }
 
-   GtkWidget *type = gtk_combo_box_text_new();
-   const char *types[] = {"Exact", "Wildcard", "Regex", "Country", "Continent", "CQ zone", "ITU zone", "Grid"};
-   for (unsigned i = 0; i < G_N_ELEMENTS(types); i++) {
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(type), types[i], types[i]);
+   char **previous = g_strsplit(old_type ? old_type : "Exact", "|", 2);
+   const char *initial_category = previous[0];
+   const char *initial_method = previous[1] ? previous[1] : "Exact";
+   if (!previous[1] && (!g_strcmp0(initial_category, "Exact") ||
+                          !g_strcmp0(initial_category, "Wildcard") ||
+                          !g_strcmp0(initial_category, "Regex"))) {
+      initial_method = initial_category;
+      initial_category = "Callsign";
    }
-   gtk_combo_box_set_active_id(GTK_COMBO_BOX(type), old_type ? old_type : "Exact");
+   GtkWidget *type = gtk_combo_box_text_new();
+   const char *types[] = {"Callsign", "Country", "Continent", "CQ zone", "ITU zone", "Grid"};
+   for (unsigned i = 0; i < G_N_ELEMENTS(types); i++)
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(type), types[i], types[i]);
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(type), initial_category);
+   if (gtk_combo_box_get_active(GTK_COMBO_BOX(type)) < 0)
+      gtk_combo_box_set_active(GTK_COMBO_BOX(type), 0);
+   GtkWidget *methods = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+   GtkWidget *exact = gtk_radio_button_new_with_label(NULL, "Exact");
+   GtkWidget *wildcard = gtk_radio_button_new_with_label_from_widget(GTK_RADIO_BUTTON(exact), "Wildcard");
+   GtkWidget *regex = gtk_radio_button_new_with_label_from_widget(GTK_RADIO_BUTTON(exact), "Regex");
+   gtk_box_pack_start(GTK_BOX(methods), exact, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(methods), wildcard, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(methods), regex, FALSE, FALSE, 0);
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(!g_strcmp0(initial_method, "Regex") ? regex :
+                                                   !g_strcmp0(initial_method, "Wildcard") ? wildcard : exact), TRUE);
+   g_strfreev(previous);
    GtkWidget *cq = gtk_check_button_new_with_label("CQ only");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cq), old_cq);
-   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Match type"), 0, 3, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Match field"), 0, 3, 1, 1);
    gtk_grid_attach(GTK_GRID(grid), type, 1, 3, 1, 1);
-   gtk_grid_attach(GTK_GRID(grid), cq, 1, 4, 1, 1);
-   gtk_grid_attach(GTK_GRID(grid), auto_mark, 1, 5, 1, 1);
-   gtk_grid_attach(GTK_GRID(grid), worked, 1, 6, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Pattern"), 0, 4, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), methods, 1, 4, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), cq, 1, 5, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), auto_mark, 1, 6, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), worked, 1, 7, 1, 1);
    GtkWidget *comment = gtk_entry_new();
    gtk_entry_set_max_length(GTK_ENTRY(comment), 1024);
    gtk_entry_set_text(GTK_ENTRY(comment), old_comment ? old_comment : "");
    gtk_entry_set_placeholder_text(GTK_ENTRY(comment), "Optional notes");
    gtk_widget_set_hexpand(comment, TRUE);
-   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Comment"), 0, 7, 1, 1);
-   gtk_grid_attach(GTK_GRID(grid), comment, 1, 7, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Comment"), 0, 8, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), comment, 1, 8, 1, 1);
    gtk_widget_show_all(dialog);
    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
       gchar *raw = g_strdup(gtk_entry_get_text(GTK_ENTRY(call)));
       g_strstrip(raw);
-      const char *kind = gtk_combo_box_get_active_id(GTK_COMBO_BOX(type));
+      const char *category = gtk_combo_box_get_active_id(GTK_COMBO_BOX(type));
+      const char *method = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(regex)) ? "Regex" :
+                           gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(wildcard)) ? "Wildcard" : "Exact";
+      gchar *kind = !g_strcmp0(category, "Callsign") ? g_strdup(method) :
+                    g_strdup_printf("%s|%s", category ? category : "", method);
       gchar *normalized = g_strdup(raw);
       g_free(raw);
       const gchar *m = gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(mode))));
       const gchar *b = gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(band))));
-      gboolean valid = *normalized && *m && *b && kind;
-      if (valid && !strcmp(kind, "Regex")) {
+      gboolean valid = *normalized && *m && *b && category;
+      if (valid && !strcmp(method, "Regex")) {
          GError *syntax_error=NULL;
          GRegex *regex=g_regex_new(normalized,G_REGEX_CASELESS,0,&syntax_error);
          valid=regex!=NULL;
@@ -159,7 +185,7 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
          }
          g_clear_error(&syntax_error);
          if(regex) g_regex_unref(regex);
-      } else if (valid && !strcmp(kind, "Exact")) {
+      } else if (valid && !strcmp(method, "Exact") && !g_strcmp0(category, "Callsign")) {
          gboolean digit = FALSE;
          for (const char *p = normalized; *p; p++) {
             digit |= g_ascii_isdigit(*p);
@@ -170,7 +196,7 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
          valid = valid && digit && strlen(normalized) <= 24;
       }
       if (!valid) {
-         if(g_strcmp0(kind,"Regex"))
+         if(g_strcmp0(method,"Regex"))
             watched_calls_error(GTK_WIDGET(dialog),
                "Invalid watch: enter a match, mode and band. Exact calls require a digit, and only letters, digits or '/'.");
       } else if (rrclient_database_watched_call_save_comment(id, normalized, m, b, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(auto_mark)),
@@ -185,6 +211,7 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
             "Watch not saved: match/mode/band may already exist, or the local database may be unavailable or read-only. Check the log.");
       }
       g_free(normalized);
+      g_free(kind);
    }
    gtk_widget_destroy(dialog);
    g_free(old_call);

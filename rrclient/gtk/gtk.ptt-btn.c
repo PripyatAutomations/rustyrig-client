@@ -31,6 +31,17 @@ extern bool parse_chat_input(GtkButton *button, gpointer entry); // chat.cmd.c
 extern dict *cfg;
 extern time_t now;
 extern bool ptt_active;
+/* GTK-domain observation of our own PTT, for receive-side echo alerts.
+ * Keep the last confirmed active time, not the last PTT request. */
+static gint64 ptt_last_own_tx_us;
+static void ptt_record_own_tx(bool active) {
+   if (active) ptt_last_own_tx_us = g_get_monotonic_time();
+}
+gint64 ptt_button_last_own_tx_us(void) {
+   if (ptt_active) ptt_record_own_tx(true);
+   return ptt_last_own_tx_us;
+}
+
 extern const char *login_user; // connman.c
 
 extern time_t poll_block_expire, poll_block_delay;
@@ -157,6 +168,7 @@ static void ptt_sync_context(void) {
    ptt_hotkey_pressed_at = 0;
    struct rr_user *talker = tx_user();
    ptt_active = talker && login_user && !strcasecmp(talker->name, login_user);
+   ptt_record_own_tx(ptt_active);
 
    if (ptt_button) {
       if (ptt_toggled_handler) {
@@ -373,6 +385,7 @@ void ptt_button_set_state(bool active) {
    ptt_button_pending_expire = 0;
    ptt_button_pending_quiet = false;
    ptt_active = active;
+   ptt_record_own_tx(active);
 
    if (!ptt_button) {
       return;
@@ -409,6 +422,7 @@ void update_ptt_button_ui(GtkToggleButton *button, int active) {
       ptt_button_pending_expire = 0;
       ptt_button_pending_quiet = false;
       ptt_active = (active == 1);
+      ptt_record_own_tx(ptt_active);
    }
 
    (void)button; // we always render onto the global ptt_button

@@ -216,6 +216,9 @@ typedef struct {
    sqlite3 *data[2];
    gboolean enabled[2], grid, cq_only, hide_unlocated, aprs_positions, aprs_trails;
    gboolean layer_visible[MAP_LAYER_COUNT];
+   gboolean layer_hidden[MAP_LAYER_COUNT];
+   gboolean hidden_layers_expanded;
+   GtkWidget *layer_find;
    guint layer_opacity[MAP_LAYER_COUNT], layer_order[MAP_LAYER_COUNT], active_layer;
    guint layer_refresh_min[MAP_LAYER_COUNT]; /* 0: locally computed / event driven */
    rr_map_cache_meta_t cache_meta[MAP_LAYER_COUNT];
@@ -224,6 +227,9 @@ typedef struct {
    gint64 aurora_last_attempt;
    gboolean aurora_fetching;
    GtkWidget *layer_list, *layers_window, *layers_scroll;
+   GtkWidget *layers_paned, *layers_toggle;
+   gboolean layers_visible, layers_positioned;
+   gint layers_width;
    GtkWidget *aurora_status, *alerts_status;
    cairo_surface_t *aurora_surface;
    cairo_surface_t *drap_surface;
@@ -1978,6 +1984,9 @@ static gboolean map_weather_icons_hit(MapView *v,GtkWidget *widget,
    g_array_unref(pins);
    return found;
 }
+static gchar *map_marker_details_with_receiver(MapView *v,const char *text,
+                                                double lat,double lon,
+                                                const char *source);
 static gboolean map_weather_icons_tooltip(GtkWidget *widget,gint px,gint py,
                                          gboolean keyboard,GtkTooltip *tip,
                                          gpointer unused) {
@@ -1989,9 +1998,52 @@ static gboolean map_weather_icons_tooltip(GtkWidget *widget,gint px,gint py,
       station.icao,map_weather_name(station.weather),
       station.weather_code[0]?" · ":"",
       station.weather_code[0]?station.weather_code:"");
-   gtk_tooltip_set_text(tip,label);
-   g_free(label);
+   gchar *details=map_marker_details_with_receiver(&map_view,label,
+                                station.latitude,station.longitude,NULL);
+   gtk_tooltip_set_text(tip,details);
+   g_free(details);g_free(label);
    return TRUE;
+}
+static void map_marker_details_menu_activate(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *text=g_object_get_data(G_OBJECT(item),"marker-details");
+   if(!text)return;
+   GtkWidget *parent=map_view.page?
+      gtk_widget_get_toplevel(map_view.page):NULL;
+   GtkWidget *dialog=gtk_message_dialog_new(
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",text);
+   gtk_window_set_title(GTK_WINDOW(dialog),"Marker Details");
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+}
+static void map_marker_details_menu_add(GtkWidget *menu,const char *text,
+                                         double lat,double lon,
+                                         const char *source) {
+   gchar *details=map_marker_details_with_receiver(&map_view,text,lat,lon,source);
+   GtkWidget *item=gtk_menu_item_new_with_label("Details…");
+   g_object_set_data_full(G_OBJECT(item),"marker-details",details,g_free);
+   g_signal_connect(item,"activate",
+                    G_CALLBACK(map_marker_details_menu_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+}
+/* Context Details should include the same previously queried callbook
+ * summary that a map hover shows, without requesting QRZ again. */
+static void map_marker_details_menu_add_callbook(GtkWidget *menu,
+          const char *text,double lat,double lon,const char *source,
+          const char *call) {
+   gchar *base=map_marker_details_with_receiver(&map_view,text,lat,lon,source);
+   gchar *cached=rrclient_callsign_cached_details(call);
+   gchar *details=cached?
+       g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",base,cached):
+       g_strdup(base);
+   GtkWidget *item=gtk_menu_item_new_with_label("Details…");
+   g_object_set_data_full(G_OBJECT(item),"marker-details",details,g_free);
+   g_signal_connect(item,"activate",
+                    G_CALLBACK(map_marker_details_menu_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(cached);g_free(base);
 }
 static gboolean map_weather_icons_context(GtkWidget *widget,
                                            GdkEventButton *event,gpointer unused) {
@@ -2001,6 +2053,10 @@ static gboolean map_weather_icons_context(GtkWidget *widget,
    if(!map_weather_icons_hit(&map_view,widget,event->x,event->y,&station))
       return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("METAR %s: %s",station.icao,
+                                map_weather_name(station.weather));
+   map_marker_details_menu_add(menu,detail,station.latitude,station.longitude,NULL);
+   g_free(detail);
    gchar *heading=g_strdup_printf("%s — %s",station.icao,
                                    map_weather_name(station.weather));
    GtkWidget *label=gtk_menu_item_new_with_label(heading);
@@ -3782,6 +3838,10 @@ static gboolean map_metar_context(GtkWidget *widget,GdkEventButton *event,
    }
    if(!selected)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("METAR %s",selected->icao);
+   map_marker_details_menu_add(menu,detail,selected->latitude,
+                               selected->longitude,NULL);
+   g_free(detail);
    gchar *heading=g_strdup_printf("METAR: %s",selected->icao);
    GtkWidget *item=gtk_menu_item_new_with_label(heading);
    gtk_widget_set_sensitive(item,FALSE);
@@ -4550,6 +4610,10 @@ static gboolean map_sea_points_context(GtkWidget *widget,
    }
    if(!best)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("NDBC %s: %.1f°C",
+                                best->id,best->celsius);
+   map_marker_details_menu_add(menu,detail,best->lat,best->lon,NULL);
+   g_free(detail);
    gchar *heading=g_strdup_printf("NOAA NDBC: %s",best->id);
    GtkWidget *label=gtk_menu_item_new_with_label(heading);
    gtk_widget_set_sensitive(label,FALSE);
@@ -4907,6 +4971,12 @@ static void map_pota_draw(MapView *v,cairo_t *cr,int width,int height) {
 }
 
 
+static void map_qrz_call_lookup(const char *call);
+static void map_pota_qrz_action(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *call=g_object_get_data(G_OBJECT(item),"pota-call");
+   if(call)map_qrz_call_lookup(call);
+}
 /* Right-click POTA reports show park identity and spot age. Park coordinates
  * are approximate reference points, never a claimed activator GPS fix. */
 static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
@@ -4935,6 +5005,11 @@ static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
    }
    if(!best)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("POTA %s: %s (%s)",
+                                best->call,best->park,best->name);
+   map_marker_details_menu_add_callbook(menu,detail,
+                     best->latitude,best->longitude,NULL,best->call);
+   g_free(detail);
    gchar *lines[]={
       g_strdup_printf("%s · %s",best->call,best->park),
       g_strdup_printf("%s",best->name),
@@ -4953,6 +5028,12 @@ static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
       g_free(lines[i]);
    }
+   GtkWidget *lookup=gtk_menu_item_new_with_label("Lookup on QRZ");
+   g_object_set_data_full(G_OBJECT(lookup),"pota-call",
+                          g_strdup(best->call),g_free);
+   gtk_widget_set_sensitive(lookup,best->call[0] && rrclient_qrz_lookup_available());
+   g_signal_connect(lookup,"activate",G_CALLBACK(map_pota_qrz_action),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),lookup);
    g_signal_connect_swapped(menu,"selection-done",
                             G_CALLBACK(gtk_widget_destroy),menu);
    gtk_widget_show_all(menu);
@@ -5037,6 +5118,10 @@ static gboolean map_quakes_context(GtkWidget *widget,GdkEventButton *event,
    }
    if(!best)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("Earthquake M%.1f: %s",
+                                best->magnitude,best->place);
+   map_marker_details_menu_add(menu,detail,best->latitude,best->longitude,NULL);
+   g_free(detail);
    gchar *description=g_strdup_printf("M %.1f — %s",best->magnitude,best->place);
    GtkWidget *item=gtk_menu_item_new_with_label(description);
    gtk_widget_set_sensitive(item,FALSE);
@@ -5430,6 +5515,8 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
    }
    if(!closest)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   map_marker_details_menu_add(menu,closest->title,
+                               closest->lat,closest->lon,NULL);
    GtkWidget *item=gtk_menu_item_new_with_label(closest->title);
    gtk_widget_set_sensitive(item,FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
@@ -5759,9 +5846,21 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       MapLabelRect labels[90];
       const int64_t now = (int64_t)time(NULL);
       if (sqlite3_prepare_v2(v->store.spots, sql, -1, &q, NULL) == SQLITE_OK) {
+         /* Place watched/own-call markers and labels before ordinary spots:
+          * otherwise recent ordinary decodes can exhaust the collision/
+          * label budget and hide the very hits the operator asked to see.
+          * Reset the same prepared query rather than refreshing SQLite rules
+          * or allocating another result set during painting. */
+         for (unsigned priority_pass = 0; priority_pass < 2; priority_pass++) {
+            if (priority_pass) sqlite3_reset(q);
          while (sqlite3_step(q) == SQLITE_ROW && plotted < 300) {
             const char *mode = (const char *)sqlite3_column_text(q, 5);
             const char *call = (const char *)sqlite3_column_text(q, 2);
+            guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
+            const guint rank = map_watch_rank(v,call,mode,frequency,
+                     (const char *)sqlite3_column_text(q,6));
+            if ((priority_pass == 0 && !rank) || (priority_pass == 1 && rank))
+               continue;
             const gboolean aprs = mode && !g_ascii_strcasecmp(mode, "aprs") && sqlite3_column_bytes(q, 3) == 0;
             if (!aprs && (!v->modem_decodes || v->active_layer != MAP_DECODES)) {
                continue;
@@ -5798,9 +5897,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                   marker_age_scale=1.4;opacity=.86;
                }
             }
-            guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
-            const guint rank=map_watch_rank(v,call,mode,frequency,
-                     (const char *)sqlite3_column_text(q,6));
+
             GdkRGBA marker_color = rank==2?map_rgb(1.,.87,.13):
                 rank==1?map_rgb(1.,.43,.12):map_band_color(v,frequency);
             /* Preserve MODE geometry on watched stations. A contrasting
@@ -5866,23 +5963,36 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                      }
                   if(clash)continue;
                   labels[shown_labels++]=bounds;
-                  map_source(cr,rank?map_rgb(.08,.09,.13):v->palette.land,
-                             rank?.93:.86*opacity);
-                  cairo_rectangle(cr,left,top,width,height);
-                  cairo_fill(cr);
-                  if(rank) {
-                     map_source(cr,marker_color,opacity);
-                     cairo_set_line_width(cr,1.5);
-                     cairo_rectangle(cr,left+.75,top+.75,width-1.5,height-1.5);
-                     cairo_stroke(cr);
+                  /* Watch hits need an unmistakable filled tag, not just
+                   * an outline around an otherwise ordinary decode label.
+                   * Keep black text on a bright opaque amber/yellow panel
+                   * legible across satellite, weather and dark map layers. */
+                  if (rank) {
+                     cairo_save(cr);
+                     cairo_set_line_width(cr,1.6);
+                     map_source(cr,map_rgb(.04,.055,.075),.95);
+                     cairo_rectangle(cr,left-1.,top-1.,width+2.,height+2.);
+                     cairo_fill(cr);
+                     map_source(cr,rank==2?map_rgb(1.,.9,.25):
+                                   map_rgb(1.,.59,.17),.97);
+                     cairo_rectangle(cr,left,top,width,height);
+                     cairo_fill(cr);
+                     map_source(cr,map_rgb(.11,.08,.04),1.);
+                     cairo_move_to(cr,left+4.,top+4.-ext.y_bearing);
+                     cairo_show_text(cr,text);
+                     cairo_restore(cr);
+                  } else {
+                     map_source(cr,v->palette.land,.86*opacity);
+                     cairo_rectangle(cr,left,top,width,height);
+                     cairo_fill(cr);
+                     map_source(cr,aprs?v->palette.aprs_text:v->palette.spot_text,opacity);
+                     cairo_move_to(cr,left+4.,top+4.-ext.y_bearing);
+                     cairo_show_text(cr,text);
                   }
-                  map_source(cr,rank?marker_color:
-                     (aprs?v->palette.aprs_text:v->palette.spot_text),opacity);
-                  cairo_move_to(cr,left+4.,top+4.-ext.y_bearing);
-                  cairo_show_text(cr,text);
                   break;
                }
             }
+         }
          }
       }
       sqlite3_finalize(q);
@@ -6166,6 +6276,47 @@ static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
     * emits only its worker name, not its graph source UUID. Multiple
     * receivers require explicit origin identity: never draw fake paths. */
    return count==1?0:-1;
+}
+/* Same physical receiving origins and geodesic as the map path overlay.
+ * If multiple receivers are active and provenance is unknown, list the
+ * candidates explicitly rather than attributing a spot to the wrong rig. */
+static gchar *map_marker_receiver_distance(MapView *v,double lat,double lon,
+                                           const char *source) {
+   if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
+      return g_strdup("Receiver distance: unknown (no valid position)");
+   const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
+   MapListeningSource sources[32]={0};
+   guint count=map_listening_sources(v,graph,sources,G_N_ELEMENTS(sources));
+   if(!count)return g_strdup("Receiver distance: unavailable (no located receiver)");
+   gint matched=source && *source?
+      map_listening_match(graph,sources,count,source):-1;
+   GString *result=g_string_new(NULL);
+   for(guint i=0;i<count;i++) {
+      if(matched>=0 && i!=(guint)matched)continue;
+      double km=0.,bearing=0.;
+      map_path_distance_bearing(sources[i].lat,sources[i].lon,lat,lon,
+                                &km,&bearing);
+      if(!isfinite(km)||!isfinite(bearing))continue;
+      char distance[96];
+      if(v->measure_metric)
+         g_snprintf(distance,sizeof(distance),"%.1f km (%.1f mi)",
+                    km,km*.621371192);
+      else
+         g_snprintf(distance,sizeof(distance),"%.1f mi (%.1f km)",
+                    km*.621371192,km);
+      g_string_append_printf(result,"%s%s: %s · %03.0f° initial bearing",
+          result->len?"\n":"From ",sources[i].name,distance,bearing);
+   }
+   if(!result->len)g_string_append(result,"Receiver distance: unavailable");
+   return g_string_free(result,FALSE);
+}
+static gchar *map_marker_details_with_receiver(MapView *v,const char *text,
+                                                double lat,double lon,
+                                                const char *source) {
+   gchar *distance=map_marker_receiver_distance(v,lat,lon,source);
+   gchar *details=g_strdup_printf("%s\n%s",text?text:"",distance);
+   g_free(distance);
+   return details;
 }
 static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
@@ -6629,6 +6780,15 @@ static MapUserMarker *map_user_marker_at(GtkWidget *widget, double px, double py
    }
    return found;
 }
+/* Attach previously looked-up callbook details without refreshing QRZ or
+ * running callsign-lookup from a pointer-motion/tooltip callback. */
+static gchar *map_tooltip_with_callbook(const char *summary,const char *call) {
+   gchar *cached=rrclient_callsign_cached_details(call);
+   if(!cached)return g_strdup(summary);
+   gchar *result=g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",summary,cached);
+   g_free(cached);
+   return result;
+}
 static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gboolean keyboard, GtkTooltip *tooltip, gpointer unused) {
    (void)unused;
    if (keyboard) {
@@ -6648,7 +6808,12 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
       m->grid[0]?"Grid / coordinates":"Coordinates",m->lat,m->lon,
       freq,created,heard,m->note[0]?"\nNote: ":"",m->note);
    g_free(created);g_free(heard);
-   gtk_tooltip_set_text(tooltip, body);
+   gchar *positioned=map_marker_details_with_receiver(&map_view,body,
+                                                      m->lat,m->lon,NULL);
+   gchar *details=map_tooltip_with_callbook(positioned,m->callsign);
+   g_free(positioned);
+   gtk_tooltip_set_text(tooltip, details);
+   g_free(details);
    g_free(body);
    return TRUE;
 }
@@ -6852,6 +7017,21 @@ static void map_callsign_lookup(const char *call) {
    }
    g_free(url);g_free(escaped);
 }
+static void map_qrz_call_lookup(const char *call) {
+   if(!call || !*call || strlen(call)>24 || !rrclient_qrz_lookup_available())
+      return;
+   for(const unsigned char *p=(const unsigned char *)call;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='/' && *p!='-' && *p!='.')
+         return;
+   char *args[]={"qrz",(char *)call,NULL};
+   (void)cmd_qrz(2,args);
+}
+static void map_saved_marker_qrz_clicked(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *uuid=g_object_get_data(G_OBJECT(item),"map-marker-id");
+   MapUserMarker *m=map_user_marker_find(uuid);
+   if(m)map_qrz_call_lookup(m->callsign);
+}
 static void map_saved_marker_lookup_clicked(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *uuid=g_object_get_data(G_OBJECT(item),"map-marker-id");
@@ -6951,12 +7131,19 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
       return FALSE;
    }
    GtkWidget *menu = gtk_menu_new();
+   gchar *description=g_strdup_printf("%s%s%s%s%s",m->name,
+      m->callsign[0]?" / ":"",m->callsign,
+      m->note[0]?"\nNote: ":"",m->note);
+   map_marker_details_menu_add_callbook(menu,description,m->lat,m->lon,
+                                           NULL,m->callsign);
+   g_free(description);
    const struct {
       const char *name;
       GCallback callback;
    } actions[] = {
       {"Edit Marker…",G_CALLBACK(map_saved_marker_edit_clicked)},
       {"Lookup Callsign",G_CALLBACK(map_saved_marker_lookup_clicked)},
+      {"Lookup on QRZ",G_CALLBACK(map_saved_marker_qrz_clicked)},
       {"Rename",G_CALLBACK(map_user_marker_rename)},
       {"Clear Marker",G_CALLBACK(map_user_marker_delete)},
       {"Change Color",G_CALLBACK(map_user_marker_color)}};
@@ -6964,6 +7151,8 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
       GtkWidget *action = gtk_menu_item_new_with_label(actions[i].name);
       g_object_set_data_full(G_OBJECT(action), "map-marker-id", g_strdup(m->uuid), g_free);
       if(i==1 && !m->callsign[0])gtk_widget_set_sensitive(action,FALSE);
+      if(i==2 && (!m->callsign[0] || !rrclient_qrz_lookup_available()))
+         gtk_widget_set_sensitive(action,FALSE);
       g_signal_connect(action, "activate", actions[i].callback, NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), action);
    }
@@ -8315,6 +8504,14 @@ static gboolean map_receiver_context(GtkWidget *widget, GdkEventButton *event, g
       return FALSE;
    }
    GtkWidget *menu = gtk_menu_new();
+   rr_map_bounds_t position={0};
+   if(rr_map_grid_bounds(found->grid,&position)) {
+      gchar *description=g_strdup_printf("%s (%s)",
+          found->name[0]?found->name:"SDR receiver",found->grid);
+      map_marker_details_menu_add(menu,description,
+                                  position.lat,position.lon,NULL);
+      g_free(description);
+   }
    char *label = g_strdup_printf("%s (%s)", found->name[0] ? found->name : "SDR receiver", found->grid);
    GtkWidget *heading = gtk_menu_item_new_with_label(label);
    gtk_widget_set_sensitive(heading, FALSE);
@@ -8377,9 +8574,16 @@ static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
    MapDecodedContext *ctx=user;
    if(!ctx || !ctx->details)return;
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
+   gchar *details=map_marker_details_with_receiver(&map_view,ctx->details,
+        ctx->marker.lat,ctx->marker.lon,ctx->marker.source);
+   gchar *cached=rrclient_callsign_cached_details(ctx->marker.callsign);
+   gchar *display=cached?
+      g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",details,cached):
+      g_strdup(details);
    GtkWidget *dlg=gtk_message_dialog_new(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",ctx->details);
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",display);
+   g_free(display);g_free(cached);g_free(details);
    gtk_window_set_title(GTK_WINDOW(dlg),"Decoded station position");
    gtk_dialog_run(GTK_DIALOG(dlg));
    gtk_widget_destroy(dlg);
@@ -8399,6 +8603,11 @@ static void map_decoded_lookup_action(GtkMenuItem *item,gpointer user) {
    (void)item;
    MapDecodedContext *ctx=user;
    if(ctx)map_callsign_lookup(ctx->marker.callsign);
+}
+static void map_decoded_qrz_action(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   MapDecodedContext *ctx=user;
+   if(ctx)map_qrz_call_lookup(ctx->marker.callsign);
 }
 static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
    (void)item;
@@ -8755,12 +8964,15 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
    const struct {const char *label;GCallback callback;} actions[]={
       {"Details…",G_CALLBACK(map_decoded_details_action)},
       {"Lookup Callsign",G_CALLBACK(map_decoded_lookup_action)},
+      {"Lookup on QRZ",G_CALLBACK(map_decoded_qrz_action)},
       {"Save Marker…",G_CALLBACK(map_decoded_save_action)},
       {"Clear Marker",G_CALLBACK(map_decoded_clear_action)}
    };
    for(guint i=0;i<G_N_ELEMENTS(actions);i++) {
       GtkWidget *action=gtk_menu_item_new_with_label(actions[i].label);
       if(i==1 && !picked->marker.callsign[0])
+         gtk_widget_set_sensitive(action,FALSE);
+      if(i==2 && (!picked->marker.callsign[0] || !rrclient_qrz_lookup_available()))
          gtk_widget_set_sensitive(action,FALSE);
       g_signal_connect(action,"activate",actions[i].callback,picked);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),action);
@@ -8855,7 +9067,8 @@ static void map_decodes_refresh(MapView *v) {
          gtk_text_buffer_get_tag_table(buffer),tag_name);
       if(!tag)
          tag=gtk_text_buffer_create_tag(buffer,tag_name,
-            "foreground",mark->rank==2?"#e4c134":"#ef874c",
+            "foreground","#241e08",
+            "background",mark->rank==2?"#ffe073":"#ffb34d",
             "weight",PANGO_WEIGHT_BOLD,NULL);
       GtkTextIter from,to;
       gtk_text_buffer_get_iter_at_offset(buffer,&from,mark->start);
@@ -9782,6 +9995,22 @@ static void map_layers_load(MapView *v) {
       g_strfreev(parts);
       g_free(saved);
    }
+   /* Hidden is a sidebar grouping independent of the rendering stack.
+    * Hidden layers always start disabled, including after client restart. */
+   gchar *hidden=rrclient_database_setting_get("map.layers.sidebar.hidden");
+   if(hidden) {
+      gchar **parts=g_strsplit(hidden,",",-1);
+      for(guint i=0;parts[i];i++) {
+         char *end=NULL;
+         guint64 id=g_ascii_strtoull(parts[i],&end,10);
+         if(end!=parts[i] && !*end && id<MAP_LAYER_COUNT) {
+            v->layer_hidden[id]=TRUE;
+            v->layer_visible[id]=FALSE;
+         }
+      }
+      g_strfreev(parts);
+      g_free(hidden);
+   }
    /* On first use, radar/satellite/weather fields are a background:
     * render them before APRS, decoder, SDR and saved-marker overlays.
     * Preserve operator-customized z-order exactly as stored. */
@@ -9926,30 +10155,16 @@ static void map_layer_opacity_changed(GtkRange *scale,gpointer user) {
    map_view.layer_opacity[id]=(guint)CLAMP(lround(gtk_range_get_value(scale)),0,100);
    map_layers_apply(&map_view);
 }
-/* Consume wheel events on the slider itself: GTK's default range
- * handler can move by a full page increment (0 to 100 in one notch). */
-static gboolean map_layer_scale_scroll(GtkWidget *widget,
+/* The wheel is navigation within the Layers sidebar, never a value edit.
+ * GTK3 ranges/spin buttons otherwise intercept the event and change values
+ * merely because the pointer happened to cross a control while scrolling.
+ * Forward the event to the shared sidebar scroller and consume it here. */
+static gboolean map_layers_window_scroll(GtkWidget *window,
+   GdkEventScroll *event,gpointer user);
+static gboolean map_layer_control_scroll(GtkWidget *widget,
    GdkEventScroll *event,gpointer unused) {
    (void)unused;
-   double delta;
-   switch(event->direction) {
-   case GDK_SCROLL_UP:delta=-1.;break;
-   case GDK_SCROLL_DOWN:delta=1.;break;
-   case GDK_SCROLL_SMOOTH: {
-      double dx=0.,dy=0.;
-      if(!gdk_event_get_scroll_deltas((GdkEvent *)event,&dx,&dy) ||
-         !isfinite(dy))return FALSE;
-      delta=dy;break;
-   }
-   default:return FALSE;
-   }
-   GtkAdjustment *adj=gtk_range_get_adjustment(GTK_RANGE(widget));
-   const double step=gtk_adjustment_get_step_increment(adj);
-   gtk_range_set_value(GTK_RANGE(widget),
-      CLAMP(gtk_range_get_value(GTK_RANGE(widget))-delta*step,
-         gtk_adjustment_get_lower(adj),
-         gtk_adjustment_get_upper(adj)));
-   return TRUE;
+   return map_layers_window_scroll(widget,event,&map_view);
 }
 /* Empty panel area is not a scroll dead zone: redirect unhandled wheel
  * events to the Layers list. Native scroll handling on the list and
@@ -9967,6 +10182,190 @@ static gboolean map_scale_tooltip(GtkWidget *widget,gint px,gint py,
       gtk_widget_get_allocated_height(widget),px,py,&part))return FALSE;
    gtk_tooltip_set_text(tip,part==0?"Zoom out":
       part==1?"Zoom in":"Locate selected / active receiver");
+   return TRUE;
+}
+/* Point-marker hit testing shared by hover and Details for orbital,
+ * solar and antipodal builtins. These are rendered geographic points; do
+ * not confuse an image overlay or a coverage curve with a marker. */
+typedef struct {
+   char name[160],note[160];
+   double lat,lon;
+} MapReferenceHit;
+static gboolean map_reference_hit(GtkWidget *canvas,double px,double py,
+                                  MapReferenceHit *hit) {
+   MapView *v=&map_view;
+   const int w=gtk_widget_get_allocated_width(canvas);
+   const int h=gtk_widget_get_allocated_height(canvas);
+   if(w<=0 || h<=0)return FALSE;
+   const double period=w*v->zoom;
+   double nearest=14.*14.;
+   gboolean found=FALSE;
+#define MAP_TRY_REFERENCE(LAT,LON,NAME,NOTE) do { \
+   double _lat=(LAT),_lon=(LON),_x=0.,_y=0.; \
+   project(v,_lon,_lat,w,h,&_x,&_y); \
+   double _dx=period>0.?remainder(_x-px,period):_x-px; \
+   double _d=_dx*_dx+(_y-py)*(_y-py); \
+   if(_d<nearest){nearest=_d;found=TRUE;hit->lat=_lat;hit->lon=_lon; \
+      g_strlcpy(hit->name,(NAME),sizeof(hit->name)); \
+      g_strlcpy(hit->note,(NOTE),sizeof(hit->note));} \
+} while(0)
+   if((v->layer_visible[MAP_SOLAR_SUBPOINT] && v->layer_opacity[MAP_SOLAR_SUBPOINT]) ||
+      (v->layer_visible[MAP_ANTISOLAR_POINT] && v->layer_opacity[MAP_ANTISOLAR_POINT])) {
+      double lat,lon;
+      map_solar_subpoint(time(NULL),&lat,&lon);
+      if(v->layer_visible[MAP_SOLAR_SUBPOINT] && v->layer_opacity[MAP_SOLAR_SUBPOINT])
+         MAP_TRY_REFERENCE(lat,lon,"Solar noon","Subsolar point");
+      if(v->layer_visible[MAP_ANTISOLAR_POINT] && v->layer_opacity[MAP_ANTISOLAR_POINT])
+         MAP_TRY_REFERENCE(-lat,remainder(lon+180.,360.),
+                           "Solar midnight","Antisolar point");
+   }
+   if(v->layer_visible[MAP_ANTIPODE] && v->layer_opacity[MAP_ANTIPODE] && v->station_valid)
+      MAP_TRY_REFERENCE(-v->station_lat,remainder(v->station_lon+180.,360.),
+                         "Station antipode","Opposite the configured station");
+   if(v->layer_visible[MAP_SATELLITES] && v->layer_opacity[MAP_SATELLITES]) {
+      const double now=(double)time(NULL);
+      const MapOmmElement *selected=map_sgp4_find(v,v->satellite_selected);
+      gboolean selected_ok=FALSE;
+      double lat=0.,lon=0.,alt=0.;
+      if(selected)selected_ok=map_sgp4_position(selected,now,&lat,&lon,&alt);
+      if(selected_ok) {
+         char note[160];
+         g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km (ground-track distance)",
+                    selected->norad_id,alt);
+         MAP_TRY_REFERENCE(lat,lon,selected->name,note);
+         double observer_lat=0.,observer_lon=0.;
+         const gboolean have_observer=!v->satellite_above_horizon ||
+            map_follow_position(v,&observer_lat,&observer_lon);
+         if(have_observer)for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
+            GArray *catalog=v->omm_elements[group];
+            if(!catalog)continue;
+            for(guint i=0;i<catalog->len;i++) {
+               const MapOmmElement *sat=&g_array_index(catalog,MapOmmElement,i);
+               if(sat->norad_id==v->satellite_selected ||
+                  !map_sat_visible_has(v,sat->norad_id) ||
+                  !map_sgp4_position(sat,now,&lat,&lon,&alt))continue;
+               if(v->satellite_above_horizon) {
+                  sgp4_look_angles_t look={0};
+                  if(!map_sgp4_look(sat,now,observer_lat,observer_lon,&look) ||
+                     sgp4_rad_to_deg(look.elevation_rad)<v->satellite_min_elevation)
+                     continue;
+               }
+               char note[160];
+               g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km (ground-track distance)",
+                          sat->norad_id,alt);
+               MAP_TRY_REFERENCE(lat,lon,sat->name,note);
+            }
+         }
+      } else if(v->satellite_selected==25544 &&
+                v->iss_updated && (gint64)time(NULL)-v->iss_updated<=180) {
+         MAP_TRY_REFERENCE(v->iss_lat,v->iss_lon,"ISS",
+                           "Live ISS ground position (not slant range)");
+      }
+   }
+#undef MAP_TRY_REFERENCE
+   return found;
+}
+static gboolean map_reference_marker_tooltip(GtkWidget *widget,gint px,gint py,
+                                            gboolean keyboard,GtkTooltip *tip,
+                                            gpointer unused) {
+   (void)unused;
+   if(keyboard)return FALSE;
+   MapReferenceHit hit={0};
+   if(!map_reference_hit(widget,px,py,&hit))return FALSE;
+   gchar *summary=g_strdup_printf("%s\n%s\n%.5f°, %.5f°",
+                                hit.name,hit.note,hit.lat,hit.lon);
+   gchar *details=map_marker_details_with_receiver(&map_view,summary,
+                                                    hit.lat,hit.lon,NULL);
+   gtk_tooltip_set_text(tip,details);
+   g_free(details);g_free(summary);
+   return TRUE;
+}
+/* Live graph/rig receiver markers may have no SDR-directory row, so
+ * provide Details directly from the same source snapshot as the hover. */
+static gboolean map_listening_marker_context(GtkWidget *widget,
+                                              GdkEventButton *event,
+                                              gpointer unused) {
+   (void)unused;
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      event->type!=GDK_BUTTON_PRESS)return FALSE;
+   MapView *v=&map_view;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   if(w<=0 || h<=0)return FALSE;
+   MapListeningSource sources[32]={0};
+   guint count=map_listening_sources(v,gtk_audio_routing_snapshot_view(),
+                                    sources,G_N_ELEMENTS(sources));
+   const double period=w*v->zoom;
+   const MapListeningSource *nearest_source=NULL;
+   double nearest=14.*14.;
+   for(guint i=0;i<count;i++) {
+      double x,y;
+      project(v,sources[i].lon,sources[i].lat,w,h,&x,&y);
+      const double dx=period>0.?remainder(x-event->x,period):x-event->x;
+      const double d=dx*dx+(y-event->y)*(y-event->y);
+      if(d<nearest){nearest=d;nearest_source=&sources[i];}
+   }
+   if(!nearest_source)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *summary=g_strdup_printf("%s (active receiver)\n%s%s%s\n%.5f°, %.5f°",
+         nearest_source->name,nearest_source->profile,
+         nearest_source->room[0]?" / ":"",nearest_source->room,
+         nearest_source->lat,nearest_source->lon);
+   map_marker_details_menu_add(menu,summary,nearest_source->lat,
+                               nearest_source->lon,NULL);
+   g_free(summary);
+   g_signal_connect_swapped(menu,"selection-done",
+                            G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
+static gboolean map_reference_marker_context(GtkWidget *widget,
+                                             GdkEventButton *event,
+                                             gpointer unused) {
+   (void)unused;
+   if(event->button!=GDK_BUTTON_SECONDARY || event->type!=GDK_BUTTON_PRESS)
+      return FALSE;
+   MapReferenceHit hit={0};
+   if(!map_reference_hit(widget,event->x,event->y,&hit))return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *summary=g_strdup_printf("%s\n%s\n%.5f°, %.5f°",
+                                 hit.name,hit.note,hit.lat,hit.lon);
+   map_marker_details_menu_add(menu,summary,hit.lat,hit.lon,NULL);
+   g_free(summary);
+   g_signal_connect_swapped(menu,"selection-done",
+                            G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
+static gboolean map_eonet_marker_tooltip(GtkWidget *widget,gint px,gint py,
+                                          gboolean keyboard,GtkTooltip *tip,
+                                          gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(keyboard || !map_eonet_any_visible(v->layer_visible) || !v->eonet_points ||
+      (gint64)time(NULL)-v->eonet_updated>=172800)return FALSE;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   const double period=w*v->zoom;
+   const MapEonetPoint *found=NULL;
+   double nearest=15.*15.;
+   for(guint i=0;i<v->eonet_points->len;i++) {
+      const MapEonetPoint *p=&g_array_index(v->eonet_points,MapEonetPoint,i);
+      if(!v->layer_visible[map_eonet_category_layer(p->category)])continue;
+      double x,y;
+      project(v,p->lon,p->lat,w,h,&x,&y);
+      const double dx=period>0.?remainder(x-px,period):x-px;
+      const double d=dx*dx+(y-py)*(y-py);
+      if(d<nearest){nearest=d;found=p;}
+   }
+   if(!found)return FALSE;
+   gchar *title=g_strdup_printf("%s\n%s",found->title,found->category);
+   gchar *details=map_marker_details_with_receiver(v,title,found->lat,
+                                                    found->lon,NULL);
+   gtk_tooltip_set_text(tip,details);
+   g_free(details);g_free(title);
    return TRUE;
 }
 static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
@@ -10002,8 +10401,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          listening->name,listening->profile,
          listening->room[0]?" / ":"",listening->room,
          listening->lat,listening->lon);
-      gtk_tooltip_set_text(tip,summary);
-      g_free(summary);
+      gchar *details=map_marker_details_with_receiver(v,summary,
+                                      listening->lat,listening->lon,NULL);
+      gtk_tooltip_set_text(tip,details);
+      g_free(details);g_free(summary);
       return TRUE;
    }
    if(v->sdr_receivers && v->receivers) {
@@ -10029,7 +10430,13 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
             found->name[0]?found->name:"SDR receiver",found->grid,
             found->driver[0]?found->driver:"Unknown",
             connected?"Connected":"Not connected",found->url);
-         gtk_tooltip_set_text(tip,summary);
+         rr_map_bounds_t position={0};
+         if(rr_map_grid_bounds(found->grid,&position)) {
+            gchar *details=map_marker_details_with_receiver(v,summary,
+                                  position.lat,position.lon,NULL);
+            gtk_tooltip_set_text(tip,details);
+            g_free(details);
+         } else gtk_tooltip_set_text(tip,summary);
          g_free(summary);
          return TRUE;
       }
@@ -10045,8 +10452,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          char *summary=g_strdup_printf(
             "NOAA NDBC %s\nSea temperature: %.1f°C (%.1f°F)",
             p->id,p->celsius,p->celsius*1.8+32.);
-         gtk_tooltip_set_text(tip,summary);
-         g_free(summary);
+         gchar *details=map_marker_details_with_receiver(v,summary,
+                                             p->lat,p->lon,NULL);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);g_free(summary);
          return TRUE;
       }
    }
@@ -10065,8 +10474,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          char *summary=g_strdup_printf(
             "Earthquake M %.1f\n%s\nDepth: %.1f km",
             q->magnitude,q->place,q->depth_km);
-         gtk_tooltip_set_text(tip,summary);
-         g_free(summary);
+         gchar *details=map_marker_details_with_receiver(v,summary,
+                                             q->latitude,q->longitude,NULL);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);g_free(summary);
          return TRUE;
       }
    }
@@ -10099,7 +10510,10 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          char *summary=g_strdup_printf(
             "METAR %s\nTemperature: %s\nWind: %s",
             best->icao,temperature,wind);
-         gtk_tooltip_set_text(tip,summary);
+         gchar *details=map_marker_details_with_receiver(v,summary,
+                                      best->latitude,best->longitude,NULL);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);
          g_free(temperature);g_free(wind);g_free(summary);
          return TRUE;
       }
@@ -10124,20 +10538,25 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
             "POTA %s · %s\n%s\n%.3f MHz · %s",
             best->call,best->park,best->name,
             best->frequency_khz/1000.,best->mode);
-         gtk_tooltip_set_text(tip,summary);
-         g_free(summary);
+         gchar *positioned=map_marker_details_with_receiver(v,summary,
+                                           best->latitude,best->longitude,NULL);
+         gchar *details=map_tooltip_with_callbook(positioned,best->call);
+         gtk_tooltip_set_text(tip,details);
+         g_free(positioned);g_free(details);g_free(summary);
          return TRUE;
       }
    }
    if(!v->store.spots)return FALSE;
    sqlite3_stmt *q=NULL;
    if(sqlite3_prepare_v2(v->store.spots,
-      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz "
+      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source "
       "FROM spots ORDER BY received_at DESC LIMIT 700",
       -1,&q,NULL)!=SQLITE_OK)return FALSE;
    gboolean found=FALSE;
    double closest=14.*14.;
    char *summary=NULL;
+   double selected_lat=0.,selected_lon=0.;
+   char selected_source[128]={0};
    while(sqlite3_step(q)==SQLITE_ROW) {
       const char *call=(const char *)sqlite3_column_text(q,0);
       const char *grid=(const char *)sqlite3_column_text(q,1);
@@ -10159,6 +10578,11 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       const double dist=dx*dx+(y-py)*(y-py);
       if(dist>=closest)continue;
       closest=dist;
+      selected_lat=sqlite3_column_double(q,2);
+      selected_lon=sqlite3_column_double(q,3);
+      const char *rx_source=(const char *)sqlite3_column_text(q,8);
+      g_strlcpy(selected_source,rx_source?rx_source:"",
+                sizeof(selected_source));
       gint64 hz=sqlite3_column_int64(q,7);
       char freq[72];
       map_rf_frequency_label(hz>0?(guint64)hz:0,freq,sizeof(freq));
@@ -10173,7 +10597,20 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       found=TRUE;
    }
    sqlite3_finalize(q);
-   if(found)gtk_tooltip_set_text(tip,summary);
+   if(found) {
+      /* Resolve the nearest displayed station's call from its summary
+       * header, never from potentially unrelated decoder text. */
+      const char *end=strchr(summary,' ');
+      gchar *positioned=map_marker_details_with_receiver(v,summary,
+                                     selected_lat,selected_lon,selected_source);
+      if(end && end>summary && end-summary<=24) {
+         gchar *call=g_strndup(summary,(gsize)(end-summary));
+         gchar *details=map_tooltip_with_callbook(positioned,call);
+         gtk_tooltip_set_text(tip,details);
+         g_free(details);g_free(call);
+      } else gtk_tooltip_set_text(tip,positioned);
+      g_free(positioned);
+   }
    g_free(summary);
    return found;
 }
@@ -10210,6 +10647,9 @@ static gboolean map_layer_is_geographic(guint id) {
 /* Explicit grip-only GTK DnD prevents opacity sliders, buttons and
  * checkboxes from becoming accidental drag sources. Stable IDs, not
  * visible row indices, are transferred within this application. */
+static void map_layer_hidden_save(MapView *v);
+#define MAP_LAYER_DROP_SHOW MAP_LAYER_COUNT
+#define MAP_LAYER_DROP_HIDE (MAP_LAYER_COUNT+1)
 static gchar map_layer_target_mime[]="application/x-rustyrig-map-layer";
 static GtkTargetEntry map_layer_drag_targets[]={
    {map_layer_target_mime,GTK_TARGET_SAME_APP,0}
@@ -10237,25 +10677,42 @@ static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
       gtk_selection_data_get_format(data)==8) {
       guint source=MAP_LAYER_COUNT,target=GPOINTER_TO_UINT(user);
       memcpy(&source,gtk_selection_data_get_data(data),sizeof(source));
-      if(source<MAP_LAYER_COUNT && target<MAP_LAYER_COUNT &&
-         source!=target && map_layer_is_geographic(source) &&
-         map_layer_is_geographic(target)) {
-         guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
-         for(guint i=0;i<MAP_LAYER_COUNT;i++) {
-            if(map_view.layer_order[i]==source)from=i;
-            if(map_view.layer_order[i]==target)to=i;
+      if(source<MAP_LAYER_COUNT && map_layer_is_geographic(source) &&
+         (target==MAP_LAYER_DROP_SHOW || target==MAP_LAYER_DROP_HIDE ||
+          (target<MAP_LAYER_COUNT && map_layer_is_geographic(target)))) {
+         gboolean hide=target==MAP_LAYER_DROP_HIDE ||
+            (target<MAP_LAYER_COUNT && map_view.layer_hidden[target]);
+         gboolean changed=map_view.layer_hidden[source]!=hide;
+         /* Changing sections changes visibility. Moving within one section
+          * only changes ordering and retains the checkbox state. */
+         if(changed) {
+            map_view.layer_hidden[source]=hide;
+            map_view.layer_visible[source]=!hide && map_layer_ready(source) &&
+               map_layer_has_key(source) &&
+               (source!=MAP_WUNDERGROUND || map_wu_has_station());
+            map_layer_hidden_save(&map_view);
+            success=TRUE;
          }
-         if(from<MAP_LAYER_COUNT && to<MAP_LAYER_COUNT) {
-            if(from<to)
-               memmove(&map_view.layer_order[from],&map_view.layer_order[from+1],
-                       (to-from)*sizeof(guint));
-            else
-               memmove(&map_view.layer_order[to+1],&map_view.layer_order[to],
-                       (from-to)*sizeof(guint));
-            map_view.layer_order[to]=source;
+         if(target<MAP_LAYER_COUNT && source!=target) {
+            guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
+            for(guint i=0;i<MAP_LAYER_COUNT;i++) {
+               if(map_view.layer_order[i]==source)from=i;
+               if(map_view.layer_order[i]==target)to=i;
+            }
+            if(from<MAP_LAYER_COUNT && to<MAP_LAYER_COUNT) {
+               if(from<to)
+                  memmove(&map_view.layer_order[from],&map_view.layer_order[from+1],
+                          (to-from)*sizeof(guint));
+               else
+                  memmove(&map_view.layer_order[to+1],&map_view.layer_order[to],
+                          (from-to)*sizeof(guint));
+               map_view.layer_order[to]=source;
+               success=TRUE;
+            }
+         }
+         if(success) {
             map_layers_apply(&map_view);
             g_idle_add(map_layer_rebuild_idle,NULL);
-            success=TRUE;
          }
       }
    }
@@ -10475,6 +10932,55 @@ static void map_layer_open_api_keys(GtkButton *button,gpointer user) {
    /* API key state may have changed; rebuild in the same Layers panel. */
    map_layers_rebuild(v);
 }
+static void map_layer_hidden_save(MapView *v) {
+   GString *ids=g_string_new(NULL);
+   for(guint id=0;id<MAP_LAYER_COUNT;id++)
+      if(v->layer_hidden[id])g_string_append_printf(ids,"%u,",id);
+   rrclient_database_setting_set("map.layers.sidebar.hidden",ids->str);
+   g_string_free(ids,TRUE);
+}
+static void map_layer_hide_activate(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   guint id=GPOINTER_TO_UINT(user);
+   if(id>=MAP_LAYER_COUNT)return;
+   map_view.layer_hidden[id]=!map_view.layer_hidden[id];
+   map_view.layer_visible[id]=!map_view.layer_hidden[id] &&
+      map_layer_ready(id) && map_layer_has_key(id) &&
+      (id!=MAP_WUNDERGROUND || map_wu_has_station());
+   map_layer_hidden_save(&map_view);
+   map_layers_apply(&map_view);
+   map_layers_rebuild(&map_view);
+}
+static gboolean map_layer_row_context(GtkWidget *row,GdkEventButton *event,
+                                      gpointer user) {
+   (void)row;
+   if(event->type!=GDK_BUTTON_PRESS || event->button!=3)return FALSE;
+   guint id=GPOINTER_TO_UINT(user);
+   if(id>=MAP_LAYER_COUNT)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   GtkWidget *item=gtk_menu_item_new_with_label(
+      map_view.layer_hidden[id]?"Show in list":"Hide");
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_signal_connect(item,"activate",G_CALLBACK(map_layer_hide_activate),GUINT_TO_POINTER(id));
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
+static void map_hidden_layers_expanded(GObject *object,GParamSpec *spec,
+                                       gpointer user) {
+   (void)spec;
+   MapView *v=user;
+   /* Search may temporarily open the section; do not persist that state. */
+   if(v->layer_find && *gtk_entry_get_text(GTK_ENTRY(v->layer_find)))return;
+   v->hidden_layers_expanded=gtk_expander_get_expanded(GTK_EXPANDER(object));
+   rrclient_database_setting_set("map.layers.sidebar.hidden-expanded",
+                                 v->hidden_layers_expanded?"1":"0");
+}
+static void map_layer_find_changed(GtkEditable *entry,gpointer user) {
+   (void)entry;
+   map_layers_rebuild(user);
+}
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
    v->alerts_status=NULL;
@@ -10494,10 +11000,49 @@ static void map_layers_rebuild(MapView *v) {
    GList *children=gtk_container_get_children(GTK_CONTAINER(v->layer_list));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
    g_list_free(children);
+   const char *find=v->layer_find?gtk_entry_get_text(GTK_ENTRY(v->layer_find)):"";
+   gchar *needle=g_utf8_casefold(find,-1);
+   for(guint pass=0;pass<2;pass++) {
+      GtkWidget *destination=v->layer_list;
+      if(pass) {
+         GtkWidget *divider=gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+         gtk_box_pack_start(GTK_BOX(v->layer_list),divider,FALSE,FALSE,5);
+         GtkWidget *section=gtk_expander_new("Hidden Layers");
+         gtk_widget_set_tooltip_text(section,
+            "Expand to manage hidden layers; drop a layer here to hide and disable it");
+         gtk_expander_set_expanded(GTK_EXPANDER(section),
+            v->hidden_layers_expanded || (needle && *needle));
+         destination=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
+         gtk_container_add(GTK_CONTAINER(section),destination);
+         gtk_drag_dest_set(section,GTK_DEST_DEFAULT_ALL,
+            map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),GDK_ACTION_MOVE);
+         g_signal_connect(section,"drag-data-received",
+            G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(MAP_LAYER_DROP_HIDE));
+         g_signal_connect(section,"notify::expanded",
+            G_CALLBACK(map_hidden_layers_expanded),v);
+         gtk_box_pack_start(GTK_BOX(v->layer_list),section,FALSE,FALSE,5);
+      } else {
+         GtkWidget *section=gtk_event_box_new();
+         GtkWidget *heading=gtk_label_new("— Layers —");
+         gtk_label_set_xalign(GTK_LABEL(heading),0.);
+         gtk_style_context_add_class(gtk_widget_get_style_context(heading),"dim-label");
+         gtk_container_add(GTK_CONTAINER(section),heading);
+         gtk_drag_dest_set(section,GTK_DEST_DEFAULT_ALL,
+            map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),GDK_ACTION_MOVE);
+         g_signal_connect(section,"drag-data-received",
+            G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(MAP_LAYER_DROP_SHOW));
+         gtk_box_pack_start(GTK_BOX(v->layer_list),section,FALSE,FALSE,5);
+      }
    for(guint position=0;position<MAP_LAYER_COUNT;position++) {
       const guint id=v->layer_order[position];
-      if(id==MAP_KP || id==MAP_XRAY)continue;
+      if(id==MAP_KP || id==MAP_XRAY || v->layer_hidden[id]!=(pass==1))continue;
+      gchar *folded=g_utf8_casefold(map_layer_names[id],-1);
+      gboolean found=!needle || !*needle || strstr(folded,needle)!=NULL;
+      g_free(folded);
+      if(!found)continue;
       GtkWidget *group=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
+      gtk_widget_add_events(group,GDK_BUTTON_PRESS_MASK);
+      g_signal_connect(group,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
       const char *required=map_layer_api_credential(id);
       const gboolean has_key=map_layer_has_key(id);
@@ -10518,7 +11063,7 @@ static void map_layers_rebuild(MapView *v) {
       if(!can_enable)v->layer_visible[id]=FALSE;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),
          can_enable && v->layer_visible[id]);
-      gtk_widget_set_sensitive(check,can_enable);
+      gtk_widget_set_sensitive(check,can_enable && !v->layer_hidden[id]);
       if(!has_key && required)gtk_widget_set_tooltip_text(check,
          "API Key Reqd — configure this provider in API Keys.");
       else if(id==MAP_WUNDERGROUND && !map_wu_has_station())
@@ -10526,6 +11071,10 @@ static void map_layers_rebuild(MapView *v) {
             "Enter the PWS Station ID for your Weather Underground subscription.");
       else if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
             "Source adapter pending. Saving a key does not enable unsupported data.");
+      /* Checkboxes only toggle the layer; they never move it between
+       * sections. Explicit Hide/Show or cross-divider DnD does that. */
+      g_signal_connect(check,"button-press-event",
+         G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       g_signal_connect(check,"toggled",
          G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
@@ -10539,7 +11088,7 @@ static void map_layers_rebuild(MapView *v) {
       }
       GtkWidget *grip=gtk_event_box_new();
       GtkWidget *drag_label=gtk_label_new("⠿");
-      gtk_widget_set_tooltip_text(grip,"Drag this handle to reorder map layers");
+      gtk_widget_set_tooltip_text(grip,"Drag to reorder, or across the Hidden Layers divider to turn off/on");
       gtk_container_add(GTK_CONTAINER(grip),drag_label);
       gtk_drag_source_set(grip,GDK_BUTTON1_MASK,
          map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
@@ -10565,7 +11114,7 @@ static void map_layers_rebuild(MapView *v) {
       gtk_widget_set_size_request(scale,70,-1);
       gtk_range_set_value(GTK_RANGE(scale),v->layer_opacity[id]);
       g_signal_connect(scale,"scroll-event",
-         G_CALLBACK(map_layer_scale_scroll),NULL);
+         G_CALLBACK(map_layer_control_scroll),NULL);
       g_signal_connect(scale,"value-changed",
          G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(controls),scale,TRUE,TRUE,0);
@@ -10582,6 +11131,8 @@ static void map_layers_rebuild(MapView *v) {
          gtk_widget_set_tooltip_text(refresh,
             "Minimum minutes between upstream requests; provider floor enforced.");
          gtk_widget_set_sensitive(refresh,map_layer_ready(id));
+         g_signal_connect(refresh,"scroll-event",
+            G_CALLBACK(map_layer_control_scroll),NULL);
          g_signal_connect(refresh,"value-changed",
             G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
@@ -10727,10 +11278,12 @@ static void map_layers_rebuild(MapView *v) {
          gtk_box_pack_start(GTK_BOX(group),v->wms_status[which],FALSE,FALSE,1);
          map_wms_status_update(v,which);
       }
-      gtk_box_pack_start(GTK_BOX(v->layer_list),group,FALSE,FALSE,3);
-      gtk_box_pack_start(GTK_BOX(v->layer_list),
+      gtk_box_pack_start(GTK_BOX(destination),group,FALSE,FALSE,3);
+      gtk_box_pack_start(GTK_BOX(destination),
          gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,0);
    }
+   }
+   g_free(needle);
    GtkWidget *heading=gtk_label_new("Global legend feeds (minimum refresh)");
    gtk_label_set_xalign(GTK_LABEL(heading),0.);
    gtk_label_set_line_wrap(GTK_LABEL(heading),TRUE);
@@ -10745,6 +11298,8 @@ static void map_layers_rebuild(MapView *v) {
       GtkWidget *spin=gtk_spin_button_new_with_range(
          map_layer_refresh_floor(id),MAP_AURORA_MAX_REFRESH,5);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin),v->layer_refresh_min[id]);
+      g_signal_connect(spin,"scroll-event",
+         G_CALLBACK(map_layer_control_scroll),NULL);
       g_signal_connect(spin,"value-changed",
          G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_end(GTK_BOX(row),spin,FALSE,FALSE,0);
@@ -10800,6 +11355,9 @@ void rr_gtk_map_init(void) {
    char *layer=rrclient_database_setting_get(MAP_SAVED_MARKERS_LAYER_KEY);
    if(layer){v->saved_markers=strcmp(layer,"0")!=0;g_free(layer);}
    map_layers_load(v);
+   char *hidden_open=rrclient_database_setting_get("map.layers.sidebar.hidden-expanded");
+   v->hidden_layers_expanded=hidden_open && !strcmp(hidden_open,"1");
+   g_free(hidden_open);
    v->cache_status_tick=g_timeout_add_seconds(30,map_cache_status_refresh,v);
    map_aurora_load_cache(v);
    map_drap_load_cache(v);
@@ -10901,6 +11459,18 @@ void rr_gtk_map_init(void) {
    }
    v->decodes_visible = TRUE;
    v->decodes_width = 295;
+   v->layers_visible = TRUE;
+   v->layers_width = 335;
+   char *layers_open=rrclient_database_setting_get("map.layers.sidebar.visible");
+   if(layers_open){v->layers_visible=strcmp(layers_open,"0")!=0;g_free(layers_open);}
+   char *layers_size=rrclient_database_setting_get("map.layers.sidebar.width");
+   if(layers_size) {
+      char *end=NULL;
+      gint64 saved=g_ascii_strtoll(layers_size,&end,10);
+      if(end!=layers_size && !*end && saved>=180 && saved<=1200)
+         v->layers_width=(gint)saved;
+      g_free(layers_size);
+   }
    v->receiver_sources_mask = rr_sdr_sources_load();
    v->hide_unlocated = TRUE;
    v->zoom = 1.;
@@ -10982,6 +11552,11 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.decodes_view = NULL;
    map_view.decodes_paned = NULL;
    map_view.decodes_panel = NULL;
+   map_view.layers_paned = NULL;
+   map_view.layers_toggle = NULL;
+   map_view.layers_positioned = FALSE;
+   map_view.layers_window = NULL;
+   map_view.layers_scroll = NULL;
    map_view.decodes_toggle = NULL;
    map_view.legend_quick_toggle = NULL;
    map_view.measure_toggle = NULL;
@@ -11243,56 +11818,91 @@ static void map_layers_panel_destroy(GtkWidget *widget,gpointer user) {
    v->layers_window=NULL;
    v->layers_scroll=NULL;
    v->layer_list=NULL;
+   v->layer_find=NULL;
    v->alerts_status=NULL;
    v->metar_status=NULL;
    v->quakes_status=NULL;
    for(guint n=0;n<G_N_ELEMENTS(map_wms_sources);n++)v->wms_status[n]=NULL;
 }
-static void map_layers_panel_resize(MapView *v) {
-   if(!v->layers_window || !v->layers_scroll || !v->layer_list)return;
-   GtkWidget *top=v->page?gtk_widget_get_toplevel(v->page):NULL;
-   /* A GtkPopover belongs to the rrclient window, not the desktop.
-    * Constrain the scrolling list to available GTK logical dimensions. */
-   gint available_h=GTK_IS_WIDGET(top)?gtk_widget_get_allocated_height(top):700;
-   gint available_w=GTK_IS_WIDGET(top)?gtk_widget_get_allocated_width(top):700;
-   gint minimum=0,natural=0;
-   gtk_widget_get_preferred_height(v->layer_list,&minimum,&natural);
-   const gint max_list=MAX(90,MIN(620,available_h-265));
-   const gint list_height=MIN(MAX(1,natural),max_list);
-   const gint list_width=MIN(390,MAX(210,available_w-65));
-   gtk_widget_set_size_request(v->layers_scroll,list_width,list_height);
-}
-static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
-   MapView *v=user;
-   if(v->layers_window) {
-      if(gtk_widget_get_visible(v->layers_window))
-         gtk_popover_popdown(GTK_POPOVER(v->layers_window));
-      else {
-         map_layers_panel_resize(v);
-         gtk_widget_show_all(v->layers_window);
-         gtk_popover_popup(GTK_POPOVER(v->layers_window));
-      }
-      return;
+/* A persistent, resizable map child rather than a transient popup.
+ * GTK paned owns the geometry; never set the scroll list's fixed height. */
+static void map_layers_sidebar_positioned(GObject *object,
+                                          GParamSpec *spec,gpointer data) {
+   (void)spec;
+   MapView *v=data;
+   if(!v->layers_visible || !v->layers_positioned)return;
+   const gint width=gtk_widget_get_allocated_width(GTK_WIDGET(object));
+   const gint position=gtk_paned_get_position(GTK_PANED(object));
+   if(width>240 && position>=180 && position<width-100 &&
+      position!=v->layers_width) {
+      v->layers_width=position;
+      char saved[20];
+      g_snprintf(saved,sizeof(saved),"%d",position);
+      rrclient_database_setting_set("map.layers.sidebar.width",saved);
    }
-   GtkWidget *window=gtk_popover_new(GTK_WIDGET(button));
+}
+static void map_layers_sidebar_allocate(GtkWidget *widget,
+                                        GdkRectangle *allocation,gpointer data) {
+   MapView *v=data;
+   if(v->layers_positioned || !v->layers_visible || allocation->width<240)
+      return;
+   v->layers_positioned=TRUE;
+   gtk_paned_set_position(GTK_PANED(widget),
+      MIN(v->layers_width,MAX(180,allocation->width-120)));
+}
+static void map_layers_sidebar_visible(MapView *v,gboolean visible) {
+   v->layers_visible=visible;
+   if(v->layers_window) {
+      if(visible) {
+         gtk_widget_show(v->layers_window);
+         v->layers_positioned=FALSE;
+         if(v->layers_paned)gtk_widget_queue_resize(v->layers_paned);
+      } else gtk_widget_hide(v->layers_window);
+   }
+   if(GTK_IS_TOGGLE_BUTTON(v->layers_toggle) &&
+      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(v->layers_toggle))!=visible)
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->layers_toggle),visible);
+   rrclient_database_setting_set("map.layers.sidebar.visible",visible?"1":"0");
+}
+static void map_layers_toolbar_clicked(GtkToggleButton *button,gpointer data) {
+   MapView *v=data;
+   map_layers_sidebar_visible(v,gtk_toggle_button_get_active(button));
+}
+static void map_layers_sidebar_close(GtkButton *button,gpointer data) {
+   (void)button;
+   map_layers_sidebar_visible(data,FALSE);
+}
+static GtkWidget *map_layers_sidebar_new(MapView *v) {
+   GtkWidget *window=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
    v->layers_window=window;
-   gtk_popover_set_position(GTK_POPOVER(window),GTK_POS_BOTTOM);
-   /* Let GTK dismiss the picker on Escape or a click outside it,
-    * including the map canvas. Child checkboxes and sliders remain
-    * interactive and do not dismiss the popover. */
-   gtk_popover_set_modal(GTK_POPOVER(window),TRUE);
+   gtk_widget_set_size_request(window,180,-1);
+   gtk_widget_set_hexpand(window,FALSE);
+   gtk_widget_set_vexpand(window,TRUE);
    g_signal_connect(window,"destroy",G_CALLBACK(map_layers_panel_destroy),v);
    g_signal_connect(window,"scroll-event",
       G_CALLBACK(map_layers_window_scroll),v);
-   if(v->page)g_signal_connect_object(v->page,"destroy",
-      G_CALLBACK(gtk_widget_destroy),window,G_CONNECT_SWAPPED);
    GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
    gtk_container_set_border_width(GTK_CONTAINER(panel),8);
    gtk_container_add(GTK_CONTAINER(window),panel);
+   GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
    GtkWidget *title=gtk_label_new(NULL);
    gtk_label_set_markup(GTK_LABEL(title),"<b>Layers &amp; overlays</b>");
    gtk_label_set_xalign(GTK_LABEL(title),0.);
-   gtk_box_pack_start(GTK_BOX(panel),title,FALSE,FALSE,0);
+   gtk_widget_set_hexpand(title,TRUE);
+   gtk_box_pack_start(GTK_BOX(header),title,TRUE,TRUE,0);
+   GtkWidget *close=gtk_button_new_from_icon_name(
+      "window-close-symbolic",GTK_ICON_SIZE_MENU);
+   gtk_button_set_relief(GTK_BUTTON(close),GTK_RELIEF_NONE);
+   gtk_widget_set_tooltip_text(close,"Hide Layers sidebar");
+   g_signal_connect(close,"clicked",G_CALLBACK(map_layers_sidebar_close),v);
+   gtk_box_pack_end(GTK_BOX(header),close,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(panel),header,FALSE,FALSE,0);
+   GtkWidget *find=gtk_search_entry_new();
+   v->layer_find=find;
+   gtk_entry_set_placeholder_text(GTK_ENTRY(find),"Find layers…");
+   gtk_widget_set_tooltip_text(find,"Find layers in both sections; checkboxes toggle in place, drag across the divider to hide or restore");
+   g_signal_connect(find,"changed",G_CALLBACK(map_layer_find_changed),v);
+   gtk_box_pack_start(GTK_BOX(panel),find,FALSE,FALSE,0);
    GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
    gtk_label_set_xalign(GTK_LABEL(line_label),0.);
    gtk_box_pack_start(GTK_BOX(panel),line_label,FALSE,FALSE,0);
@@ -11302,7 +11912,7 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    gtk_scale_set_value_pos(GTK_SCALE(line_slider),GTK_POS_RIGHT);
    gtk_range_set_value(GTK_RANGE(line_slider),v->spot_line_width);
    g_signal_connect(line_slider,"scroll-event",
-      G_CALLBACK(map_layer_scale_scroll),NULL);
+      G_CALLBACK(map_layer_control_scroll),NULL);
    gtk_widget_set_tooltip_text(line_slider,
       "Line width in logical map units for locally heard paths and APRS trails.");
    g_signal_connect(line_slider,"value-changed",
@@ -11317,7 +11927,7 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    gtk_scale_set_value_pos(GTK_SCALE(marker_slider),GTK_POS_RIGHT);
    gtk_range_set_value(GTK_RANGE(marker_slider),round(v->marker_scale*100.));
    g_signal_connect(marker_slider,"scroll-event",
-      G_CALLBACK(map_layer_scale_scroll),NULL);
+      G_CALLBACK(map_layer_control_scroll),NULL);
    gtk_widget_set_tooltip_text(marker_slider,
       "Scale decoder, APRS, saved-marker and SDR receiver symbols (15–200%).");
    g_signal_connect(marker_slider,"value-changed",
@@ -11334,12 +11944,10 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll),FALSE);
    v->layer_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
    gtk_container_add(GTK_CONTAINER(scroll),v->layer_list);
-   gtk_box_pack_start(GTK_BOX(panel),scroll,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(panel),scroll,TRUE,TRUE,0);
    map_layers_rebuild(v);
-
-   gtk_widget_show_all(panel);
-   map_layers_panel_resize(v);
-   gtk_popover_popup(GTK_POPOVER(window));
+   gtk_widget_show_all(window);
+   return window;
 }
 static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *event,
                                           gpointer user) {
@@ -11599,12 +12207,17 @@ void rr_gtk_map_show(void) {
    g_signal_connect(filters_button,"button-press-event",
       G_CALLBACK(map_settings_button_press),filters_popover);
    gtk_box_pack_end(GTK_BOX(options), filters_button, FALSE, FALSE, 1);
-   GtkWidget *layers_shortcut=gtk_button_new_with_label("Layers");
+   /* Keep the Layers toggle at the LEFT of the toolbar for rapid
+    * show/hide while comparing a layer against the live map. */
+   GtkWidget *layers_shortcut=gtk_toggle_button_new_with_label("Layers");
+   v->layers_toggle=layers_shortcut;
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(layers_shortcut),v->layers_visible);
    gtk_widget_set_tooltip_text(layers_shortcut,
-      "Open the in-app map layers panel (order, opacity and scale)");
-   g_signal_connect(layers_shortcut,"clicked",
+      "Show or hide the resizable map Layers sidebar");
+   g_signal_connect(layers_shortcut,"toggled",
       G_CALLBACK(map_layers_toolbar_clicked),v);
-   gtk_box_pack_end(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
+   gtk_box_pack_start(GTK_BOX(options),layers_shortcut,FALSE,FALSE,1);
+   gtk_box_reorder_child(GTK_BOX(options),layers_shortcut,0);
    GtkWidget *photo_button=rr_gtk_graph_photo_button_new_named(
       map_photo_render,"Map Screenshot",
       "Capture the entire visible map viewport, including layers, paths, measurements and legend.",
@@ -11658,6 +12271,10 @@ void rr_gtk_map_show(void) {
                     G_CALLBACK(map_weather_icons_tooltip),NULL);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
    g_signal_connect(v->canvas, "query-tooltip",
+                    G_CALLBACK(map_reference_marker_tooltip), NULL);
+   g_signal_connect(v->canvas, "query-tooltip",
+                    G_CALLBACK(map_eonet_marker_tooltip), NULL);
+   g_signal_connect(v->canvas, "query-tooltip",
                     G_CALLBACK(map_marker_summary_tooltip), NULL);
    /* Legend hit-testing precedes map actions, but normal clicks still
     * reach receiver/marker handlers and the original pan handler. */
@@ -11670,12 +12287,16 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event",
+                    G_CALLBACK(map_listening_marker_context),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_weather_icons_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_eonet_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_pota_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event",
+                    G_CALLBACK(map_reference_marker_context),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
    g_signal_connect(v->canvas,"button-press-event",
@@ -11823,7 +12444,17 @@ void rr_gtk_map_show(void) {
    gtk_paned_pack2(GTK_PANED(v->decodes_paned), feed, FALSE, FALSE);
    g_signal_connect(v->decodes_paned, "size-allocate", G_CALLBACK(map_decodes_splitter_allocate), v);
    g_signal_connect(v->decodes_paned, "notify::position", G_CALLBACK(map_decodes_splitter_positioned), v);
-   gtk_box_pack_start(GTK_BOX(v->page), v->decodes_paned, TRUE, TRUE, 0);
+   v->layers_paned=gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+   gtk_widget_set_hexpand(v->layers_paned,TRUE);
+   gtk_widget_set_vexpand(v->layers_paned,TRUE);
+   GtkWidget *layers_sidebar=map_layers_sidebar_new(v);
+   gtk_paned_pack1(GTK_PANED(v->layers_paned),layers_sidebar,FALSE,FALSE);
+   gtk_paned_pack2(GTK_PANED(v->layers_paned),v->decodes_paned,TRUE,FALSE);
+   g_signal_connect(v->layers_paned,"size-allocate",
+      G_CALLBACK(map_layers_sidebar_allocate),v);
+   g_signal_connect(v->layers_paned,"notify::position",
+      G_CALLBACK(map_layers_sidebar_positioned),v);
+   gtk_box_pack_start(GTK_BOX(v->page),v->layers_paned,TRUE,TRUE,0);
    g_signal_connect(v->page, "map", G_CALLBACK(map_decode_page_mapped), v);
    map_decodes_refresh(v);
    v->decode_dirty = FALSE;
@@ -11832,6 +12463,9 @@ void rr_gtk_map_show(void) {
    gtk_widget_set_no_show_all(label, TRUE);
    gtk_widget_hide(label);
    gtk_widget_show_all(v->page);
+   if(!v->layers_visible) {
+      gtk_widget_hide(v->layers_window);
+   }
    if (!v->decodes_visible) {
       gtk_widget_hide(v->decodes_panel);
    }

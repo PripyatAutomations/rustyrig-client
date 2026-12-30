@@ -63,9 +63,9 @@ typedef struct GuiWidget gui_widget_t;
 #include <rrclient/gtk/gtk.chat.h>
 #include <rrclient/gtk/gtk.hotkey.h>
 #include <rrclient/gtk/gtk.alertdialog.h>
-#ifdef USE_LIBNOTIFY
+#ifdef RR_GTK_HAS_LIBNOTIFY
 #include <rrclient/gtk/gtk.notify.h>
-#endif // USE_LIBNOTIFY
+#endif // RR_GTK_HAS_LIBNOTIFY
 
 extern void update_connection_button(int connected, GtkWidget *btn);
 extern void update_ptt_button_ui(GtkToggleButton *button, int active);

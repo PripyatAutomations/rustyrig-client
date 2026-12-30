@@ -385,7 +385,7 @@ static void frontend_gtk_bell_owner(void) {
 
 static void frontend_gtk_notify_owner(const char *title, const char *message) {
    if(!title || !*title || !message || !*message)return;
-#ifdef USE_LIBNOTIFY
+#ifdef RR_GTK_HAS_LIBNOTIFY
    if(ui_notify_message(title,message,NOTIFY_URGENCY_NORMAL,5000))
       return;
 #endif
@@ -1580,7 +1580,7 @@ static bool frontend_gtk_init(int *argc, char ***argv) {
       frontend_gtk_domain_registered = true;
    }
    gtk_identity_first_run();
-#ifdef USE_LIBNOTIFY
+#ifdef RR_GTK_HAS_LIBNOTIFY
 
    if (!ui_notify_init()) {
       g_log("RustyRig-GTK", G_LOG_LEVEL_WARNING, "Desktop notifications unavailable");

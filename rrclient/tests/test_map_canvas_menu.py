@@ -2,7 +2,7 @@
 """Guard the empty-land/ocean map menu and its toolbar integration."""
 from pathlib import Path
 s=(Path(__file__).resolve().parents[1]/"gtk/gtk.map.c").read_text()
-start=s.index("static gboolean map_canvas_menu_add_item(")
+start=s.index("static void map_canvas_menu_add_item(")
 end=s.index("static gboolean map_prefix_country_context(",start)
 actions=s[start:end]
 assert 'map_canvas_menu_add_item(menu,"Layers",layers);' in actions
@@ -18,12 +18,23 @@ assert signals.index("map_prefix_country_context") < signals.index("map_canvas_b
 assert signals.index("map_spot_details") < signals.index("map_canvas_background_context")
 for key in ("map-layers-button","map-settings-button","map-decodes-button"):
     assert 'g_object_set_data(G_OBJECT(v->canvas),"'+key+'"' in s
-# Modal GTK popovers dismiss on Escape and outside clicks, including the
-# map canvas, without dismissing for ordinary layer checkbox changes.
-layers=s[s.index("static void map_layers_toolbar_clicked("):s.index("static gboolean map_settings_button_press(",s.index("static void map_layers_toolbar_clicked("))]
-assert "gtk_popover_set_modal(GTK_POPOVER(window),TRUE);" in layers
-assert "gtk_popover_popup(GTK_POPOVER(window));" in layers
-assert "gtk_popover_popdown(GTK_POPOVER(v->layers_window));" in layers
+# Layers are an in-tab, resizable sidebar, not a modal popover.
+layers=s[s.index("static void map_layers_sidebar_positioned("):s.index("static gboolean map_settings_button_press(",s.index("static void map_layers_sidebar_positioned("))]
+assert "gtk_paned_set_position(" in layers
+assert "map.layers.sidebar.width" in layers
+assert "map.layers.sidebar.visible" in layers
+assert "map_layers_sidebar_new(" in layers
+assert "gtk_popover_popup(" not in layers
+assert "gtk_popover_popdown(" not in layers
+assert 'gtk_box_reorder_child(GTK_BOX(options),layers_shortcut,0);' in s
+assert 'gtk_toggle_button_new_with_label("Layers")' in s
+assert 'gtk_paned_pack1(GTK_PANED(v->layers_paned),layers_sidebar,FALSE,FALSE);' in s
+assert 'gtk_paned_pack2(GTK_PANED(v->layers_paned),v->decodes_paned,TRUE,FALSE);' in s
+assert 'gtk_box_pack_start(GTK_BOX(panel),scroll,TRUE,TRUE,0);' in s
+assert 'g_signal_connect(close,"clicked",G_CALLBACK(map_layers_sidebar_close),v);' in s
+assert 'rrclient_database_setting_get("map.layers.sidebar.visible")' in s
+assert 'rrclient_database_setting_get("map.layers.sidebar.width")' in s
+assert 'if(!v->layers_visible)' in s
 assert "map_great_circle_stroke(" in s
 assert 'rr_gtk_graph_photo_button_new_named(' in s
 assert 'GTK_ORIENTATION_HORIZONTAL,15,200,5' in s

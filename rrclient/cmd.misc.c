@@ -7,6 +7,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
 #include <rrclient/database.h>
+#include <rrclient/api.keys.h>
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -16,6 +18,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <ctype.h>
 #include <time.h>
 #ifndef _WIN32
@@ -316,6 +319,80 @@ static bool run_local_lookup(const char *program, const char *config, const char
    return success;
 }
 
+/* The API Keys dialog owns per-user credentials. The system-wide
+ * /etc/rustyrig/callsign-lookup.cfg retains endpoint/cache/helper settings.
+ * To avoid writing user credentials into /etc, supply the helper a temporary
+ * private config only for this process invocation. */
+static gboolean qrz_local_credentials(void) {
+   gchar *user=rrclient_api_key_get("qrz.xml.username");
+   gchar *pass=rrclient_api_key_get("qrz.xml.password");
+   gboolean ready=user && *user && pass && *pass &&
+      !strpbrk(user,"\r\n") && !strpbrk(pass,"\r\n");
+   g_free(user);g_free(pass);
+   if(ready)return TRUE;
+   const char *configured=cfg_get("callsign-lookup:use-qrz");
+   const char *old_user=cfg_get("callsign-lookup:qrz-username");
+   const char *old_pass=cfg_get("callsign-lookup:qrz-password");
+   return configured && (!g_ascii_strcasecmp(configured,"true") ||
+           !strcmp(configured,"1")) && old_user && *old_user &&
+           strcmp(old_user,"YOUR_CALLSIGN") && old_pass && *old_pass &&
+           strcmp(old_pass,"YOUR_QRZ_PASSWORD_OR_API_KEY");
+}
+static gboolean qrz_helper_available(void) {
+   char *program=cfg_get_path("callsign-lookup:path");
+   gboolean found=FALSE;
+   if(program && *program) {
+      gchar *resolved=g_path_is_absolute(program)?g_strdup(program):
+                         g_find_program_in_path(program);
+      found=resolved && g_file_test(resolved,G_FILE_TEST_IS_EXECUTABLE);
+      g_free(resolved);
+   }
+   free(program);
+   return found;
+}
+bool rrclient_qrz_lookup_available(void) {
+   return rrclient_connection_context()!=NULL ||
+          (qrz_local_credentials() && qrz_helper_available());
+}
+static gchar *qrz_private_config(gchar *user,gchar *pass) {
+   /* No shell expansion, quoting or command-line credentials. The INI
+    * parser uses the same names as /etc/rustyrig/callsign-lookup.cfg. */
+   const char *url=cfg_get("callsign-lookup:qrz-api-url");
+   const char *cache=cfg_get("callsign-lookup:cache-db");
+   const char *expiry=cfg_get("callsign-lookup:cache-expiry");
+   gchar *contents=g_strdup_printf(
+      "[callsign-lookup]\nuse-qrz=true\nuse-uls=false\n"
+      "qrz-api-url=%s\nqrz-username=%s\nqrz-password=%s\n"
+      "use-cache=true\ncache-db=%s\ncache-expiry=%s\n"
+      "cache-keep-stale-if-offline=true\n",
+      url && *url?url:"https://xmldata.qrz.com/xml/1.34/",
+      user,pass,cache && *cache?cache:"$HOME/.cache/rustyrig/callsigns.db",
+      expiry && *expiry?expiry:"3d");
+   gchar *file=NULL;
+   GError *error=NULL;
+   gint fd=g_file_open_tmp("rustyrig-qrz-XXXXXX",&file,&error);
+   if(fd<0) {
+      Log(LOG_WARN,"client.lookup","Cannot create private QRZ config: %s",
+          error?error->message:"unknown error");
+      g_clear_error(&error);
+   } else {
+      gsize len=strlen(contents),done=0;
+      while(done<len) {
+         ssize_t n=write(fd,contents+done,len-done);
+         if(n<0 && errno==EINTR)continue;
+         if(n<=0)break;
+         done+=(gsize)n;
+      }
+      if(close(fd)!=0 || done!=len) {
+         g_unlink(file);
+         g_clear_pointer(&file,g_free);
+      }
+   }
+   memset(contents,0,strlen(contents));
+   g_free(contents);
+   return file;
+}
+
 bool cmd_qrz(int argc, char **args) {
    bool no_cache = argc == 3 && args[2] && strcasecmp(args[2], "nocache") == 0;
 
@@ -333,48 +410,46 @@ bool cmd_qrz(int argc, char **args) {
       }
    }
 
-   char *program = cfg_get_path("callsign-lookup:path");
-   const char *qrz_user = cfg_get("callsign-lookup:qrz-username");
-   const char *qrz_pass = cfg_get("callsign-lookup:qrz-password");
-
-   if (!qrz_user || !*qrz_user || !qrz_pass || !*qrz_pass) {
-      if (!rrclient_connection_context()) {
-         ui_print(ui_active_window_name(), "Callsign lookup is not configured locally and the server is disconnected");
-         free(program);
-
-         return true;
+   char *program=cfg_get_path("callsign-lookup:path");
+   gchar *user=rrclient_api_key_get("qrz.xml.username");
+   gchar *pass=rrclient_api_key_get("qrz.xml.password");
+   gboolean private_key=user && *user && pass && *pass &&
+      !strpbrk(user,"\r\n") && !strpbrk(pass,"\r\n");
+   gboolean local=private_key || qrz_local_credentials();
+   const char *config=lookup_config_path();
+   gchar *temporary=NULL;
+   if(local && qrz_helper_available()) {
+      if(private_key) {
+         temporary=qrz_private_config(user,pass);
+         config=temporary;
       }
-      dict *request = dict_new();
-      dict_add(request, "msg.type", "talk");
-      dict_add(request, "talk.cmd", "qrz");
-      char request_data[256];
-      snprintf(request_data, sizeof(request_data), "%s%s", args[1], no_cache ? " NOCACHE" : "");
-      dict_add(request, "talk.data", request_data);
-      ws_send_dict(NULL, rrclient_connection_context(), request, WEBSOCKET_OP_TEXT);
-      dict_free(request);
-      ui_print(ui_active_window_name(), "Asking the server to look up %s", args[1]);
-      free(program);
-
-      return false;
+      if(config) {
+         bool ok=run_local_lookup(program,config,args[1],false,no_cache);
+         if(temporary) { g_unlink(temporary); g_free(temporary); }
+         g_free(user);g_free(pass);free(program);
+         if(!ok)ui_print(ui_active_window_name(),
+                         "Callsign lookup failed for %s",args[1]);
+         return !ok;
+      }
    }
-
-   const char *lookup_config = lookup_config_path();
-   if (!program || !*program || !lookup_config) {
-      ui_print(ui_active_window_name(), "Callsign lookup is not configured locally");
-      free(program);
-
+   g_free(user);g_free(pass);free(program);
+   /* A connected rrserver can have its own /etc/rustyrig credentials.
+    * Never send the client's QRZ credentials across the network. */
+   if(!rrclient_connection_context()) {
+      ui_print(ui_active_window_name(),
+               "QRZ lookup unavailable: configure API Keys or connect to an rrserver");
       return true;
    }
-
-   bool lookup_ok = run_local_lookup(program, lookup_config, args[1], false, no_cache);
-   free(program);
-
-   if (!lookup_ok) {
-      ui_print(ui_active_window_name(), "Callsign lookup failed for %s", args[1]);
-
-      return true;
-   }
-
+   dict *request=dict_new();
+   dict_add(request,"msg.type","talk");
+   dict_add(request,"talk.cmd","qrz");
+   char request_data[256];
+   snprintf(request_data,sizeof(request_data),"%s%s",args[1],
+            no_cache?" NOCACHE":"");
+   dict_add(request,"talk.data",request_data);
+   ws_send_dict(NULL,rrclient_connection_context(),request,WEBSOCKET_OP_TEXT);
+   dict_free(request);
+   ui_print(ui_active_window_name(),"Asking the server to look up %s",args[1]);
    return false;
 }
 
@@ -556,10 +631,79 @@ bool cmd_grid(int argc, char **args) {
    return false;
 }
 
+/* Receive-side lookup cache. Populated only by completed local/helper or
+ * rrserver /call responses; map hovers never execute helpers or perform I/O.
+ * A single /call stream is line-oriented, so a 200 OK starts a new entry. */
+static GHashTable *lookup_hover_cache;
+static gchar *lookup_hover_current;
+static guint lookup_hover_count;
+static void lookup_hover_ingest(const char *line) {
+   if(g_str_has_prefix(line,"200 OK ")) {
+      const char *call=line+7;
+      gsize n=strcspn(call," \t\r\n");
+      g_clear_pointer(&lookup_hover_current,g_free);
+      if(n<3 || n>24)return;
+      lookup_hover_current=g_ascii_strup(call,n);
+      for(gsize i=0;i<n;i++)
+         if(!g_ascii_isalnum(lookup_hover_current[i]) &&
+            lookup_hover_current[i]!='/' &&
+            lookup_hover_current[i]!='-') {
+            g_clear_pointer(&lookup_hover_current,g_free);
+            return;
+         }
+      if(!lookup_hover_cache)
+         lookup_hover_cache=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+      if(g_hash_table_size(lookup_hover_cache)>1024)
+         g_hash_table_remove_all(lookup_hover_cache);
+      g_hash_table_replace(lookup_hover_cache,g_strdup(lookup_hover_current),
+                           g_strdup(""));
+      lookup_hover_count=0;
+      return;
+   }
+   if(g_str_has_prefix(line,"404 NOT FOUND ")) {
+      g_clear_pointer(&lookup_hover_current,g_free);
+      return;
+   }
+   if(!lookup_hover_current || !lookup_hover_cache || lookup_hover_count>=16)
+      return;
+   const char *colon=strchr(line,':');
+   if(!colon || colon==line || colon-line>40)return;
+   /* Public station summary only. Do not put street addresses, email,
+    * phone numbers, passwords or full QRZ response data into hover text. */
+   gchar *field=g_ascii_strdown(line,(gssize)(colon-line));
+   g_strstrip(field);
+   const char *const allowed[]={
+      "name","first name","last name","callsign","qth","city","state",
+      "province","country","county","grid","gridsquare","dxcc",
+      "license","class","operator",NULL
+   };
+   gboolean show=FALSE;
+   for(guint i=0;allowed[i];i++)
+      if(!strcmp(field,allowed[i])) { show=TRUE; break; }
+   g_free(field);
+   if(!show)return;
+   gsize len=strlen(line);
+   if(len>180 || strchr(line,'\r') || strchr(line,'\n'))return;
+   gchar *previous=g_hash_table_lookup(lookup_hover_cache,lookup_hover_current);
+   if(!previous || strlen(previous)+len+2>1300)return;
+   gchar *updated=g_strdup_printf("%s%s%s",previous,*previous?"\n":"",line);
+   g_hash_table_replace(lookup_hover_cache,g_strdup(lookup_hover_current),updated);
+   lookup_hover_count++;
+}
+gchar *rrclient_callsign_cached_details(const char *call) {
+   if(!call || !*call || !lookup_hover_cache)return NULL;
+   gchar *upper=g_ascii_strup(call,-1);
+   const gchar *value=g_hash_table_lookup(lookup_hover_cache,upper);
+   gchar *result=value && *value?g_strdup(value):NULL;
+   g_free(upper);
+   return result;
+}
+
 void rrclient_print_callsign_line(const char *line) {
    if (!line || !*line) {
       return;
    }
+   lookup_hover_ingest(line);
 
    /* One toolkit-independent event per rendered line. This is shared by
     * server and local helper replies, so scripts do not scrape chat text
