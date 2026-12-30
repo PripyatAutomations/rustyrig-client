@@ -109,6 +109,28 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   are **not** established by this UI change. Never use MESSAGE payloads
   as an improvised PCM transport or infer TX/PTT permission.
 
+### December 30 reciprocal PCM admission pass — implemented / verify
+
+- **C01/C04/C05/C14 (partial):** `rustyrig-rrserver/v1.2.1-pre` now
+  has a server-only, control-thread
+  `rrserver_message_routes_pcm_admit()` candidate check
+  (`1c263bc6`, `d38c9a1a`). It requires authorized settings,
+  a current routing revision, exact verified peer, an unexpired codec
+  probe, and an actual local PCM cable in the requested direction.
+- Reciprocal probe wire now exchanges a compact bitmask for which peer
+  PCM IN/OUT lanes are physically graph-wired (`668f9edd`);
+  admission rejects a missing opposite lane. Status distinguishes
+  reciprocal `compatible` from `unwired` or `mismatch`
+  (`62ee1ccb`); client Remote Routing handles the new state
+  (`cbc78e07`). Source guards: server `b2c8f343`, client
+  `496ff916`. Both peers must upgrade; old probe format fails closed
+  for PCM admission.
+- **Not actual PCM transport:** No media session is created by this API.
+  Worker start/stop, binary media stream, fwdsp codecs, bounded queues,
+  actual traffic counters and PTT lease enforcement remain open.
+  Two-server replay, codec/mask mismatch and disconnect testing
+  required. No builds/tests/CI executed.
+
 ## Batch C — real Remote Trunk PCM (15 small tasks)
 - [ ] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
 - [ ] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
