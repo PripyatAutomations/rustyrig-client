@@ -1148,6 +1148,10 @@ gboolean rr_logic_canvas_remove_block(const char *id) {
    changed();
    return TRUE;
 }
+static void logic_timer_pulse_mode_changed(GtkComboBox *mode, gpointer field) {
+   gtk_widget_set_sensitive(GTK_WIDGET(field),
+      gtk_combo_box_get_active(mode)==1);
+}
 static void properties(gate_view_t *b, GtkWidget *parent) {
    if (b->slew) {
       GtkWidget *dialog=gtk_dialog_new_with_buttons(
@@ -1233,6 +1237,9 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       GtkWidget *pulse_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
       GtkWidget *pulse_length=gtk_spin_button_new_with_range(0.001,1000000000.,.1);
       gtk_spin_button_set_digits(GTK_SPIN_BUTTON(pulse_length),3);
+      g_signal_connect(pulse_mode,"changed",
+         G_CALLBACK(logic_timer_pulse_mode_changed),pulse_length);
+      logic_timer_pulse_mode_changed(GTK_COMBO_BOX(pulse_mode),pulse_length);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(pulse_length),
          b->timer_pulse_ms ? b->timer_pulse_ms/1000. : 1.);
       gtk_box_pack_start(GTK_BOX(pulse_row),pulse_mode,TRUE,TRUE,0);
