@@ -738,12 +738,40 @@ gboolean rr_logic_timer_stop(const char *id) {
    }
    return TRUE;
 }
-gboolean rr_logic_timer_pulse_width(const char *id, guint pulse_ms) {
+gboolean rr_logic_timer_output_configure(const char *id, guint mode,
+                                         guint64 pulse_ms) {
    gate_view_t *b=rr_logic_find(id);
-   if(!b || !b->timer || pulse_ms>1209600000u)return FALSE;
-   if(b->timer_pulse_ms==pulse_ms)return TRUE;
+   /* Microsecond monotonic deadlines have a finite representable range.
+    * Unlimited HIGH is an explicit state, not an overflowed duration. */
+   if(!b || !b->timer || mode>2 ||
+      (mode==1 && (!pulse_ms || pulse_ms>(guint64)G_MAXINT64/2000u)))
+      return FALSE;
+   if(b->timer_output_mode==mode && b->timer_pulse_ms==pulse_ms)return TRUE;
+   logic_timer_cancel_sources(b); /* Pulse mode changes invalidate old expiries. */
+   /* Only cancel output pulses; do not stop the repeating timer scheduler. */
+   b->timer_output_mode=mode;
    b->timer_pulse_ms=pulse_ms;
+   b->timer_pulse_deadline_us=0;
+   b->timer_solar_deadline_us[0]=b->timer_solar_deadline_us[1]=0;
+   if(b->timer_mode!=0)logic_timer_signal(id,false);
    rr_logic_save();
+   return TRUE;
+}
+gboolean rr_logic_timer_pulse_width(const char *id, guint64 pulse_ms) {
+   gate_view_t *b=rr_logic_find(id);
+   if(!b || !b->timer)return FALSE;
+   return rr_logic_timer_output_configure(id,pulse_ms ? 1u : 0u,pulse_ms);
+}
+gboolean rr_logic_timer_reset(const char *id) {
+   gate_view_t *b=rr_logic_find(id);
+   if(!b || !b->timer)return FALSE;
+   /* Reset retained CV without restarting the interval countdown. */
+   if(b->timer_pulse_source) {
+      g_source_remove(b->timer_pulse_source);
+      b->timer_pulse_source=0;
+   }
+   b->timer_pulse_deadline_us=0;
+   if(b->timer_mode!=0)logic_timer_signal(id,false);
    return TRUE;
 }
 gboolean rr_logic_timer_start(const char *id) {
@@ -873,6 +901,7 @@ gate_view_t *rr_logic_add_timer(unsigned mode, guint milliseconds, unsigned seco
                       .timer_on_event = 0,
                       .timer_off_event = 1,
                       .timer_ms = milliseconds,
+                       .timer_output_mode = 0u,
                        .timer_pulse_ms = 0u,
                       .timer_seconds_of_day = seconds_of_day,
                       .x = 100. + (rr_logic_block_count % 3) * 240.,
@@ -965,7 +994,8 @@ static gchar *logic_serialize(void) {
          g_key_file_set_integer(k, group, "timer_on_offset_seconds", rr_logic_blocks[i].timer_on_offset_seconds);
          g_key_file_set_integer(k, group, "timer_off_offset_seconds", rr_logic_blocks[i].timer_off_offset_seconds);
          g_key_file_set_integer(k, group, "timer_ms", (int)rr_logic_blocks[i].timer_ms);
-         g_key_file_set_integer(k, group, "timer_pulse_ms", (int)rr_logic_blocks[i].timer_pulse_ms);
+         g_key_file_set_integer(k, group, "timer_output_mode", (int)rr_logic_blocks[i].timer_output_mode);
+         g_key_file_set_uint64(k, group, "timer_pulse_ms", rr_logic_blocks[i].timer_pulse_ms);
          g_key_file_set_integer(k, group, "timer_seconds_of_day", (int)rr_logic_blocks[i].timer_seconds_of_day);
          g_key_file_set_boolean(k, group, "timer_location_set", rr_logic_blocks[i].timer_location_set);
          g_key_file_set_double(k, group, "timer_latitude", rr_logic_blocks[i].timer_latitude);
@@ -1787,7 +1817,10 @@ static void restore_model(const gchar *saved) {
             }
             b->timer_ms = (guint)g_key_file_get_integer(k, group, "timer_ms", NULL);
             b->timer_pulse_ms = g_key_file_has_key(k,group,"timer_pulse_ms",NULL) ?
-               CLAMP(g_key_file_get_integer(k,group,"timer_pulse_ms",NULL),0,1209600000) : 0u;
+               g_key_file_get_uint64(k,group,"timer_pulse_ms",NULL) : 0u;
+            b->timer_output_mode = g_key_file_has_key(k,group,"timer_output_mode",NULL) ?
+               (guint)CLAMP(g_key_file_get_integer(k,group,"timer_output_mode",NULL),0,2) :
+               (b->timer_pulse_ms ? 1u : 0u);
             b->timer_seconds_of_day = (guint)g_key_file_get_integer(k, group, "timer_seconds_of_day", NULL);
             b->timer_location_set = g_key_file_get_boolean(k, group, "timer_location_set", NULL);
             b->timer_latitude = g_key_file_get_double(k, group, "timer_latitude", NULL);
