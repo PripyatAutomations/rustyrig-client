@@ -2351,9 +2351,12 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
 }
 static gboolean routing_compact_source_is_widget(const char *source);
 static gboolean routing_pcm_node_visible(const rr_ag_view_node_t *node) {
-   /* Logic gates paint their own faces. Their PCM port registrations remain
-    * available for hit testing, but never render a duplicate graph block. */
-   if(node && g_str_has_prefix(node->id,"gate.") && rr_logic_find(node->id))
+   /* The control canvas owns every logic-model face: gates, timers,
+    * constants, signs and slew controls. A generic graph SOURCE node may
+    * still carry their numeric/control wiring, but must not be rendered
+    * again as a misleading "Audio Source" (e.g. timer.21). Gates retain
+    * their separately registered PCM DATA ports for hit testing. */
+   if(node && rr_logic_find(node->id))
       return FALSE;
    unsigned slot = 0, output = 0;
    if (node && routing_switch_outlet(node->id, &slot, &output) &&
