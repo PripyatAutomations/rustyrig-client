@@ -268,11 +268,13 @@ gtk_module_objs += gtk/gtk.supervision.o # Independent supervision dialogs
 # The global USE_LIBNOTIFY config macro alone is not authoritative: if it
 # remains defined when the optional object is omitted, dlopen would fail
 # with an unresolved ui_notify_message symbol.
-# Always link the GTK notification provider. It builds a no-op stub when
-# libnotify is disabled, so optional configuration can never leave the GTK
-# core with an unresolved ui_notify_message symbol.
-gtk_module_objs += gtk/gtk.notify.o	# libnotify provider or stub
+# Compile the notification provider only when the optional backend is
+# selected. Call sites are guarded by RR_GTK_HAS_LIBNOTIFY as well.
 ifeq (${USE_LIBNOTIFY},true)
+ifeq ($(shell pkg-config --exists libnotify && echo yes),)
+$(error USE_LIBNOTIFY=true but libnotify development files are unavailable (pkg-config libnotify))
+endif
+gtk_module_objs += gtk/gtk.notify.o
 notify_cflags := $(shell pkg-config --cflags libnotify)
 notify_ldflags := $(shell pkg-config --libs libnotify)
 endif
@@ -367,6 +369,7 @@ endif
 GTK_CFLAGS := ${GTK_MODULE_CFLAGS} ${VTE_CFLAGS}
 ifeq (${USE_LIBNOTIFY},true)
 GTK_CFLAGS += -DRR_GTK_HAS_LIBNOTIFY=1 ${notify_cflags}
+GTK_LDFLAGS += ${notify_ldflags}
 endif
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
