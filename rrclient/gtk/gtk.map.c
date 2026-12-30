@@ -10257,6 +10257,46 @@ static gboolean map_reference_marker_tooltip(GtkWidget *widget,gint px,gint py,
    g_free(details);g_free(summary);
    return TRUE;
 }
+/* Live graph/rig receiver markers may have no SDR-directory row, so
+ * provide Details directly from the same source snapshot as the hover. */
+static gboolean map_listening_marker_context(GtkWidget *widget,
+                                              GdkEventButton *event,
+                                              gpointer unused) {
+   (void)unused;
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      event->type!=GDK_BUTTON_PRESS)return FALSE;
+   MapView *v=&map_view;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   if(w<=0 || h<=0)return FALSE;
+   MapListeningSource sources[32]={0};
+   guint count=map_listening_sources(v,gtk_audio_routing_snapshot_view(),
+                                    sources,G_N_ELEMENTS(sources));
+   const double period=w*v->zoom;
+   const MapListeningSource *nearest_source=NULL;
+   double nearest=14.*14.;
+   for(guint i=0;i<count;i++) {
+      double x,y;
+      project(v,sources[i].lon,sources[i].lat,w,h,&x,&y);
+      const double dx=period>0.?remainder(x-event->x,period):x-event->x;
+      const double d=dx*dx+(y-event->y)*(y-event->y);
+      if(d<nearest){nearest=d;nearest_source=&sources[i];}
+   }
+   if(!nearest_source)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   gchar *summary=g_strdup_printf("%s (active receiver)\n%s%s%s\n%.5f°, %.5f°",
+         nearest_source->name,nearest_source->profile,
+         nearest_source->room[0]?" / ":"",nearest_source->room,
+         nearest_source->lat,nearest_source->lon);
+   map_marker_details_menu_add(menu,summary,nearest_source->lat,
+                               nearest_source->lon,NULL);
+   g_free(summary);
+   g_signal_connect_swapped(menu,"selection-done",
+                            G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
 static gboolean map_reference_marker_context(GtkWidget *widget,
                                              GdkEventButton *event,
                                              gpointer unused) {
@@ -12224,6 +12264,8 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas,"button-press-event",G_CALLBACK(map_legend_press),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_user_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_receiver_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event",
+                    G_CALLBACK(map_listening_marker_context),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_weather_icons_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
