@@ -544,9 +544,9 @@ static void logic_timer_emit(gate_view_t *block) {
       logic_timer_signal(block->id, false);
    }
 }
-/* OUT is a maintained dusk-to-dawn state. DUSK and DAWN are
- * individual one-shot event pins, held for one scheduler tick (1 second).
- * On startup/reconfigure, compute state but do not replay old pulses. */
+/* OUT is a maintained dusk-to-dawn state. DUSK and DAWN are event
+ * outputs with independent optional timed expirations. Starting or
+ * reconfiguring a timer must not replay old solar events. */
 static void logic_solar_sources(const char *id, bool add) {
    char pin[RR_CONTROL_NAME_LEN];
    g_snprintf(pin, sizeof(pin), "%s.dusk", id);
