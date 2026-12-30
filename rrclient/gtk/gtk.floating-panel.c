@@ -313,6 +313,7 @@ static void panel_dock_glow(RRChatDocks *d, gboolean dragging, gint target);
 static gint panel_dock_hit(RRChatDocks *d, gint x_root, gint y_root);
 static void panel_resize_targets_visibility(RRFloatPanel *p);
 static void panel_chrome(RRFloatPanel *p);
+static void panel_view_snapshot(RRFloatPanel *p,const char *view);
 static void panel_dock_size_save(RRFloatPanel *p);
 static void panel_dock_coords_save(RRFloatPanel *p);
 static void panel_dock_save(RRFloatPanel *p) {
@@ -323,6 +324,7 @@ static void panel_dock_save(RRFloatPanel *p) {
    const char *name = p->dock_edge == 0 ? "left" : p->dock_edge == 1 ? "right" : p->dock_edge == 2 ? "top" : p->dock_edge == 3 ? "bottom" : "";
    rrclient_database_setting_set(key, name);
    g_free(key);
+   panel_view_snapshot(p,panel_active_view);
 }
 
 static const char *dock_edge_name(guint edge) {
@@ -1441,6 +1443,7 @@ static void panel_dock_size_save(RRFloatPanel *p) {
    rrclient_database_setting_defer(key, value);
    g_free(key);
    g_free(value);
+   panel_view_snapshot(p,panel_active_view);
 }
 
 static void panel_dock_coords_save(RRFloatPanel *p) {
@@ -1452,6 +1455,7 @@ static void panel_dock_coords_save(RRFloatPanel *p) {
    rrclient_database_setting_defer(key, val);
    g_free(val);
    g_free(key);
+   panel_view_snapshot(p,panel_active_view);
 }
 
 static gboolean panel_dock_contains(RRChatDocks *d, guint edge, gint x_root, gint y_root) {
@@ -1958,6 +1962,8 @@ static void panel_state_save(RRFloatPanel *p) {
                                     .hidden = p->explicitly_hidden,
                                     .flag_mask = p->property_mask,
                                     .flag_values = p->property_values};
+
+   panel_view_snapshot(p,panel_active_view);
 
    if (p->last_saved_valid && p->last_saved.x == state.x && p->last_saved.y == state.y && p->last_saved.width == state.width &&
        p->last_saved.height == state.height && p->last_saved.zoom == state.zoom && p->last_saved.opacity == state.opacity &&
