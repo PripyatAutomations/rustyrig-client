@@ -15,7 +15,7 @@
 
 struct rr_floating_panel {
    GtkWidget *frame, *scrim, *body, *header, *compact_drag_handle, *scale_wrapper, *panel_scale_wrapper, *content_scroller, *header_scale_wrapper, *panel_layout_box, *title,
-      *title_hit, *roll, *minimize, *restore_tab, *menu, *close_button, *menu_close, *menu_on_top, *menu_minimize, *menu_button, *menu_shrinkwrap, *resize_grip;
+      *title_hit, *roll, *minimize, *restore_tab, *menu, *close_button, *menu_close, *menu_on_top, *menu_minimize, *menu_button, *compact_menu_button, *face_overlay, *menu_shrinkwrap, *resize_grip;
    GtkWidget *resize_targets[8];
    GtkWidget *min_width_widget;
    GtkWidget *script_zoom_scale, *script_opacity_scale, *menu_maximize, *menu_show_graph;
@@ -4493,6 +4493,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(p->frame, "button-press-event", G_CALLBACK(panel_context_menu), p);
    /* The resize grip floats over the content instead of reserving a dedicated row below it. Keep the overlay inside the panel frame. */
    GtkWidget *panel_overlay = gtk_overlay_new();
+   p->face_overlay=panel_overlay;
    GtkCssProvider *face_css = gtk_css_provider_new();
    gtk_widget_set_name(panel_overlay, "rr-scaled-panel-face");
    /* The face must be opaque at 100% panel opacity. Transparency is
@@ -5495,6 +5496,32 @@ void rr_floating_panel_set_minimizable(RRFloatPanel *p, gboolean minimizable) {
 void rr_floating_panel_set_compact(RRFloatPanel *p, GtkWidget *drag_handle) {
    if (!p || !p->header) {
       return;
+   }
+   /* Every compact panel keeps its shared settings/Visibility popover.
+    * Overlaying a small menu button avoids stealing width from controls
+    * such as CV SELECT and keeps the normal panel header hidden. */
+   if (!p->compact_menu_button && GTK_IS_OVERLAY(p->face_overlay)) {
+      GtkWidget *menu=gtk_menu_button_new();
+      p->compact_menu_button=menu;
+      gtk_button_set_image(GTK_BUTTON(menu),rr_icon_new("menu"));
+      gtk_button_set_relief(GTK_BUTTON(menu),GTK_RELIEF_NONE);
+      gtk_widget_set_tooltip_text(menu,"Widget settings and visibility");
+      gtk_widget_set_halign(menu,GTK_ALIGN_END);
+      gtk_widget_set_valign(menu,GTK_ALIGN_START);
+      gtk_widget_set_size_request(menu,18,18);
+      GtkCssProvider *css=gtk_css_provider_new();
+      gtk_css_provider_load_from_data(css,
+          ".rr-panel-compact-menu {padding:0 2px;min-width:0;min-height:0;}",
+          -1,NULL);
+      GtkStyleContext *style=gtk_widget_get_style_context(menu);
+      gtk_style_context_add_class(style,"rr-panel-compact-menu");
+      gtk_style_context_add_provider(style,GTK_STYLE_PROVIDER(css),
+                                     GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+      g_object_unref(css);
+      gtk_overlay_add_overlay(GTK_OVERLAY(p->face_overlay),menu);
+      g_signal_connect(menu,"map",G_CALLBACK(panel_menu_button_map),p);
+      g_signal_connect(menu,"unmap",G_CALLBACK(panel_menu_button_unmap),p);
+      gtk_widget_show(menu);
    }
    /* no_show_all is essential: other tabs call gtk_widget_show_all() on their parent overlay and must not resurrect compact chrome. */
    gtk_widget_set_no_show_all(p->header, TRUE);
