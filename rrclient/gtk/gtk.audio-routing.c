@@ -8632,6 +8632,16 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
    if (outlet_rate && routing_modem_slot(b, &switch_modem_slot)) {
       return !rr_modem_pcm_rate_compatible(routing_modem_active_engine(switch_modem_slot), outlet_rate);
    }
+   /* Each numbered Output Switch lane has its own registered mono PCM
+    * source. A saved LQ outlet -> HQ RX mixer (or vice versa) must stay
+    * visibly invalid rather than appear solid just because the switch
+    * itself isn't an inline filter. Do not color sibling fan-out links. */
+   if(outlet_rate && (!strcmp(b->id,"local.mix.rx.lq") ||
+                      !strcmp(b->id,"local.mix.rx.hq"))) {
+      const unsigned sink_clock=routing_pcm_input_clock((gint)dst,dst_pin);
+      return !routing_pcm_clock_supported(sink_clock) ||
+             outlet_rate!=sink_clock;
+   }
    if(!beep_source && !beep_sink)return FALSE;
    const unsigned from=outlet_rate ? outlet_rate :
       beep_source ? info_a.rate_hz :
