@@ -1387,9 +1387,15 @@ void gtk_show_server_chooser(void) {
    }
    g_list_free(columns);
    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), columns_width + 24);
-   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
+   /* Server Picker is a scrolling table, not a one-row dropdown.
+    * Shrinkwrap to a useful list viewport (roughly 7-9 GTK logical rows)
+    * rather than relying on GtkTreeView's small initial requisition.
+    * Do not propagate its full natural height: a large server catalog must
+    * scroll, not make this floating panel taller than the map/workspace.
+    * Shared floating-panel viewport enforcement still caps smaller screens. */
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 280);
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
-   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), FALSE);
    gtk_widget_set_hexpand(scroll, TRUE);
    gtk_widget_set_vexpand(scroll, TRUE);
    gtk_container_add(GTK_CONTAINER(scroll), tree);
