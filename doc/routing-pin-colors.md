@@ -10,8 +10,47 @@ touch zoom buttons) opens this legend without leaving the graph.
 | **Red** | PTT | Logical push-to-talk control **messages**; not an audio stream, and not a report that a radio is transmitting |
 | **Yellow** | COS | *Carrier-operated squelch* or authoritative synchronization lock; logical **receive detection** output |
 | **Green** | Parameter control | Local slider/knob to gain or LV2 parameter; not audio |
-| **Orange** | Bypass | Standby/fallback audio connection, used if the normal source fails |
+| **Orange wire / bypass socket** | Bypass | Standby/fallback audio connection, used if the normal source fails |
+| **Amber/orange double-ring socket, SPARE** | Negotiable paired trunk pin | Not yet assigned a signal type or direction; first connected compatible terminal establishes one concrete type on both trunk ends |
 | **Black** | Serial CAT / GPS | Local PTY bindings between virtual rigs and selected remote resources; not raw serial tunneled across the mesh |
+
+## Type negotiation and hit testing
+
+Unassigned paired Trunk A/B and INSIDE spare pins are **not** numeric/CV
+sockets merely because the renderer needs a placeholder signal. The shared
+RustyUI `rr_gtk_graph_trunk_node()` marks them `unbound` and its renderer
+already draws a double amber ring plus SPARE caption. Their backend type and
+direction are zero/unbound until a valid terminal attaches; a committed circuit
+then carries exactly one signal type, checked against the opposite endpoint.
+After the circuit is fully detached, its spare can negotiate a new type.
+
+The type-neutral SPARE indicator is not permission to attach a mixed PCM/CV/
+Boolean/MIDI stream or to convert a payload implicitly. Boolean PTT and COS
+are different semantic roles and must retain their respective safety policy.
+Switches and selectors with a shared signal contract continue to lock all
+their data pins to one concrete type per switch instance.
+
+The local trunk hit tester now chooses the nearest visible socket within the
+same zoom-adjusted logical radius used by ordinary graph ports. Painting and
+hit testing both consume `rrui_trunk_block_t.pins[]`; cable endpoints remain
+stable by pin ID rather than presentation label. On an IC's parent face,
+SPARE remains hidden: only its INSIDE master may publish new public pins.
+
+There are two **different** forms of polymorphism: an unassigned trunk
+*circuit* locks to one type when paired, whereas a provider-declared
+`RR_SIGNAL_ANY` port can resolve independently on each connection if the
+provider and host explicitly support that behavior. Neither is a wildcard
+runtime payload. The shared headless `rr_signal_port_contract_t` now exposes an explicit
+`accepted_types` bitmask, with strict per-cable resolution and ambiguity
+rejection. RustyUI exposes `rrui_patch_pin_types_caption()` for GTK, TUI and
+other terminal-oriented inspectors; a multi-type contract such as PCM+MIDI
+formats as `[PCM|MIDI]`. The GTK view additionally accepts a *projection*
+of that mask and paints a thin orange rim only when multiple types were
+explicitly advertised. This is not a type conversion, nor permission to
+attach a wire. **Runtime integration remains pending:** individual modules
+and client/server graph authorities still need to publish accepted masks
+and validate each link against the headless contract. An ordinary fixed
+pin stays on its established color scheme.
 
 ## Property pin exposure
 

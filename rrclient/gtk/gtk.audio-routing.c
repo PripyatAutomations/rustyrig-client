@@ -774,30 +774,33 @@ static void routing_compound_open_action(GtkMenuItem *item,gpointer unused) {
       (void)routing_compound_open_page(shape.outside ?
                       shape.compound_page_id : shape.peer_page_id);
 }
+static double routing_pin_radius(void);
 static gboolean routing_trunk_pin_hit(double x, double y, char id[64], char pin[16]) {
    routing_trunks_ensure();
-   if (!routing_trunk_graph) {
-      return FALSE;
-   }
+   if (!routing_trunk_graph) return FALSE;
+   /* Use the same zoom-aware logical radius as the graph's typed sockets.
+    * Pick the closest pin rather than the first overlapping hit, while
+    * preserving frontmost-block precedence on ties. */
+   double nearest = routing_pin_radius();
+   gboolean found = FALSE;
    for (size_t i = rrs_patch_node_count(routing_trunk_graph); i > 0; i--) {
       const rrs_patch_node_t *node = rrs_patch_node_at(routing_trunk_graph, i - 1);
-      if (!node || node->page_id != rr_logic_canvas_get_page() || !rrs_patch_trunk_peer(routing_trunk_graph, node->id)) {
-         continue;
-      }
+      if (!node || node->page_id != rr_logic_canvas_get_page() ||
+          !rrs_patch_trunk_peer(routing_trunk_graph, node->id)) continue;
       rrui_trunk_block_t shape;
-      if (!rrui_trunk_block(routing_trunk_graph, node->id, &shape)) {
-         continue;
-      }
+      if (!rrui_trunk_block(routing_trunk_graph, node->id, &shape)) continue;
       for (size_t j = 0; j < shape.count; j++) {
          const rrui_trunk_pin_t *p = &shape.pins[j];
-         if (hypot(x - shape.x - p->x, y - shape.y - p->y) <= 15.) {
-            g_strlcpy(id, node->id, 64);
-            g_strlcpy(pin, p->id, 16);
-            return TRUE;
-         }
+         const double distance = hypot(x - shape.x - p->x,
+                                       y - shape.y - p->y);
+         if (distance > nearest || (found && distance >= nearest)) continue;
+         nearest = distance;
+         g_strlcpy(id, node->id, 64);
+         g_strlcpy(pin, p->id, 16);
+         found = TRUE;
       }
    }
-   return FALSE;
+   return found;
 }
 static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
    if (!w || !routing_trunk_wires || !routing_trunk_graph || !routing_trunk_wire_exists(w)) {
@@ -6856,8 +6859,24 @@ static gboolean onair_source_position(const char *source, double *x, double *y) 
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
          if (!strcmp(n->id, source) && !graph_missing_since[i]) {
-            *x = routing_node_x(n) + (info.kind == 'F' ? RR_GTK_GRAPH_NODE_W : RR_GTK_GRAPH_NODE_W * .91);
-            *y = routing_node_y(n) + (info.kind == 'F' ? 110. : 108.);
+            if (info.kind == 'Y' || info.kind == 'V') {
+               /* Persisted logic wires must end at the same published
+                * Boolean socket used by drag hit testing. Detector
+                * layouts are dynamic, not fixed at y=108. */
+               guint count=0;
+               const rr_gtk_graph_port_t *ports=
+                  routing_utility_ports(info.kind,slot,&count);
+               for (guint p=0;ports && p<count;p++) {
+                  if (!ports[p].output ||
+                      ports[p].signal!=RR_GTK_GRAPH_SIGNAL_BOOLEAN)continue;
+                  *x=routing_node_x(n)+ports[p].x;
+                  *y=routing_node_y(n)+ports[p].y;
+                  return TRUE;
+               }
+               return FALSE;
+            }
+            *x = routing_node_x(n) + RR_GTK_GRAPH_NODE_W;
+            *y = routing_node_y(n) + 110.;
             return TRUE;
          }
       }
@@ -7176,7 +7195,13 @@ static gboolean routing_logic_output_at(double x, double y, char out[64],
        hypot(x - ptt_x - 150., y - ptt_y - 35.) <= radius) {
       g_strlcpy(out, RRCLIENT_ROUTING_PTT_LOCAL, 64);
    } else if (!routing_compact_cv_hit(x, y, out) && !rr_logic_canvas_output_at(x, y, out, 64)) {
-      /* Modem and utility control pins are outside the logic canvas. */
+      /* Utility DETECT/COS must resolve an actual Boolean descriptor.
+       * The old generic position guess could accept a non-Boolean
+       * utility output during reverse drag. Preserve its exact socket
+       * center for the wire preview and commit. */
+      if (routing_detector_boolean_hit(x, y, out, px, py))
+         return routing_onair_source_on_page(out);
+      /* Modem PTT remains a separate, explicitly typed source. */
       for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
          unsigned slot = 0;
@@ -7184,8 +7209,6 @@ static gboolean routing_logic_output_at(double x, double y, char out[64],
          if (sscanf(node->id, "modem%u.tx%c", &slot, &tail) == 1 &&
              slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
             g_snprintf(id, sizeof(id), "modem%u.ptt", slot);
-         } else if (g_str_has_prefix(node->id, "proc.utility.")) {
-            g_strlcpy(id, node->id, sizeof(id));
          } else {
             continue;
          }
@@ -8607,9 +8630,9 @@ static gboolean routing_pcm_clock_supported(unsigned rate) {
 /* Common mono PCM connection planner. Sink adapters identify how an
  * actual input is bound, not which block families may produce samples.
  * Keep stereo and non-PCM routing in their channel-aware handlers. */
-/* Loadable PCM processors and native multiport blocks never receive
- * hidden SRC. Incompatible fixed-clock wires stay dashed red. The
- * input-switch mixer is a separate intentional rate boundary. */
+/* Loadable PCM processors and native multiport switches never receive
+ * hidden SRC. Incompatible clocked wires stay dashed red, including
+ * the 8->1 input switch (whose mixer backend must not convert lanes). */
 static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
                                                  guint src, guint dst,
                                                  gint dst_pin) {
@@ -8621,19 +8644,30 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
    const gboolean beep_source=
       sscanf(a->id,"proc.utility.%u%c",&slot_a,&extra)==1 &&
       rr_audio_utility_get(slot_a,&info_a) &&
-       strchr("FGSLVCYlbhWDZ",info_a.kind)!=NULL;
+       strchr("FGSLVCYlbhWDZJ",info_a.kind)!=NULL;
    extra=0;
    const gboolean beep_sink=
       sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
       rr_audio_utility_get(slot_b,&info_b) &&
-       strchr("FGSLVCYlbhWDZ",info_b.kind)!=NULL;
+       strchr("FGSLVCYlbhWDZJ",info_b.kind)!=NULL;
    const unsigned outlet_rate = routing_switch_outlet_rate(a->id);
    unsigned switch_modem_slot = 0;
    if (outlet_rate && routing_modem_slot(b, &switch_modem_slot)) {
       return !rr_modem_pcm_rate_compatible(routing_modem_active_engine(switch_modem_slot), outlet_rate);
    }
+   /* Each numbered Output Switch lane has its own registered mono PCM
+    * source. A saved LQ outlet -> HQ RX mixer (or vice versa) must stay
+    * visibly invalid rather than appear solid just because the switch
+    * itself isn't an inline filter. Do not color sibling fan-out links. */
+   if(outlet_rate && (!strcmp(b->id,"local.mix.rx.lq") ||
+                      !strcmp(b->id,"local.mix.rx.hq"))) {
+      const unsigned sink_clock=routing_pcm_input_clock((gint)dst,dst_pin);
+      return !routing_pcm_clock_supported(sink_clock) ||
+             outlet_rate!=sink_clock;
+   }
    if(!beep_source && !beep_sink)return FALSE;
-   const unsigned from=beep_source ? info_a.rate_hz :
+   const unsigned from=outlet_rate ? outlet_rate :
+      beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
    /* Modem capture is an explicit sink adapter: legacy 16 kHz workers
     * accept native HQ PCM through their own negotiated capture bridge.
@@ -9403,6 +9437,22 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             const rr_ag_view_node_t *producer = &graph_snapshot->nodes[src];
             unsigned slot = 0;
             const rr_ag_view_node_t *consumer = &graph_snapshot->nodes[dst];
+            /* graph_port_at returns an ordinal among ports on the hit
+             * side, NOT an index into the combined typed-port array.
+             * Resolve the actual center so a near-ring drop doesn't
+             * leave a ghost endpoint offset from the painted socket. */
+            const rr_ag_view_node_t *peer_node=&graph_snapshot->nodes[peer];
+            guint peer_ports_count=0,peer_ordinal=0;
+            const rr_gtk_graph_port_t *peer_ports=
+               routing_face_ports(peer_node,&peer_ports_count);
+            const rr_gtk_graph_port_t *peer_port=NULL;
+            for(guint k=0;peer_ports && k<peer_ports_count;k++) {
+               if(peer_ports[k].output==input)continue;
+               if(peer_ordinal++==(guint)pin) {
+                  peer_port=&peer_ports[k];
+                  break;
+               }
+            }
             /* Numbered output streams are independent mono producers.
              * Bind the actual Nn stream before any parent utility planner
              * can interpret its slot prefix as an ordinary DSP output. */
@@ -9414,10 +9464,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                    routing_trunk_port_signal(dst, dst_pin, TRUE, NULL) != RR_SIGNAL_PCM ||
                    !routing_source_can_feed_mix(producer, consumer->id))
                   return FALSE;
+               if(!peer_port)return FALSE;
                graph_drag_dest_channel = dst_pin;
                *source_index = src;
-               *snap_x = x;
-               *snap_y = y;
+               *snap_x = routing_node_x(peer_node)+peer_port->x;
+               *snap_y = routing_node_y(peer_node)+peer_port->y;
                return TRUE;
             }
             if (routing_modem_slot(&graph_snapshot->nodes[dst], &slot) &&
@@ -9427,11 +9478,12 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                    !routing_modem_source_compatible(routing_modem_active_engine(slot), producer->id)) {
                   return FALSE;
                }
+               if(!peer_port)return FALSE;
                graph_drag_modem_target = (gint)slot;
                graph_drag_modem_source_pin = (unsigned)src_pin;
                *source_index = src;
-               *snap_x = x;
-               *snap_y = y;
+               *snap_x = routing_node_x(peer_node)+peer_port->x;
+               *snap_y = routing_node_y(peer_node)+peer_port->y;
                return TRUE;
             }
          }
@@ -20420,9 +20472,13 @@ static gchar *routing_trunk_hover_details(const char *id) {
                           shape.is_a?shape.peer_page_id:shape.page_id);
    g_string_append(text,"Pin  Type       A endpoint  /  Z endpoint\n");
    unsigned populated=0;
+   gboolean has_negotiable_spare=FALSE;
    for (size_t pin=0;pin<shape.count;pin++) {
       const rrui_trunk_pin_t *port=&shape.pins[pin];
-      if (port->spare) continue;
+      if (port->spare) {
+         if (!port->type) has_negotiable_spare=TRUE;
+         continue;
+      }
       const char *a=NULL,*z=NULL,*a_pin=NULL,*z_pin=NULL;
       unsigned type=port->type;
       for (guint j=0;routing_trunk_wires && j<routing_trunk_wires->len;j++) {
@@ -20445,6 +20501,10 @@ static gchar *routing_trunk_hover_details(const char *id) {
       populated++;
    }
    if (!populated) g_string_append(text,"No assigned circuits\n");
+   if (has_negotiable_spare)
+      g_string_append(text,
+         "Orange spare: accepts a supported signal type on attachment; "
+         "the paired circuit then uses that one type, not a mixed feed.\n");
    return g_string_free(text,FALSE);
 }
 /* Describe the exact registered socket, rather than the parent block's
@@ -23127,6 +23187,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          : kind == 'Z' ? "Auto follows the input PCM clock. All eight stable output "
                           "streams switch clocks atomically with the module, "
                           "keeping the selected outlet and saved wires unchanged."
+         : kind == 'J' ? "Input Switch selects one PCM source at its negotiated clock. "
+                         "AUTO follows connected sources; incompatible wires remain saved "
+                         "but inactive until the clock matches or an explicit Resampler is used."
          : strchr("MTEPJ",kind) ? "Live mixer clock changes preserve registered input formats, "
                                    "channel routing and graph IDs. Both stereo outputs migrate together; "
                                    "TX-linked mixers must be disconnected before retuning."

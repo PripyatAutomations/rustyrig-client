@@ -1054,9 +1054,9 @@ skip_preview:;
             g_string_append_printf(summary,"Threshold: %s (%s)",
                b->timer_on_event>=2 ? "RF greyline" : "Civil",
                b->timer_on_event>=2 ? "-3 deg" : "-6 deg");
-            g_string_append_printf(summary,"\nDusk offset: %+g min",
-               b->timer_on_offset_seconds/60.);
-            g_string_append_printf(summary,"\nDawn offset: %+g min",
+            g_string_append_printf(summary,
+               "\nDusk %+g min / Dawn %+g min",
+               b->timer_on_offset_seconds/60.,
                b->timer_off_offset_seconds/60.);
             if (b->timer_location_set)
                g_string_append_printf(summary,"\nLocation: %.4f, %.4f",
@@ -1072,10 +1072,12 @@ skip_preview:;
          } else {
             const char *output=b->timer_output_mode==0 ? "EVENT" :
                                b->timer_output_mode==1 ? "Timed CV" : "Held CV";
-            g_string_append_printf(summary,"\nOutput: %s",output);
             if(b->timer_output_mode==1)
-               g_string_append_printf(summary,"\nPulse: %g sec",
-                                      b->timer_pulse_ms/1000.);
+               g_string_append_printf(summary,
+                  "\nOutput: %s / Pulse: %g sec",output,
+                  b->timer_pulse_ms/1000.);
+            else
+               g_string_append_printf(summary,"\nOutput: %s",output);
          }
          cairo_save(cr);
          PangoLayout *layout=pango_cairo_create_layout(cr);
@@ -1088,8 +1090,10 @@ skip_preview:;
          pango_layout_set_wrap(layout,PANGO_WRAP_WORD_CHAR);
          pango_layout_set_ellipsize(layout,PANGO_ELLIPSIZE_END);
          const double y=b->y+(solar?93.:97.);
-         pango_layout_set_height(layout,
-            -(solar?6:3));
+         /* Four solar lines and two ordinary timer lines fit the
+          * actual faceplate without Pango silently truncating settings.
+          * The clip still guards against unusual font/DPI configurations. */
+         pango_layout_set_height(layout,-(solar?4:2));
          cairo_rectangle(cr,b->x+17.,y,
                          RR_GTK_GRAPH_NODE_W-34.,
                          b->y+RR_GTK_GRAPH_NODE_H-8.-y);
@@ -1103,20 +1107,20 @@ skip_preview:;
          cairo_restore(cr);
       }
       if (b->timer && b->timer_mode >= 4) {
-         const char *names[] = {"OUT", "DUSK", "DAWN"};
+         /* OUT/DUSK/DAWN are named by the shared graph ports already.
+          * Only paint the live indication here, avoiding doubled labels. */
          for (unsigned pin = 0; pin < 3; pin++) {
             char id[RR_CONTROL_NAME_LEN];
             solar_pin_name(b, pin, id);
             bool v = false, h = false;
             rr_logic_output(id, &v, &h);
             double y = solar_pin_y(b, pin);
-            cairo_move_to(cr, output_x(b) - 53., y - 11.);
-            cairo_show_text(cr, names[pin]);
             logic_status_light(cr, output_x(b) - 13., y, v, h);
          }
       } else {
-         cairo_move_to(cr, output_x(b) - 41., b->y + 43.);
-         cairo_show_text(cr, "OUT");
+         /* The shared graph port draws its own name. In EVENT mode
+          * that name is EVENT, not OUT; a second hard-coded OUT label
+          * misidentifies the socket and overlaps at high DPI. */
          logic_status_light(cr, output_x(b) - 13., b->y + 56., valid, high);
       }
    }

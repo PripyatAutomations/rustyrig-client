@@ -21,13 +21,19 @@ grep -Fq 'y < ny + 58. || y > ny + 81.' "$src"
 grep -Fq 'if (routing_switch_outlet_rate(n->id))' "$src"
 grep -Fq 'switch_info.kind == '\''Z'\''' rrclient/audio.c
 grep -Fq 'return switch_info.rate_hz;' rrclient/audio.c
-# Deleting a downstream cable must not move other outlet pins or
-# let a new cable reuse a different physical row.
-grep -Fq 'if (row) *row = output - 1;' "$src"
-grep -Fq 'const gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1]' "$src" ||
-   grep -Fq 'gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1]' "$src"
+# The current compact switch design packs wired outlets plus exactly
+# one lowest-free SPARE. Render, hit testing, and dynamic face height must
+# use the SAME row calculation; do not assert the retired fixed-row layout.
+grep -Fq 'gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX + 1]' "$src"
+grep -Fq 'if (!used[i]) { first_free = i; break; }' "$src"
+grep -Fq 'if (!used[output] && output != first_free)' "$src"
+grep -Fq 'if (used[i] || i == first_free) ++visible_row;' "$src"
+grep -Fq 'if (row) *row = visible_row;' "$src"
+grep -Fq 'if (spare) *spare = !used[output];' "$src"
+grep -Fq 'routing_switch_outlet_row(slot, output, &row, &spare)' "$src"
 grep -Fq 'last_row = MAX(last_row, row);' "$src"
-grep -Fq '200. + 30. * (last_row + 1)' "$src"
+grep -Fq 'return 218. + 30. * last_row;' "$src"
+grep -Fq '.y = 146. + 30. * row' "$src"
 
 # The PCM switch may save a cable from an inactive SDR at a supported
 # native rate, without inventing an implicit downstream converter.

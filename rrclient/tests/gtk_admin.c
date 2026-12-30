@@ -366,6 +366,23 @@ int main(int argc, char **argv) {
    /* The real client installs the admin page in the main notebook. Keep
     * that ownership relationship so destroying the window tears it down. */
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), init_admin_tab(), gtk_label_new("Admin"));
+   /* The Admin tab-bar Server selector must use a multi-row popover,
+    * not the GTK combo popup which could open barely one row tall. */
+   assert(GTK_IS_MENU_BUTTON(admin_server_picker));
+   assert(GTK_IS_POPOVER(admin_server_popup));
+   GtkWidget *admin_scroll=gtk_bin_get_child(GTK_BIN(admin_server_popup));
+   assert(GTK_IS_SCROLLED_WINDOW(admin_scroll));
+   assert(gtk_scrolled_window_get_min_content_height(
+      GTK_SCROLLED_WINDOW(admin_scroll))>=150);
+   assert(gtk_scrolled_window_get_max_content_height(
+      GTK_SCROLLED_WINDOW(admin_scroll))>=300);
+   admin_server_picker_open(admin_server_popup,NULL);
+   GList *choices=gtk_container_get_children(GTK_CONTAINER(admin_server_list));
+   assert(g_list_length(choices)==2);
+   assert(!strcmp(gtk_button_get_label(GTK_BUTTON(choices->data)),"This Client"));
+   assert(!strcmp(gtk_button_get_label(GTK_BUTTON(choices->next->data)),"alpha"));
+   g_list_free(choices);
+   assert(!strcmp(gtk_button_get_label(GTK_BUTTON(admin_server_picker)),"alpha"));
    test_admin_bounded_views();
    assert(admin_site_completions > 0);
    snprintf(tables[0].profile, sizeof(tables[0].profile), "alpha");

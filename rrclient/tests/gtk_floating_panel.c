@@ -310,6 +310,38 @@ int main(int argc, char **argv) {
       gtk_tree_view_get_model(GTK_TREE_VIEW(memory_view)),NULL),==,1);
    g_assert_cmpint(gtk_widget_get_allocated_height(first->content_scroller),>,1);
 
+   /* Reproducer for Channel Memories: persisted roll-up BEFORE first
+    * presentation means the GtkScrolledWindow has NEVER had an expanded
+    * allocation. Unroll must allocate the tree and display its rows. */
+   RRFloatPanel *initial_rolled=rr_floating_panel_new(
+       GTK_OVERLAY(overlay),GTK_NOTEBOOK(tabs),
+       "test-first-rolled-memory","First rolled channel memories");
+   GtkWidget *saved_rows=gtk_tree_view_new();
+   GtkListStore *saved_store=gtk_list_store_new(1,G_TYPE_STRING);
+   GtkTreeIter saved_iter;
+   gtk_list_store_append(saved_store,&saved_iter);
+   gtk_list_store_set(saved_store,&saved_iter,0,"Remembered channel",-1);
+   gtk_tree_view_set_model(GTK_TREE_VIEW(saved_rows),GTK_TREE_MODEL(saved_store));
+   g_object_unref(saved_store);
+   gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(initial_rolled)),
+                      saved_rows,TRUE,TRUE,0);
+   initial_rolled->rolled=TRUE; /* restore-before-first-show path */
+   rr_floating_panel_set_dimensions(initial_rolled,360,260);
+   rr_floating_panel_show(initial_rolled);
+   drain_events();
+   g_assert_true(initial_rolled->rolled);
+   g_assert_false(gtk_widget_get_visible(initial_rolled->content_scroller));
+   panel_roll(NULL,initial_rolled);
+   drain_events();
+   g_assert_false(initial_rolled->rolled);
+   g_assert_true(gtk_widget_get_mapped(saved_rows));
+   g_assert_cmpint(gtk_widget_get_allocated_height(initial_rolled->content_scroller),>,1);
+   g_assert_cmpint(gtk_widget_get_allocated_height(saved_rows),>,1);
+   g_assert_cmpint(gtk_tree_model_iter_n_children(
+       gtk_tree_view_get_model(GTK_TREE_VIEW(saved_rows)),NULL),==,1);
+   rr_floating_panel_destroy(initial_rolled);
+   drain_events();
+
    /* Transient hiding is not minimizing: preserve the set of panels that were visible, even when manual and tab reasons overlap. */
    rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB, TRUE);
    g_assert_false(gtk_widget_get_visible(first_frame));
@@ -683,8 +715,8 @@ int main(int argc, char **argv) {
    gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs),
       gtk_notebook_page_num(GTK_NOTEBOOK(tabs),view_b));
    rr_floating_panels_view_changed(view_b);
-   GtkWidget *unselect=gtk_menu_item_new_with_label("Unselect");
-   panel_visibility_batch(GTK_MENU_ITEM(unselect),shared);
+   GtkWidget *unselect=gtk_button_new_with_label("Unselect");
+   panel_visibility_batch(GTK_BUTTON(unselect),shared);
    g_assert_false(panel_view_allowed(shared,"tab:View A"));
    g_assert_true(panel_view_allowed(shared,"tab:View B"));
    g_assert_false(panel_view_allowed(shared,"tab:future-new-view"));
@@ -692,24 +724,26 @@ int main(int argc, char **argv) {
    /* A remembered, currently closed tab appears after a separator with a
     * working checkbox. Its setting persists without opening the tab. */
    panel_view_remember("tab:Retired fixture");
-   GtkWidget *visibility_menu=gtk_menu_new();
+   GtkWidget *visibility_menu=gtk_popover_new(shared->frame);
+   GtkWidget *visibility_box=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+   gtk_container_add(GTK_CONTAINER(visibility_menu),visibility_box);
    panel_visibility_menu_show(visibility_menu,shared);
-   GList *items=gtk_container_get_children(GTK_CONTAINER(visibility_menu));
+   GList *items=gtk_container_get_children(GTK_CONTAINER(visibility_box));
    gboolean separator_seen=FALSE,found_inactive=FALSE;
    for(GList *it=items;it;it=it->next) {
       GtkWidget *item=GTK_WIDGET(it->data);
-      if(GTK_IS_SEPARATOR_MENU_ITEM(item)) {
+      if(GTK_IS_SEPARATOR(item)) {
          separator_seen=TRUE;
          continue;
       }
-      if(!GTK_IS_CHECK_MENU_ITEM(item))continue;
-      const char *title=gtk_menu_item_get_label(GTK_MENU_ITEM(item));
+      if(!GTK_IS_CHECK_BUTTON(item))continue;
+      const char *title=gtk_button_get_label(GTK_BUTTON(item));
       if(g_strcmp0(title,"Retired fixture (inactive)"))continue;
       g_assert_true(separator_seen);
       found_inactive=TRUE;
-      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item),TRUE);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(item),TRUE);
       g_assert_true(panel_view_allowed(shared,"tab:Retired fixture"));
-      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item),FALSE);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(item),FALSE);
       g_assert_false(panel_view_allowed(shared,"tab:Retired fixture"));
    }
    g_assert_true(found_inactive);

@@ -311,10 +311,42 @@ static gboolean server_selector_online(const char *profile);
  * from saved wiring or an untrusted resource catalog. */
 typedef struct {
    guint8 led; /* 1 connected, 2 connecting, 3 disconnected, 4 unwired */
-   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch */
+   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch, 5 peer PCM unwired */
    gint64 observed_us;
 } audio_remote_trunk_state_t;
 static GHashTable *audio_remote_trunk_states;
+/* From the existing subscribed status-media batch. Aggregate across all
+ * RPC blocks on this rrserver; never interpret as a client-specific ACK. */
+static char audio_rpc_diagnostics[256];
+static gint64 audio_rpc_diagnostics_us;
+static gboolean audio_rpc_stats_observe(const char *csv) {
+   if(!csv || strlen(csv)>192u)return FALSE;
+   gchar **v=g_strsplit(csv,",",7);
+   guint64 n[6]={0};
+   gboolean valid=TRUE;
+   for(guint i=0;i<6;i++) {
+      if(!v[i] || !*v[i]) {valid=FALSE;break;}
+      for(const char *p=v[i];*p;p++)if(!g_ascii_isdigit(*p))valid=FALSE;
+      if(!valid)break;
+      char *end=NULL;
+      n[i]=g_ascii_strtoull(v[i],&end,10);
+      if(!end || *end) {valid=FALSE;break;}
+   }
+   if(v[6])valid=FALSE;
+   if(valid) {
+      g_snprintf(audio_rpc_diagnostics,sizeof(audio_rpc_diagnostics),
+         "Server RPC totals: registered %" G_GUINT64_FORMAT
+         " · replies %" G_GUINT64_FORMAT
+         " · rejected %" G_GUINT64_FORMAT
+         " · timeout %" G_GUINT64_FORMAT
+         " · send failed %" G_GUINT64_FORMAT
+         " · pending %" G_GUINT64_FORMAT,
+         n[0],n[1],n[2],n[3],n[4],n[5]);
+      audio_rpc_diagnostics_us=g_get_monotonic_time();
+   }
+   g_strfreev(v);
+   return valid;
+}
 static const audio_remote_trunk_state_t *audio_remote_trunk_observe(
                                                     const char *block_id) {
    audio_remote_trunk_state_t *state=audio_remote_trunk_states?
@@ -324,6 +356,8 @@ static const audio_remote_trunk_state_t *audio_remote_trunk_observe(
       now-state->observed_us<15000000?state:NULL;
 }
 static void audio_remote_trunk_status_clear(void) {
+   audio_rpc_diagnostics[0]=0;
+   audio_rpc_diagnostics_us=0;
    if(audio_remote_trunk_states)
       g_hash_table_remove_all(audio_remote_trunk_states);
 }
@@ -351,7 +385,9 @@ static gboolean audio_remote_trunk_status_observe(const char *batch) {
       state->audio=comma?(!strcmp(comma,"off")?1u:
           !strcmp(comma,"pending")?2u:
           !strcmp(comma,"compatible")?3u:
-          !strcmp(comma,"mismatch")?4u:0u):0u;
+          !strcmp(comma,"mismatch")?4u:
+          !strcmp(comma,"unwired")?5u:
+          !strcmp(comma,"invalid")?6u:0u):0u;
       state->observed_us=g_get_monotonic_time();
       g_hash_table_replace(audio_remote_trunk_states,g_strdup(entries[i]),state);
       any=TRUE;
@@ -5195,36 +5231,70 @@ static void server_audio_view_build(server_audio_view_t *v) {
               audio_remote_trunk_observe(addon->id):NULL;
          const guint8 peer_led=peer_state?peer_state->led:0u;
          rr_remote_audio_profile_t audio_profile={0};
-         if(remote_pair)
-            (void)rr_remote_audio_profile_from_trunk(addon,&audio_profile);
-         const gboolean media_selected=remote_pair &&
+         const gboolean profile_valid=!remote_pair ||
+            rr_remote_audio_profile_from_trunk(addon,&audio_profile);
+         const gboolean media_selected=remote_pair && profile_valid &&
             audio_profile.codec!=RR_REMOTE_AUDIO_OFF;
          const char *peer_text=peer_led==1?"MESSAGE connected":
             peer_led==2?"connecting":
             peer_led==3?"disconnected":
             peer_led==4?"unwired":"unverified";
-         const char *audio_text=!media_selected?"":!peer_state?
+         const char *audio_text=!remote_pair?"":!profile_valid?
+            " · INVALID AUDIO PROFILE":!media_selected?
+            " · media off":!peer_state?
             " · audio unverified":peer_state->audio==4?
-            " · CODEC MISMATCH":peer_state->audio==3?
-            " · codec agreed; media inactive":
+            " · CODEC MISMATCH":peer_state->audio==6?
+            " · INVALID PEER AUDIO PROFILE":peer_state->audio==5?
+            " · PCM peer lane unwired":peer_state->audio==3?
+            " · codec and wiring agreed; media inactive":
             " · audio negotiation pending";
+         /* Requested media caps are not proof of active PCM. The nominal
+          * raw PCM bandwidth has fractional kbit/s at 44.1 kHz. */
+         gchar *media_caps=NULL;
+         if(remote_pair) {
+            if(!profile_valid)
+               media_caps=g_strdup("Invalid stored audio profile");
+            else if(!media_selected)
+               media_caps=g_strdup("Audio: OFF (MESSAGE only)");
+            else {
+               const char *codec=rr_remote_audio_codec_name(audio_profile.codec);
+               const gboolean pcm=audio_profile.codec==RR_REMOTE_AUDIO_PCM_LQ ||
+                                  audio_profile.codec==RR_REMOTE_AUDIO_PCM_HQ;
+               const double kbps=(double)audio_profile.rate_hz *
+                                 (double)audio_profile.channels * 16./1000.;
+               media_caps=pcm?
+                  g_strdup_printf("Audio requested: %s · %u Hz · %s · raw %.1f kbit/s per direction",
+                     codec,audio_profile.rate_hz,
+                     audio_profile.channels==2?"stereo":"mono",kbps):
+                  g_strdup_printf("Audio requested: %s · %u Hz · %s · codec bitrate unobserved",
+                     codec,audio_profile.rate_hz,
+                     audio_profile.channels==2?"stereo":"mono");
+            }
+         }
          v->details[n]=native_cv?
             (native_slew?
                g_strdup_printf("Rise/Fall %s ms · native CV",addon->state):
                g_strdup("Script-controlled 0–10 V source")):
             message?
             (remote_pair || remote_in || remote_out?
-               g_strdup_printf("%s · %s · TX %s / RX %s · %s%s",
+               g_strdup_printf("%s · %s · TX %s / RX %s · %s%s%s%s",
                   binding.remote_node,binding.endpoint,
                   tx_wired?"wired":"unwired",rx_wired?"wired":"unwired",
-                  peer_text,audio_text):
-               g_strdup(rpc?
-                  "RPC sockets staged; no service dispatch or authorization active":
-                  local_source?"RustyScript MESSAGE producer":
-                                       "Local MESSAGE event sink")):
+                  peer_text,audio_text,media_caps?"\n":"",media_caps?media_caps:""):
+               rpc_client?
+                  g_strdup_printf("RPC request/reply via wired MESSAGE trunk; enqueue is not delivery%s%s",
+                     audio_rpc_diagnostics[0] &&
+                     g_get_monotonic_time()-audio_rpc_diagnostics_us<15000000?"\n":"",
+                     audio_rpc_diagnostics[0] &&
+                     g_get_monotonic_time()-audio_rpc_diagnostics_us<15000000?
+                     audio_rpc_diagnostics:""):
+                  g_strdup(rpc_service?"RPC service (authorized requests only)":
+                     local_source?"RustyScript MESSAGE producer":
+                                          "Local MESSAGE event sink")):
             g_strdup_printf(
                "IC %s • %s • worker health not yet subscribed; external pins inactive",
                addon->id,definition?definition:"unresolved add-on");
+         g_free(media_caps);
          rr_gtk_graph_port_t *pins=&v->ports[n*256u];
          guint inputs=0,outputs=0;
          const guint pcm_channels=remote_pair &&
@@ -14518,6 +14588,9 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
        g_strcmp0(profile, audio_profile) || g_strcmp0(selected(), audio_profile))
       return TRUE;
    if (!g_strcmp0(action, "status-media")) {
+      const char *rpc_stats=dict_get(row,"rpc_stats_v1",NULL);
+      if(rpc_stats && audio_rpc_stats_observe(rpc_stats) && audio_canvas)
+         gtk_widget_queue_draw(audio_canvas);
       const char *trunks=dict_get(row,"trunk_status",NULL);
       if(trunks && audio_remote_trunk_status_observe(trunks) && audio_canvas)
          gtk_widget_queue_draw(audio_canvas);

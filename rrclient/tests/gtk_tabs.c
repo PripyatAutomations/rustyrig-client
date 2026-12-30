@@ -265,6 +265,27 @@ int main(int argc, char **argv) {
       assert(fabs(background->green * 255 - applied->g) < 1 && fabs(background->blue * 255 - applied->b) < 1);
       assert(foreground.red == (applied->light ? 0 : 1));
       gdk_rgba_free(background);
+      /* &localsdr has no server palette metadata. Its selected state
+       * must be reflected by the same tab toggle mechanism. */
+      GtkWidget *local_page=gtk_label_new("Local SDR content");
+      gtk_notebook_append_page(notebook,local_page,gtk_label_new("&localsdr"));
+      settle();
+      gtk_notebook_set_current_page(notebook,12);
+      settle();
+      GtkWidget *local_button=NULL;
+      GList *tab_children=gtk_container_get_children(GTK_CONTAINER(flow));
+      for(GList *it=tab_children;it;it=it->next) {
+         GtkWidget *candidate=gtk_bin_get_child(GTK_BIN(it->data));
+         if(g_object_get_data(G_OBJECT(candidate),"rr-tab-page")==local_page)
+            local_button=candidate;
+      }
+      g_list_free(tab_children);
+      assert(GTK_IS_TOGGLE_BUTTON(local_button));
+      assert(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(local_button)));
+      assert(gtk_style_context_has_class(gtk_widget_get_style_context(local_button),"tab"));
+      gtk_notebook_set_current_page(notebook,0);
+      settle();
+      assert(!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(local_button)));
       int narrow_height = gtk_widget_get_allocated_height(flow);
       GtkAllocation first, last;
       gtk_widget_get_allocation(GTK_WIDGET(gtk_flow_box_get_child_at_index(GTK_FLOW_BOX(flow), 0)), &first);

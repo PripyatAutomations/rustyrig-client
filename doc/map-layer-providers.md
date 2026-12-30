@@ -57,6 +57,26 @@ saved order/visibility/opacity preferences survive upgrades.
 - Dedicated parser and URL-construction tests are in `rrclient/tests`.
   These have NOT been run by the automated changes.
 
+## EONET and previously integrated ham feeds (December 2026)
+
+- NASA EONET v3 now has separate opt-in wildfire, volcano, severe-storm,
+  flood, landslide and Other map layers. All six share a single HTTP fetch
+  and disk cache; Point coordinates and their dated geometries are kept as
+  supplied. The provider does not fabricate centroids for event polygons.
+  Old saved combined-layer visibility expands to the new categories.
+- Keyless POTA activator spots and station-scoped PSK Reporter paths already
+  have bounded GTK fetch/parser/cache/paint paths. Their headless provider
+  catalog descriptors are now marked as implemented, with SOTA explicitly
+  still pending. These are not evidence of runtime verification.
+- The remaining foF2/MUF, GloTEC, lightning, repeater and APRS-IS adapters
+  still require distinct live source integrations. Do not label them
+  implemented based solely on EONET categories or locally decoded APRS.
+
+### Data attribution
+
+NASA EONET: https://eonet.gsfc.nasa.gov/api/v3/events
+PSK Reporter: https://pskreporter.info/pskdev
+
 ## Follow-up priority
 
 1. Run local build and isolated native tests with the matching

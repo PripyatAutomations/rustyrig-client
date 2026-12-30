@@ -62,9 +62,10 @@ static rr_event_token_t admin_password_notice_token, admin_command_result_token,
 static GtkWidget *admin_account_dialog;
 static char admin_selected_profile[128];
 static GtkWidget *admin_server_picker;
-static gulong admin_server_picker_handler;
+static GtkWidget *admin_server_popup, *admin_server_list;
 static rr_event_token_t admin_selected_server_token;
 static void admin_server_picker_refresh(void);
+static void admin_apply_profile(const char *profile,gboolean refresh);
 static void admin_apply_profile(const char *profile, gboolean refresh);
 
 static admin_table_t tables[] = {
@@ -209,24 +210,52 @@ static void admin_password_submit(void *context, const char *tail) {
 
 /* One selector belongs to the Admin notebook tab bar, not to a
  * particular page. Controls uses the same profile as Rooms/Users/etc. */
+/* A native GtkComboBox popup can be clipped to one row when embedded in
+ * the notebook action area. Use a normal scrollable popover instead.
+ * Keep the profile model authoritative in rrclient_connection_iter(). */
 static void admin_server_picker_refresh(void) {
-   if (!GTK_IS_COMBO_BOX_TEXT(admin_server_picker)) return;
-   if (admin_server_picker_handler)
-      g_signal_handler_block(admin_server_picker, admin_server_picker_handler);
-   gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(admin_server_picker));
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(admin_server_picker), "local", "This Client");
-   for (unsigned i = 0;; ++i) {
-      const char *profile = rrclient_connection_iter(i);
-      if (!profile) break;
-      const rrconn_t *connection = rrclient_connection_find(profile);
-      if (connection && connection->is_ws && connection->authenticated)
-         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(admin_server_picker), profile, profile);
+   if(!GTK_IS_BUTTON(admin_server_picker))return;
+   const char *profile=*admin_selected_profile?admin_selected_profile:"This Client";
+   gtk_button_set_label(GTK_BUTTON(admin_server_picker),profile);
+}
+static void admin_server_choice_clicked(GtkButton *button,gpointer unused) {
+   (void)unused;
+   const char *profile=g_object_get_data(G_OBJECT(button),"rr-admin-profile");
+   if(!profile)return;
+   /* Dismiss BEFORE dispatching events that can switch tabs or rebuild UI. */
+   if(GTK_IS_POPOVER(admin_server_popup))
+      gtk_popover_popdown(GTK_POPOVER(admin_server_popup));
+   if(strcmp(profile,"local"))
+      event_emit("client.admin.select-profile",NULL,profile);
+   admin_apply_profile(profile,TRUE);
+}
+static void admin_server_picker_open(GtkWidget *popover,gpointer unused) {
+   (void)popover;(void)unused;
+   if(!GTK_IS_BOX(admin_server_list))return;
+   GList *children=gtk_container_get_children(GTK_CONTAINER(admin_server_list));
+   for(GList *it=children;it;it=it->next)
+      gtk_widget_destroy(GTK_WIDGET(it->data));
+   g_list_free(children);
+   GtkWidget *local=gtk_button_new_with_label("This Client");
+   g_object_set_data_full(G_OBJECT(local),"rr-admin-profile",
+                          g_strdup("local"),g_free);
+   g_signal_connect(local,"clicked",
+                    G_CALLBACK(admin_server_choice_clicked),NULL);
+   gtk_box_pack_start(GTK_BOX(admin_server_list),local,FALSE,FALSE,0);
+   for(unsigned i=0;;i++) {
+      const char *profile=rrclient_connection_iter(i);
+      if(!profile)break;
+      const rrconn_t *connection=rrclient_connection_find(profile);
+      if(!connection || !connection->is_ws || !connection->authenticated)
+         continue;
+      GtkWidget *choice=gtk_button_new_with_label(profile);
+      g_object_set_data_full(G_OBJECT(choice),"rr-admin-profile",
+                             g_strdup(profile),g_free);
+      g_signal_connect(choice,"clicked",
+                       G_CALLBACK(admin_server_choice_clicked),NULL);
+      gtk_box_pack_start(GTK_BOX(admin_server_list),choice,FALSE,FALSE,0);
    }
-   const char *wanted = *admin_selected_profile ? admin_selected_profile : "local";
-   if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(admin_server_picker), wanted))
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(admin_server_picker), "local");
-   if (admin_server_picker_handler)
-      g_signal_handler_unblock(admin_server_picker, admin_server_picker_handler);
+   gtk_widget_show_all(admin_server_list);
 }
 static void admin_apply_profile(const char *profile, gboolean refresh) {
    if (profile && !strcmp(profile, "local")) profile = "";
@@ -239,14 +268,6 @@ static void admin_apply_profile(const char *profile, gboolean refresh) {
        gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),
           gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook))) == admin_tab)
       gtk_admin_refresh();
-}
-static void admin_server_picker_changed(GtkComboBox *widget, gpointer unused) {
-   (void)unused;
-   const char *profile = gtk_combo_box_get_active_id(widget);
-   if (!profile) return;
-   if (strcmp(profile, "local"))
-      event_emit("client.admin.select-profile", NULL, profile);
-   admin_apply_profile(profile, TRUE);
 }
 static void admin_selected_server_changed(const char *event, const char *profile,
                                            rrconn_t *connection, void *unused) {
@@ -397,7 +418,7 @@ static void admin_password_notice_destroy(GtkWidget *widget, gpointer unused) {
       admin_selected_server_token = NULL;
    }
    admin_server_picker = NULL;
-   admin_server_picker_handler = 0;
+   admin_server_popup = admin_server_list = NULL;
 
    if (admin_pending_requests) {
       g_hash_table_remove_all(admin_pending_requests);
@@ -1910,13 +1931,29 @@ GtkWidget *init_admin_tab(void) {
    GtkWidget *server_selector = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
    GtkWidget *server_label = gtk_label_new("Server:");
    gtk_box_pack_start(GTK_BOX(server_selector), server_label, FALSE, FALSE, 0);
-   admin_server_picker = gtk_combo_box_text_new();
+   admin_server_picker=gtk_menu_button_new();
    gtk_widget_set_tooltip_text(admin_server_picker,
       "Select the rrserver used throughout Admin; This Client shows local-only controls");
-   gtk_box_pack_start(GTK_BOX(server_selector), admin_server_picker, FALSE, FALSE, 0);
-   gtk_notebook_set_action_widget(GTK_NOTEBOOK(admin_view), server_selector, GTK_PACK_END);
-   admin_server_picker_handler = g_signal_connect(admin_server_picker, "changed",
-      G_CALLBACK(admin_server_picker_changed), NULL);
+   admin_server_popup=gtk_popover_new(admin_server_picker);
+   gtk_popover_set_position(GTK_POPOVER(admin_server_popup),GTK_POS_BOTTOM);
+   gtk_popover_set_modal(GTK_POPOVER(admin_server_popup),TRUE);
+   GtkWidget *server_scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(server_scroll),
+                                  GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(server_scroll),230);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(server_scroll),160);
+   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(server_scroll),320);
+   admin_server_list=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
+   gtk_container_set_border_width(GTK_CONTAINER(admin_server_list),5);
+   gtk_container_add(GTK_CONTAINER(server_scroll),admin_server_list);
+   gtk_container_add(GTK_CONTAINER(admin_server_popup),server_scroll);
+   gtk_menu_button_set_popover(GTK_MENU_BUTTON(admin_server_picker),
+                               admin_server_popup);
+   g_signal_connect(admin_server_popup,"show",
+                    G_CALLBACK(admin_server_picker_open),NULL);
+   gtk_box_pack_start(GTK_BOX(server_selector),admin_server_picker,FALSE,FALSE,0);
+   gtk_notebook_set_action_widget(GTK_NOTEBOOK(admin_view),
+                                  server_selector,GTK_PACK_END);
    g_signal_connect(admin_view, "switch-page", G_CALLBACK(admin_server_page_switched), NULL);
    gtk_widget_show_all(server_selector);
    admin_server_picker_refresh();
