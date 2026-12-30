@@ -18,6 +18,24 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 module-provider pin discovery (implemented / verify)
+
+- **First real source:** `librustyrig-patchbay/v1.2.1-pre`
+  `6565339e` / `c2c43786` expose generation-pinned
+  `rrpb_lease_pins()` for processor and multiport v1 class metadata.
+  Stable borrowed string IDs, output directions, channel counts and
+  concrete PCM/CV/BOOL signal masks come from actual loaded modules,
+  not GTK block labels. `b3bc52d0` rejects malformed descriptors
+  before module load; `db42991b` adds loader scan assertions;
+  `1fda71bc` documents the API.
+- **OPEN / strict safety:** v1 module metadata has no multi-type
+  masks and no trusted PTT/COS role field. No fabricated roles or
+  wildcard permission. The next host adapter must keep module leases
+  while querying, assign stable graph socket IDs, request real
+  authority's role information, and use graph connection validation.
+  GTK and TUI should consume the same resulting snapshot, including
+  after hot replacement. Not built or test-run; main unchanged.
+
 ## December 30 graph authority accepted-type admission (implemented / verify)
 
 - **Headless provider and graph:** `librustyrig/v1.2.1-pre`
