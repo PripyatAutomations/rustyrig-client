@@ -950,6 +950,84 @@ static void sstv_tile_render(GtkWidget *image,guint width) {
    }
    if(corrected)g_object_unref(corrected);
 }
+/* Compare horizontal edge profiles at separated scanlines: a clock skew
+ * moves vertical edges by roughly the same number of pixels per line.
+ * Refuse uncertain estimates instead of 'correcting' normal photographs.
+ * This is an explicit user action; neither original pixels nor archive
+ * files are ever modified. */
+static double sstv_slant_score(GdkPixbuf *raw,double slope,
+                               gint first,gint end) {
+   const gint w=gdk_pixbuf_get_width(raw);
+   const gint h=gdk_pixbuf_get_height(raw);
+   const gint stride=gdk_pixbuf_get_rowstride(raw);
+   const gint channels=gdk_pixbuf_get_n_channels(raw);
+   const guchar *pixels=gdk_pixbuf_get_pixels(raw);
+   double total=0.;
+   guint samples=0;
+   const gint dy=24,shift=(gint)round(slope*dy);
+   if(w<80 || h<64)return G_MAXDOUBLE;
+   for(gint y=MAX(first,4);y+dy<MIN(end,h);y+=12) {
+      const guchar *a=pixels+(size_t)y*stride;
+      const guchar *b=pixels+(size_t)(y+dy)*stride;
+      for(gint x=16;x+16<w;x+=3) {
+         gint xx=x+shift;
+         if(xx<2 || xx>=w-2)continue;
+         gint ga=0,gb=0;
+         for(gint c=0;c<3;c++) {
+            ga+=abs((gint)a[(x+1)*channels+c]-
+                    (gint)a[(x-1)*channels+c]);
+            gb+=abs((gint)b[(xx+1)*channels+c]-
+                    (gint)b[(xx-1)*channels+c]);
+         }
+         if(ga+gb<90)continue;
+         total+=abs(ga-gb);
+         samples++;
+      }
+   }
+   return samples>=60 ? total/samples : G_MAXDOUBLE;
+}
+static gboolean sstv_auto_slant(GdkPixbuf *raw,double *out) {
+   if(!raw || !out)return FALSE;
+   const gint h=gdk_pixbuf_get_height(raw);
+   if(h<96 || gdk_pixbuf_get_width(raw)<100)return FALSE;
+   double best=G_MAXDOUBLE,best_slope=0.;
+   double baseline=sstv_slant_score(raw,0.,0,h);
+   if(!isfinite(baseline) || baseline<3.)return FALSE;
+   for(int step=-25;step<=25;step++) {
+      double slope=step*.02;
+      double score=sstv_slant_score(raw,slope,0,h);
+      if(score<best) {
+         best=score;
+         best_slope=slope;
+      }
+   }
+   if(fabs(best_slope)<.04 || best>baseline*.84)return FALSE;
+   /* A true timing slant should affect both halves similarly. */
+   const gint middle=h/2;
+   const double top0=sstv_slant_score(raw,0.,0,middle);
+   const double bottom0=sstv_slant_score(raw,0.,middle,h);
+   const double top=sstv_slant_score(raw,best_slope,0,middle);
+   const double bottom=sstv_slant_score(raw,best_slope,middle,h);
+   if(!isfinite(top0) || !isfinite(bottom0) ||
+      top>=top0*.92 || bottom>=bottom0*.92)return FALSE;
+   *out=best_slope;
+   return TRUE;
+}
+static void sstv_auto_clicked(GtkButton *button,gpointer user) {
+   GtkWidget *slant=GTK_WIDGET(user);
+   GtkWidget *image=g_object_get_data(G_OBJECT(slant),"sstv-image");
+   GdkPixbuf *raw=image ?
+       g_object_get_data(G_OBJECT(image),"sstv-raw") : NULL;
+   double slope=0.;
+   if(raw && sstv_auto_slant(raw,&slope)) {
+      gtk_range_set_value(GTK_RANGE(slant),slope);
+      gtk_widget_set_tooltip_text(GTK_WIDGET(button),
+         "Slant estimated from image edges; adjust or reset to zero");
+   } else {
+      gtk_widget_set_tooltip_text(GTK_WIDGET(button),
+         "No reliable slant detected; image left unchanged");
+   }
+}
 static void sstv_slant_changed(GtkRange *range,gpointer image_ptr) {
    GtkWidget *image=image_ptr;
    double *slope=g_object_get_data(G_OBJECT(image),"sstv-slant");
@@ -1014,7 +1092,13 @@ static GtkWidget *sstv_gallery_image(decode_tab_t *tab,GdkPixbuf *pix,
    double *slope=g_new0(double,1);
    g_object_set_data_full(G_OBJECT(image),"sstv-slant",slope,g_free);
    g_signal_connect(slant,"value-changed",G_CALLBACK(sstv_slant_changed),image);
+   g_object_set_data(G_OBJECT(slant),"sstv-image",image);
    gtk_box_pack_start(GTK_BOX(row),slant,TRUE,TRUE,0);
+   GtkWidget *auto_button=gtk_button_new_with_label("Auto");
+   gtk_widget_set_tooltip_text(auto_button,
+      "Estimate image slant from vertical edge alignment; no change if uncertain");
+   g_signal_connect(auto_button,"clicked",G_CALLBACK(sstv_auto_clicked),slant);
+   gtk_box_pack_start(GTK_BOX(row),auto_button,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(column),row,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(column),label,FALSE,FALSE,0);
    gtk_container_add(GTK_CONTAINER(tile),column);
