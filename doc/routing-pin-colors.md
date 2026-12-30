@@ -40,9 +40,17 @@ There are two **different** forms of polymorphism: an unassigned trunk
 *circuit* locks to one type when paired, whereas a provider-declared
 `RR_SIGNAL_ANY` port can resolve independently on each connection if the
 provider and host explicitly support that behavior. Neither is a wildcard
-runtime payload. Future generic multi-type pin UI should expose an explicit
-accepted-type set in the shared RustyUI descriptor rather than guessing from
-text labels or making fixed-typed pins orange.
+runtime payload. The shared headless `rr_signal_port_contract_t` now exposes an explicit
+`accepted_types` bitmask, with strict per-cable resolution and ambiguity
+rejection. RustyUI exposes `rrui_patch_pin_types_caption()` for GTK, TUI and
+other terminal-oriented inspectors; a multi-type contract such as PCM+MIDI
+formats as `[PCM|MIDI]`. The GTK view additionally accepts a *projection*
+of that mask and paints a thin orange rim only when multiple types were
+explicitly advertised. This is not a type conversion, nor permission to
+attach a wire. **Runtime integration remains pending:** individual modules
+and client/server graph authorities still need to publish accepted masks
+and validate each link against the headless contract. An ordinary fixed
+pin stays on its established color scheme.
 
 ## Property pin exposure
 
