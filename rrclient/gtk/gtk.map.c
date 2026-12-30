@@ -158,7 +158,7 @@ static guint map_layer_refresh_floor(guint id) {
    }
 }
 typedef struct {
-   char id[64], title[160], category[40];
+   char id[64], title[160], category[40], url[256];
    double lat,lon;
 } MapEonetPoint;
 typedef struct {
@@ -4857,6 +4857,10 @@ static GArray *map_eonet_parse(const char *body) {
       g_strlcpy(point.title,dict_get(d,key,"Natural event"),sizeof(point.title));
       g_snprintf(key,sizeof(key),"events[%u].categories[0].id",i);
       g_strlcpy(point.category,dict_get(d,key,"other"),sizeof(point.category));
+      g_snprintf(key,sizeof(key),"events[%u].link",i);
+      const char *url=dict_get(d,key,"");
+      if(g_str_has_prefix(url,"https://eonet.gsfc.nasa.gov/"))
+         g_strlcpy(point.url,url,sizeof(point.url));
       gboolean located=FALSE;
       for(guint j=0;j<32;j++) {
          g_snprintf(key,sizeof(key),"events[%u].geometry[%u].type",i,j);
@@ -5011,6 +5015,12 @@ static void map_eonet_draw(MapView *v,cairo_t *cr,int w,int h) {
    g_hash_table_unref(occupied);
    cairo_restore(cr);
 }
+static void map_eonet_open(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const gchar *url=g_object_get_data(G_OBJECT(item),"eonet-url");
+   if(url && g_str_has_prefix(url,"https://eonet.gsfc.nasa.gov/"))
+      (void)g_app_info_launch_default_for_uri(url,NULL,NULL);
+}
 static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpointer unused) {
    (void)unused;
    MapView *v=&map_view;
@@ -5035,6 +5045,13 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
    item=gtk_menu_item_new_with_label(closest->category);
    gtk_widget_set_sensitive(item,FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   if(closest->url[0]) {
+      item=gtk_menu_item_new_with_label("Open NASA event details");
+      g_object_set_data_full(G_OBJECT(item),"eonet-url",
+                             g_strdup(closest->url),g_free);
+      g_signal_connect(item,"activate",G_CALLBACK(map_eonet_open),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   }
    g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
