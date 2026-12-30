@@ -18,11 +18,12 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
-## December 30 Server Picker one-row height regression (implemented / verify)
+## December 30 Admin tab-bar Server dropdown clipped height (implemented / verify)
 
-- `rrclient/gtk/gtk.serverpick.c` `1508f1c4`: floating Server Picker's scrolled server table now has a **280 GTK logical-pixel minimum list viewport** (previously 110), while not propagating an arbitrarily large natural tree height. The existing floating-panel viewport cap and scrolling continue to adapt on small screens/HiDPI. The single-line Admin server selection combo remains unchanged.
-- `rrclient/tests/server_picker.c` `8f47a486` asserts a multi-row minimum height and disabled natural-height propagation in the real picker fixture.
-- **VERIFY:** New/open/reopen Server Picker, large and small catalogs, narrow Admin/tab layouts, fractional scaling, and previously saved rolled-up window state. **No builds/tests/CI run; main unchanged.**
+- Correction: the reported one-row popup is the **Server:** dropdown at the top right of the Admin notebook, not the separate floating Server Picker. The unrelated changes to `gtk.serverpick.c` and its test were reverted (`f5ebdfd9`, `f52f6c85`).
+- `rrclient/gtk/gtk.admin.c` `534612b2`: replaces the tab-bar `GtkComboBoxText` popup with a small, modal `GtkPopover` containing a vertically scrollable list (160–320 GTK logical px, minimum 230 px wide). It still lists This Client plus authenticated WebSocket rrserver profiles, and retains profile selection/event/refresh behavior. Escape and outside clicks dismiss naturally.
+- `rrclient/tests/gtk_admin.c` `d92c8faf` checks the exact Admin selector, its bounded multi-row popover and the local/authenticated entries.
+- **VERIFY:** multiple connected servers, narrow tab bar, HiDPI, profile selection, Admin tab switching, Escape/outside dismissal. No local build/test/CI run; `main` unchanged.
 
 ## December 30 selected satellite track styling and viewport clipping (implemented / verify)
 
