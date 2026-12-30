@@ -18,6 +18,18 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 graph RPC accounting (implemented / verify)
+
+- **B13 / NET-03 (partial):** rrserver now differentiates graph-RPC local
+  enqueue failures from ordinary cancellation/expiry via
+  `rrserver_rpc_stats_t.outbound_send_failed`. The correlated
+  `routing.server.rpc.failed` event is still sent after pending cleanup.
+  Server commits `f679b0b6`, `95a43086`, `160a853e`;
+  source-level regression assertions `9c2dbb87`. These are aggregate
+  counters, not per-block graph diagnostics or proof of peer delivery.
+  No builds/tests/CI run. B11 (ack/failure/timeout visualization),
+  B12 (disconnect semantics), and full B13 remain open.
+
 ## December 30 recovery notes (not acceptance-tested)
 
 - **PB-06 / panel views:** Bulk **Panel Visibility** picker with per-tab
