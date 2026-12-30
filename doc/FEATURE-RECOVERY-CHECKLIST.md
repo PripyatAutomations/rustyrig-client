@@ -45,6 +45,14 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   Dangling junction and diagonal regressions remain open until
   a reproducible capture identifies an actual discrepancy.
 
+- **PB-07 / LV2 typed-page browser (Dec 30):** Local/Remote typed-page
+  selection and drag handlers already exist. Hardening committed:
+  responsive browser initial size, smaller scrolling minimum, disabled Add
+  until a plugin row is selected, and double-click activation
+  (`36e9e743`; source regression guard `7fcb04ae`). Actual user build,
+  HiDPI layout, native plugin discovery, saved placement, and worker
+  execution remain unverified; this is not an IC runtime closure.
+
 ## Batch A — ICs, graph identity and UX (18 small tasks)
 - [ ] A01 Audit IC definition/instance serialization on v1.2.1-pre; identify exact gaps.
 - [ ] A02 Keep an editable internal definition graph AND a distinct placed IC block for every instance.
