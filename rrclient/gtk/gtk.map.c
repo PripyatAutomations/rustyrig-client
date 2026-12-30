@@ -10161,6 +10161,35 @@ static gboolean map_scale_tooltip(GtkWidget *widget,gint px,gint py,
       part==1?"Zoom in":"Locate selected / active receiver");
    return TRUE;
 }
+static gboolean map_eonet_marker_tooltip(GtkWidget *widget,gint px,gint py,
+                                          gboolean keyboard,GtkTooltip *tip,
+                                          gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(keyboard || !map_eonet_any_visible(v->layer_visible) || !v->eonet_points ||
+      (gint64)time(NULL)-v->eonet_updated>=172800)return FALSE;
+   const int w=gtk_widget_get_allocated_width(widget);
+   const int h=gtk_widget_get_allocated_height(widget);
+   const double period=w*v->zoom;
+   const MapEonetPoint *found=NULL;
+   double nearest=15.*15.;
+   for(guint i=0;i<v->eonet_points->len;i++) {
+      const MapEonetPoint *p=&g_array_index(v->eonet_points,MapEonetPoint,i);
+      if(!v->layer_visible[map_eonet_category_layer(p->category)])continue;
+      double x,y;
+      project(v,p->lon,p->lat,w,h,&x,&y);
+      const double dx=period>0.?remainder(x-px,period):x-px;
+      const double d=dx*dx+(y-py)*(y-py);
+      if(d<nearest){nearest=d;found=p;}
+   }
+   if(!found)return FALSE;
+   gchar *title=g_strdup_printf("%s\n%s",found->title,found->category);
+   gchar *details=map_marker_details_with_receiver(v,title,found->lat,
+                                                    found->lon,NULL);
+   gtk_tooltip_set_text(tip,details);
+   g_free(details);g_free(title);
+   return TRUE;
+}
 static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
                                            gboolean keyboard,GtkTooltip *tip,
                                            gpointer unused) {
@@ -12063,6 +12092,8 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas,"query-tooltip",
                     G_CALLBACK(map_weather_icons_tooltip),NULL);
    g_signal_connect(v->canvas, "query-tooltip", G_CALLBACK(map_user_marker_tooltip), NULL);
+   g_signal_connect(v->canvas, "query-tooltip",
+                    G_CALLBACK(map_eonet_marker_tooltip), NULL);
    g_signal_connect(v->canvas, "query-tooltip",
                     G_CALLBACK(map_marker_summary_tooltip), NULL);
    /* Legend hit-testing precedes map actions, but normal clicks still
