@@ -8607,9 +8607,9 @@ static gboolean routing_pcm_clock_supported(unsigned rate) {
 /* Common mono PCM connection planner. Sink adapters identify how an
  * actual input is bound, not which block families may produce samples.
  * Keep stereo and non-PCM routing in their channel-aware handlers. */
-/* Loadable PCM processors and native multiport blocks never receive
- * hidden SRC. Incompatible fixed-clock wires stay dashed red. The
- * input-switch mixer is a separate intentional rate boundary. */
+/* Loadable PCM processors and native multiport switches never receive
+ * hidden SRC. Incompatible clocked wires stay dashed red, including
+ * the 8->1 input switch (whose mixer backend must not convert lanes). */
 static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapshot_t *g,
                                                  guint src, guint dst,
                                                  gint dst_pin) {
@@ -8621,19 +8621,20 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
    const gboolean beep_source=
       sscanf(a->id,"proc.utility.%u%c",&slot_a,&extra)==1 &&
       rr_audio_utility_get(slot_a,&info_a) &&
-       strchr("FGSLVCYlbhWDZ",info_a.kind)!=NULL;
+       strchr("FGSLVCYlbhWDZJ",info_a.kind)!=NULL;
    extra=0;
    const gboolean beep_sink=
       sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
       rr_audio_utility_get(slot_b,&info_b) &&
-       strchr("FGSLVCYlbhWDZ",info_b.kind)!=NULL;
+       strchr("FGSLVCYlbhWDZJ",info_b.kind)!=NULL;
    const unsigned outlet_rate = routing_switch_outlet_rate(a->id);
    unsigned switch_modem_slot = 0;
    if (outlet_rate && routing_modem_slot(b, &switch_modem_slot)) {
       return !rr_modem_pcm_rate_compatible(routing_modem_active_engine(switch_modem_slot), outlet_rate);
    }
    if(!beep_source && !beep_sink)return FALSE;
-   const unsigned from=beep_source ? info_a.rate_hz :
+   const unsigned from=outlet_rate ? outlet_rate :
+      beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
    /* Modem capture is an explicit sink adapter: legacy 16 kHz workers
     * accept native HQ PCM through their own negotiated capture bridge.
