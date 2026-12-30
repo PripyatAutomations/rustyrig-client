@@ -1984,6 +1984,9 @@ static gboolean map_weather_icons_hit(MapView *v,GtkWidget *widget,
    g_array_unref(pins);
    return found;
 }
+static gchar *map_marker_details_with_receiver(MapView *v,const char *text,
+                                                double lat,double lon,
+                                                const char *source);
 static gboolean map_weather_icons_tooltip(GtkWidget *widget,gint px,gint py,
                                          gboolean keyboard,GtkTooltip *tip,
                                          gpointer unused) {
@@ -1995,13 +1998,12 @@ static gboolean map_weather_icons_tooltip(GtkWidget *widget,gint px,gint py,
       station.icao,map_weather_name(station.weather),
       station.weather_code[0]?" · ":"",
       station.weather_code[0]?station.weather_code:"");
-   gtk_tooltip_set_text(tip,label);
-   g_free(label);
+   gchar *details=map_marker_details_with_receiver(&map_view,label,
+                                station.latitude,station.longitude,NULL);
+   gtk_tooltip_set_text(tip,details);
+   g_free(details);g_free(label);
    return TRUE;
 }
-static gchar *map_marker_details_with_receiver(MapView *v,const char *text,
-                                                double lat,double lon,
-                                                const char *source);
 static void map_marker_details_menu_activate(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *text=g_object_get_data(G_OBJECT(item),"marker-details");
@@ -7111,6 +7113,11 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
       return FALSE;
    }
    GtkWidget *menu = gtk_menu_new();
+   gchar *description=g_strdup_printf("%s%s%s%s%s",m->name,
+      m->callsign[0]?" / ":"",m->callsign,
+      m->note[0]?"\nNote: ":"",m->note);
+   map_marker_details_menu_add(menu,description,m->lat,m->lon,NULL);
+   g_free(description);
    const struct {
       const char *name;
       GCallback callback;
@@ -8478,6 +8485,14 @@ static gboolean map_receiver_context(GtkWidget *widget, GdkEventButton *event, g
       return FALSE;
    }
    GtkWidget *menu = gtk_menu_new();
+   rr_map_bounds_t position={0};
+   if(rr_map_grid_bounds(found->grid,&position)) {
+      gchar *description=g_strdup_printf("%s (%s)",
+          found->name[0]?found->name:"SDR receiver",found->grid);
+      map_marker_details_menu_add(menu,description,
+                                  position.lat,position.lon,NULL);
+      g_free(description);
+   }
    char *label = g_strdup_printf("%s (%s)", found->name[0] ? found->name : "SDR receiver", found->grid);
    GtkWidget *heading = gtk_menu_item_new_with_label(label);
    gtk_widget_set_sensitive(heading, FALSE);
