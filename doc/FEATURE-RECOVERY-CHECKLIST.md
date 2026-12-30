@@ -18,6 +18,11 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 map Layers picker dismissal (implemented / verify)
+
+- `rrclient/gtk/gtk.map.c` `a4315c4b` makes the existing Layers GtkPopover modal, so native GTK Escape/outside-click dismissal works on the map canvas while layer controls remain editable. The Layers toolbar still toggles the picker.
+- `rrclient/tests/test_map_canvas_menu.py` `b2d7e323` adds static regression guards for modal popover and toolbar toggle behavior. **UI verification pending**; no builds, tests or CI run, and `main` remains untouched.
+
 ## December 30 graph-aware module instance lifecycle (implemented / verify)
 
 - Optional `librustyrig-patchbay/v1.2.1-pre` graph adapter
