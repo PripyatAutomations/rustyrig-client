@@ -3340,6 +3340,98 @@ static void panel_send_menu_show(GtkWidget *menu, RRFloatPanel *p) {
    gtk_widget_show_all(menu);
 }
 
+typedef struct {RRFloatPanel *p;char *view;} PanelViewChoice;
+static void panel_view_choice_free(gpointer value) {
+   PanelViewChoice *c=value;g_free(c->view);g_free(c);
+}
+static void panel_visibility_refresh(RRFloatPanel *p) {
+   p->temporary_override=FALSE;
+   panel_temporary_visibility(p);
+   panel_room_visibility(p);
+}
+static void panel_visibility_mode(RRFloatPanel *p,gboolean all) {
+   char *key=panel_visibility_mode_key(p->id);
+   rrclient_database_setting_set(key,all?"all":"custom");
+   g_free(key);
+   p->all_views=all;
+}
+static void panel_visibility_set_known(RRFloatPanel *p,gboolean selected) {
+   for(gint i=0;i<gtk_notebook_get_n_pages(p->tabs);i++) {
+      GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,i);
+      char *view=panel_view_name(page);
+      char *key=panel_view_pref_named(p->id,view);
+      rrclient_database_setting_set(key,selected?"true":"false");
+      g_free(key);g_free(view);
+   }
+}
+static void panel_visibility_all_toggled(GtkCheckMenuItem *item,gpointer data) {
+   RRFloatPanel *p=data;
+   gboolean all=gtk_check_menu_item_get_active(item);
+   if(!all && !panel_visibility_custom(p->id))
+      panel_visibility_set_known(p,TRUE);
+   panel_visibility_mode(p,all);
+   panel_visibility_refresh(p);
+}
+static void panel_visibility_tab_toggled(GtkCheckMenuItem *item,gpointer data) {
+   PanelViewChoice *choice=data;
+   RRFloatPanel *p=choice->p;
+   if(!panel_visibility_custom(p->id)) {
+      panel_visibility_set_known(p,TRUE);
+      panel_visibility_mode(p,FALSE);
+   }
+   char *key=panel_view_pref_named(p->id,choice->view);
+   rrclient_database_setting_set(key,
+      gtk_check_menu_item_get_active(item)?"true":"false");
+   g_free(key);
+   panel_visibility_refresh(p);
+}
+static void panel_visibility_batch(GtkMenuItem *item,gpointer data) {
+   RRFloatPanel *p=data;
+   gboolean enabled=GPOINTER_TO_INT(g_object_get_data(
+      G_OBJECT(item),"rr-visible"))!=0;
+   panel_visibility_mode(p,FALSE);
+   panel_visibility_set_known(p,enabled);
+   panel_visibility_refresh(p);
+}
+static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
+   RRFloatPanel *p=data;
+   GList *children=gtk_container_get_children(GTK_CONTAINER(menu));
+   for(GList *it=children;it;it=it->next)
+      gtk_widget_destroy(GTK_WIDGET(it->data));
+   g_list_free(children);
+   gboolean all=!panel_visibility_custom(p->id);
+   GtkWidget *all_entry=gtk_check_menu_item_new_with_label(
+      "All tabs (including new tabs)");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(all_entry),all);
+   g_signal_connect(all_entry,"toggled",
+      G_CALLBACK(panel_visibility_all_toggled),p);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),all_entry);
+   GtkWidget *yes=gtk_menu_item_new_with_label("Select all known tabs");
+   GtkWidget *no=gtk_menu_item_new_with_label("Unselect all");
+   g_object_set_data(G_OBJECT(yes),"rr-visible",GINT_TO_POINTER(1));
+   g_signal_connect(yes,"activate",G_CALLBACK(panel_visibility_batch),p);
+   g_signal_connect(no,"activate",G_CALLBACK(panel_visibility_batch),p);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),yes);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),no);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   for(gint i=0;i<gtk_notebook_get_n_pages(p->tabs);i++) {
+      GtkWidget *page=gtk_notebook_get_nth_page(p->tabs,i);
+      char *view=panel_view_name(page);
+      const char *title=gtk_notebook_get_tab_label_text(p->tabs,page);
+      GtkWidget *entry=gtk_check_menu_item_new_with_label(
+         title&&*title?title:view);
+      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(entry),
+         all||panel_view_allowed(p,view));
+      PanelViewChoice *choice=g_new0(PanelViewChoice,1);
+      choice->p=p;choice->view=view;
+      g_object_set_data_full(G_OBJECT(entry),"rr-panel-view-choice",
+         choice,panel_view_choice_free);
+      g_signal_connect(entry,"toggled",
+         G_CALLBACK(panel_visibility_tab_toggled),choice);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+   }
+   gtk_widget_show_all(menu);
+}
 static void panel_menu_add_action(RRFloatPanel *p, GtkWidget *box, const char *label, const char *action) {
    GtkWidget *button = gtk_button_new_with_label(label);
    gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
@@ -4196,6 +4288,10 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    p->home_overlay = overlay;
    p->tabs = tabs;
    p->id = g_strdup(id);
+   char *visibility_key=panel_visibility_mode_key(id);
+   char *visibility_mode=rrclient_database_setting_get(visibility_key);
+   p->all_views=visibility_mode && !strcmp(visibility_mode,"all");
+   g_free(visibility_mode);g_free(visibility_key);
    p->dock_edge = -1;
    char *dock_key = g_strdup_printf("ui.panel.dock.%s", id);
    char *stored_edge = rrclient_database_setting_get(dock_key);
@@ -4439,6 +4535,14 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
       gtk_menu_button_set_popup(GTK_MENU_BUTTON(send), destinations);
       g_signal_connect(destinations, "show", G_CALLBACK(panel_send_menu_show), p);
       gtk_box_pack_start(GTK_BOX(settings), send, FALSE, FALSE, 0);
+      GtkWidget *visibility=gtk_menu_button_new();
+      gtk_button_set_label(GTK_BUTTON(visibility),"Visibility ▸");
+      gtk_button_set_relief(GTK_BUTTON(visibility),GTK_RELIEF_NONE);
+      GtkWidget *visibility_menu=gtk_menu_new();
+      gtk_menu_button_set_popup(GTK_MENU_BUTTON(visibility),visibility_menu);
+      g_signal_connect(visibility_menu,"show",
+         G_CALLBACK(panel_visibility_menu_show),p);
+      gtk_box_pack_start(GTK_BOX(settings),visibility,FALSE,FALSE,0);
       GtkWidget *stack=gtk_menu_button_new();
       gtk_button_set_label(GTK_BUTTON(stack),"Stacking ▸");
       gtk_button_set_relief(GTK_BUTTON(stack),GTK_RELIEF_NONE);
