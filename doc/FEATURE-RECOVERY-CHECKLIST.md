@@ -53,6 +53,28 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   HiDPI layout, native plugin discovery, saved placement, and worker
   execution remain unverified; this is not an IC runtime closure.
 
+## December 30 PB-03 / PB-01 native-rate pass — IMPLEMENTED / VERIFY
+
+- Native Beep Buster transparent bypass now preserves original 16/44.1/48 kHz
+  mono PCM and its frame count when BYPASS or zero reduction is selected;
+  no 16 kHz shortcut for HQ and no hidden rate conversion. Only exact
+  source/module clock matches qualify; stereo still passes through the
+  deliberate mono channel extraction path. Client `6bd6cf25`; guard
+  `78da3cf3`.
+- The 8-to-1 Input Switch now rejects a mismatched incoming PCM rate
+  before the mixer engine's shared FIR could silently convert it. Stored
+  cables remain present/inactive until AUTO negotiation or an explicit
+  resampler resolves the clock. Client `637a2e0e`; guard
+  `7c2cdb18`; UI properties explanation `1db0c5a3`.
+- Existing module-switch native rate range includes 16/44.1/48 kHz,
+  and the typed switch routing contract permits fan-out while enforcing
+  one data signal type; this pass did not rewrite or verify live
+  multi-consumer routing.
+- **Still to verify:** GTK mismatch wire dashes, clock changes while
+  transmitting, alternating 44.1/48k sources, module replacement
+  telemetry, output switch -> modem wiring, and L/R fan-out into HQ
+  mixers. No build, test execution or CI was run.
+
 ## Batch A — ICs, graph identity and UX (18 small tasks)
 - [ ] A01 Audit IC definition/instance serialization on v1.2.1-pre; identify exact gaps.
 - [ ] A02 Keep an editable internal definition graph AND a distinct placed IC block for every instance.
