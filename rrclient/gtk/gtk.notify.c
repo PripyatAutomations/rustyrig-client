@@ -22,6 +22,10 @@
 #include <rrclient/gtk/gtk.freqentry.h>
 #include <rrclient/gtk/gtk.notify.h>
 
+#ifndef RR_GTK_HAS_LIBNOTIFY
+#error "gtk.notify.c must only be compiled when USE_LIBNOTIFY is enabled"
+#endif
+
 #include <libnotify/notify.h>
 
 bool ui_notify_init(void) {
