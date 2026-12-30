@@ -18,6 +18,30 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 typed pin and hit testing audit (implemented / verify)
+
+- **PB-09 / type-neutral SPARE:** Paired trunk pins use the existing
+  RustyScript ANY/unbound contract until the first valid attachment;
+  each circuit then has one concrete type. The shared RustyUI renderer
+  already paints a double amber ring, so the redundant host overlay
+  was removed (`e0d6e0a4`). Nearest-connector hit testing now uses
+  the common zoom-aware radius (`1ad7860b`, `0cbbc13a`).
+  Tooltip `384578c4` and pin legend `a2304147` explain amber
+  negotiation versus the existing orange bypass indicator.
+- **Typed renderer mapping:** Shared `librustyaxe` `5a0b0dff`
+  correctly maps MESSAGE trunk pins; renderer assertions in
+  `4a779323`, `758f8788`. Core trunk regression `307b99e6`
+  asserts spare retyping, opposite-end type mismatch rejection,
+  and reset on detach. `rustyscript` source test `8fe342ef`
+  checks provider ANY can resolve to distinct concrete types per cable.
+- **OPEN:** Generic typed port descriptors do not yet advertise an
+  accepted-type set for true multi-type module pins. MIDI and
+  MESSAGE need consistent visual/runtime contracts across Local,
+  Remote, IC and TUI; retain type-safe rejection rather than allowing
+  an implicit cast, bypassing PTT/COS role checks, or misusing a color
+  as authorization. Must test PCM/CV/Boolean/serial and per-cable
+  negotiation in GTK and TUI after build. No build/CI/tests run.
+
 ## December 30 detector wire endpoint consistency (implemented / verify)
 
 - **PB-02 / PB-09 partial:** Persisted graph wiring for utility detector
