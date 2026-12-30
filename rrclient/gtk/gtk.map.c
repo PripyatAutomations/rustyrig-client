@@ -7023,7 +7023,7 @@ static void map_qrz_call_lookup(const char *call) {
    for(const unsigned char *p=(const unsigned char *)call;*p;p++)
       if(!g_ascii_isalnum(*p) && *p!='/' && *p!='-' && *p!='.')
          return;
-   char *args[]={"qrz",(char *)call,NULL};
+   char *args[]={(char *)"qrz",(char *)call,NULL};
    (void)cmd_qrz(2,args);
 }
 static void map_saved_marker_qrz_clicked(GtkMenuItem *item,gpointer unused) {
