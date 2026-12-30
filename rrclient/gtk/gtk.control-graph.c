@@ -1054,27 +1054,27 @@ skip_preview:;
             g_string_append_printf(summary,"Threshold: %s (%s)",
                b->timer_on_event>=2 ? "RF greyline" : "Civil",
                b->timer_on_event>=2 ? "-3 deg" : "-6 deg");
-            g_string_append_printf(summary,"\\nDusk offset: %+g min",
+            g_string_append_printf(summary,"\nDusk offset: %+g min",
                b->timer_on_offset_seconds/60.);
-            g_string_append_printf(summary,"\\nDawn offset: %+g min",
+            g_string_append_printf(summary,"\nDawn offset: %+g min",
                b->timer_off_offset_seconds/60.);
             if (b->timer_location_set)
-               g_string_append_printf(summary,"\\nLocation: %.4f, %.4f",
+               g_string_append_printf(summary,"\nLocation: %.4f, %.4f",
                                       b->timer_latitude,b->timer_longitude);
             else
-               g_string_append(summary,"\\nLocation: not configured");
+               g_string_append(summary,"\nLocation: not configured");
          }
          /* Duration is a held-high countdown rather than a configurable
           * event/CV pulse. For the remaining modes only timed CV uses the
           * pulse width; EVENT and held CV intentionally omit it. */
          if (b->timer_mode==0) {
-            g_string_append(summary,"\\nOutput: HIGH until timeout");
+            g_string_append(summary,"\nOutput: HIGH until timeout");
          } else {
             const char *output=b->timer_output_mode==0 ? "EVENT" :
                                b->timer_output_mode==1 ? "Timed CV" : "Held CV";
-            g_string_append_printf(summary,"\\nOutput: %s",output);
+            g_string_append_printf(summary,"\nOutput: %s",output);
             if(b->timer_output_mode==1)
-               g_string_append_printf(summary,"\\nPulse: %g sec",
+               g_string_append_printf(summary,"\nPulse: %g sec",
                                       b->timer_pulse_ms/1000.);
          }
          cairo_save(cr);
