@@ -386,7 +386,8 @@ static gboolean audio_remote_trunk_status_observe(const char *batch) {
           !strcmp(comma,"pending")?2u:
           !strcmp(comma,"compatible")?3u:
           !strcmp(comma,"mismatch")?4u:
-          !strcmp(comma,"unwired")?5u:0u):0u;
+          !strcmp(comma,"unwired")?5u:
+          !strcmp(comma,"invalid")?6u:0u):0u;
       state->observed_us=g_get_monotonic_time();
       g_hash_table_replace(audio_remote_trunk_states,g_strdup(entries[i]),state);
       any=TRUE;
@@ -5242,7 +5243,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
             " · INVALID AUDIO PROFILE":!media_selected?
             " · media off":!peer_state?
             " · audio unverified":peer_state->audio==4?
-            " · CODEC MISMATCH":peer_state->audio==5?
+            " · CODEC MISMATCH":peer_state->audio==6?
+            " · INVALID PEER AUDIO PROFILE":peer_state->audio==5?
             " · PCM peer lane unwired":peer_state->audio==3?
             " · codec and wiring agreed; media inactive":
             " · audio negotiation pending";
