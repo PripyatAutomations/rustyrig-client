@@ -314,6 +314,7 @@ static gint panel_dock_hit(RRChatDocks *d, gint x_root, gint y_root);
 static void panel_resize_targets_visibility(RRFloatPanel *p);
 static void panel_chrome(RRFloatPanel *p);
 static void panel_on_top_changed(GtkToggleButton *button, gpointer data);
+static void panel_restore(GtkButton *button, gpointer data);
 static void panel_view_snapshot(RRFloatPanel *p,const char *view);
 static void panel_dock_size_save(RRFloatPanel *p);
 static void panel_dock_coords_save(RRFloatPanel *p);
@@ -1713,7 +1714,15 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
       rr_scale_container_set_zoom(p->panel_scale_wrapper,
          MAX(.10,1.+p->zoom/100.));
    p->rolled=state.rolled;
-   p->minimized=state.minimized;
+   if(state.minimized && !p->restore_tab && p->minimizable) {
+      const char *title=p->title?gtk_label_get_text(GTK_LABEL(p->title)):NULL;
+      p->restore_tab=gtk_tabs_panel_restore_add(p->tabs,
+          title&&*title?title:p->id,G_CALLBACK(panel_restore),p);
+   } else if(!state.minimized && p->restore_tab) {
+      gtk_tabs_panel_restore_remove(p->restore_tab);
+      p->restore_tab=NULL;
+   }
+   p->minimized=state.minimized && p->restore_tab!=NULL;
    p->explicitly_hidden=state.hidden;
    gtk_widget_set_no_show_all(p->frame,p->explicitly_hidden || p->minimized);
    p->pinned=state.pinned;
@@ -1728,6 +1737,7 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
    p->saved_height=CLAMP(state.height,0,8192);
    p->property_mask=state.flag_mask&RR_WINDOW_FLAG_ALL;
    p->property_values=state.flag_values&RR_WINDOW_FLAG_ALL;
+   panel_property_overrides(p);
    gint edge=-1,dx=0,dy=0,dw=-1,dh=-1;
    if(dock && sscanf(dock,"%d,%d,%d,%d,%d",&edge,&dx,&dy,&dw,&dh)==5 &&
       edge>=-1 && edge<RR_DOCK_COUNT && !p->floating_only) {
@@ -3560,6 +3570,7 @@ static void panel_minimize(GtkButton *button, gpointer data) {
       dock_hide_if_empty(gtk_widget_get_parent(p->frame));
    }
    panel_state_save(p);
+   panel_view_snapshot(p,panel_active_view);
 }
 
 static void panel_roll(GtkButton *button, gpointer data) {
@@ -3598,6 +3609,7 @@ static void panel_roll(GtkButton *button, gpointer data) {
       gtk_widget_queue_draw(p->frame);
    }
    panel_state_save(p);
+   panel_view_snapshot(p,panel_active_view);
 }
 
 void rr_floating_panel_hide(RRFloatPanel *p) {
@@ -3621,6 +3633,7 @@ void rr_floating_panel_hide(RRFloatPanel *p) {
    }
    p->minimized = FALSE;
    panel_state_save(p);
+   panel_view_snapshot(p,panel_active_view);
    gtk_widget_hide(p->frame);
 
    if (active_chat_docks) {
