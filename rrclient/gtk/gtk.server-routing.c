@@ -5282,7 +5282,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                rpc_client?
                   g_strdup_printf("RPC request/reply via wired MESSAGE trunk; enqueue is not delivery%s%s",
                      audio_rpc_diagnostics[0] &&
-                     g_get_monotonic_time()-audio_rpc_diagnostics_us<15000000?"\\n":"",
+                     g_get_monotonic_time()-audio_rpc_diagnostics_us<15000000?"\n":"",
                      audio_rpc_diagnostics[0] &&
                      g_get_monotonic_time()-audio_rpc_diagnostics_us<15000000?
                      audio_rpc_diagnostics:""):
