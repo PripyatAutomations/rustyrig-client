@@ -3021,6 +3021,7 @@ static void panel_zoom_changed(GtkRange *range, gpointer data) {
    p->zoom = (gint)gtk_range_get_value(range);
    if (p->zoom == old_zoom) return;
    panel_zoom_apply(p, old_zoom, width, height);
+   panel_view_snapshot(p,panel_active_view);
 }
 
 static void panel_opacity_changed(GtkRange *range, gpointer data) {
@@ -3028,6 +3029,7 @@ static void panel_opacity_changed(GtkRange *range, gpointer data) {
    p->opacity = (gint)gtk_range_get_value(range);
    gtk_widget_set_opacity(p->frame, p->opacity / 100.0);
    panel_state_save(p);
+   panel_view_snapshot(p,panel_active_view);
 }
 
 static void panel_on_top_changed(GtkToggleButton *button, gpointer data) {
