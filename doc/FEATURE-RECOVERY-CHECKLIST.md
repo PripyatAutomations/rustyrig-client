@@ -18,6 +18,13 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 map marker hover, scale navigation, and compact toolbar (implemented / verify)
+
+- `rrclient/gtk/gtk.map.c` `8229b7d7`, `d06e7dd0`, `614e7bde`: extends existing saved-marker and weather-symbol GTK tooltips with read-only hover details for live SDR/remote rig listening sources, directory SDR markers, decoded spots, METAR stations, POTA spots, sea temperatures and USGS earthquakes. Decode summaries include callsign/mode/grid/frequency, relative age, a bounded message excerpt. Existing context menus remain for commands and editing; no network requests initiated from pointer hover.
+- `07e5d4d0`: removes minus/plus controls from the top map toolbar and draws zoom-out, zoom-in and receiver-locate actions directly in the lower-left Cairo scale widget, using shared scale hit geometry. Locate centers on the selected/active source and zooms at least 4× without enabling continuous Follow. Map wheel zoom stays pointer-anchored.
+- `f9bcc0cb`, `c7951483`: adds scale control hover labels, refines map toolbar button CSS to restrained GTK logical 24-pixel minimum / 9pt text at normal DPI (GTK still scales at HiDPI), removes obsolete top-bar callback, bounds decoded message tooltip lengths.
+- `rrclient/tests/test_map_hover_scale.py` `d8c9ae0b` / `a4cb14dd` adds source-level checks for scale control placement and hit wiring, hover providers and toolbar styling. **VERIFY** live marker hit-testing vs right click, scaled/zoomed and wrapped maps, small/HiDPI screens, remote rigs and currently connected SDRs, touch/focus accessibility. Not built/tested; `main` untouched.
+
 ## December 30 toolbar active-page highlight and lower tab shading (implemented / verify)
 
 - `rrclient/gtk/gtk.window.c` `28f95be9`: top toolbar buttons retain their tool identifiers and the notebook's `switch-page` now marks the Admin or Config action with `rr-active-page` when its corresponding actual notebook page is selected. Highlight clears automatically on other pages, and unrelated floating-panel launcher icons do not claim to be active tabs. Screen-wide toolbar CSS gives the active icon a contrasting tinted fill and underline.
