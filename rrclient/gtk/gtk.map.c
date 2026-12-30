@@ -5762,9 +5762,21 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       MapLabelRect labels[90];
       const int64_t now = (int64_t)time(NULL);
       if (sqlite3_prepare_v2(v->store.spots, sql, -1, &q, NULL) == SQLITE_OK) {
+         /* Place watched/own-call markers and labels before ordinary spots:
+          * otherwise recent ordinary decodes can exhaust the collision/
+          * label budget and hide the very hits the operator asked to see.
+          * Reset the same prepared query rather than refreshing SQLite rules
+          * or allocating another result set during painting. */
+         for (unsigned priority_pass = 0; priority_pass < 2; priority_pass++) {
+            if (priority_pass) sqlite3_reset(q);
          while (sqlite3_step(q) == SQLITE_ROW && plotted < 300) {
             const char *mode = (const char *)sqlite3_column_text(q, 5);
             const char *call = (const char *)sqlite3_column_text(q, 2);
+            guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
+            const guint rank = map_watch_rank(v,call,mode,frequency,
+                     (const char *)sqlite3_column_text(q,6));
+            if ((priority_pass == 0 && !rank) || (priority_pass == 1 && rank))
+               continue;
             const gboolean aprs = mode && !g_ascii_strcasecmp(mode, "aprs") && sqlite3_column_bytes(q, 3) == 0;
             if (!aprs && (!v->modem_decodes || v->active_layer != MAP_DECODES)) {
                continue;
@@ -5801,9 +5813,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                   marker_age_scale=1.4;opacity=.86;
                }
             }
-            guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
-            const guint rank=map_watch_rank(v,call,mode,frequency,
-                     (const char *)sqlite3_column_text(q,6));
+
             GdkRGBA marker_color = rank==2?map_rgb(1.,.87,.13):
                 rank==1?map_rgb(1.,.43,.12):map_band_color(v,frequency);
             /* Preserve MODE geometry on watched stations. A contrasting
@@ -5898,6 +5908,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                   break;
                }
             }
+         }
          }
       }
       sqlite3_finalize(q);
