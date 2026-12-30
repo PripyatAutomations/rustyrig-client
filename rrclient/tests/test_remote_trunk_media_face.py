@@ -10,7 +10,9 @@ assert 'const gboolean profile_valid=!remote_pair ||' in source
 assert 'rr_remote_audio_profile_from_trunk(addon,&audio_profile);' in source
 assert 'const gboolean media_selected=remote_pair && profile_valid &&' in source
 assert '" · INVALID AUDIO PROFILE"' in source
-assert '" · codec agreed; media inactive"' in source
+assert '" · codec and wiring agreed; media inactive"' in source
+assert '" · PCM peer lane unwired"' in source
+assert '!strcmp(comma,"unwired")?5u:0u' in source
 assert '" · CODEC MISMATCH"' in source
 assert '"Audio: OFF (MESSAGE only)"' in source
 assert '"Audio requested: %s · %u Hz · %s · raw %.1f kbit/s per direction"' in source
