@@ -985,6 +985,107 @@ void rr_gtk_appearance_apply(void) {
    else
       gtk_settings_reset_property(settings, "gtk-theme-name");
 }
+/* The four-squares Panels menu can place several existing windows into the
+ * current view in one operation. Keep this a deliberate action: merely
+ * listing a launcher must not instantiate diagnostic widgets (CPU meter). */
+static void main_panel_bulk_set_all(GtkButton *button,gpointer data) {
+   GPtrArray *checks=data;
+   const gboolean active=GPOINTER_TO_INT(
+       g_object_get_data(G_OBJECT(button),"rr-bulk-select"))!=0;
+   for(guint i=0;i<checks->len;i++)
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
+          g_ptr_array_index(checks,i)),active);
+}
+static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   GPtrArray *panels=g_ptr_array_new_with_free_func(main_panel_entry_free);
+   rr_floating_panel_foreach(main_panel_collect,panels);
+   g_ptr_array_sort(panels,main_panel_compare);
+
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+       "Show windows in this view",
+       GTK_IS_WINDOW(main_window)?GTK_WINDOW(main_window):NULL,
+       GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+       "_Cancel",GTK_RESPONSE_CANCEL,
+       "Show _here",GTK_RESPONSE_ACCEPT,
+       "Show _only here",GTK_RESPONSE_APPLY,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog),360,-1);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(area),12);
+   gtk_box_set_spacing(GTK_BOX(area),8);
+   GtkWidget *hint=gtk_label_new(
+       "Select windows to show in this tab. Show only here also hides "
+       "them in other tabs, including remembered ones and new tabs.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(hint),0);
+   gtk_box_pack_start(GTK_BOX(area),hint,FALSE,FALSE,0);
+
+   GPtrArray *checks=g_ptr_array_new();
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                  GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_propagate_natural_height(
+       GTK_SCROLLED_WINDOW(scroll),TRUE);
+   gtk_scrolled_window_set_min_content_height(
+       GTK_SCROLLED_WINDOW(scroll),100);
+   gtk_scrolled_window_set_max_content_height(
+       GTK_SCROLLED_WINDOW(scroll),420);
+   GtkWidget *list=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
+   gtk_container_add(GTK_CONTAINER(scroll),list);
+   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,0);
+
+   for(guint i=0;i<panels->len;i++) {
+      MainPanelEntry *panel=g_ptr_array_index(panels,i);
+      char *label=g_strdup_printf("%s%s",panel->title,
+          panel->visible?"":" (hidden)");
+      GtkWidget *check=gtk_check_button_new_with_label(label);
+      g_free(label);
+      g_object_set_data(G_OBJECT(check),"rr-panel-id",panel->id);
+      gtk_widget_set_tooltip_text(check,panel->id);
+      gtk_box_pack_start(GTK_BOX(list),check,FALSE,FALSE,0);
+      g_ptr_array_add(checks,check);
+   }
+   if(!panels->len) {
+      GtkWidget *empty=gtk_label_new(
+          "No windows have been opened yet. Use the Panels menu to open one.");
+      gtk_label_set_line_wrap(GTK_LABEL(empty),TRUE);
+      gtk_box_pack_start(GTK_BOX(list),empty,FALSE,FALSE,0);
+   } else {
+      GtkWidget *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+      GtkWidget *all=gtk_button_new_with_label("Select all");
+      GtkWidget *none=gtk_button_new_with_label("Clear selection");
+      g_object_set_data(G_OBJECT(all),"rr-bulk-select",GINT_TO_POINTER(1));
+      g_signal_connect(all,"clicked",G_CALLBACK(main_panel_bulk_set_all),checks);
+      g_signal_connect(none,"clicked",G_CALLBACK(main_panel_bulk_set_all),checks);
+      gtk_box_pack_start(GTK_BOX(actions),all,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(actions),none,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(area),actions,FALSE,FALSE,0);
+   }
+   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(
+       GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT),panels->len!=0);
+   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(
+       GTK_DIALOG(dialog),GTK_RESPONSE_APPLY),panels->len!=0);
+   gtk_widget_show_all(dialog);
+
+   const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
+   if(response==GTK_RESPONSE_ACCEPT || response==GTK_RESPONSE_APPLY) {
+      GPtrArray *ids=g_ptr_array_new();
+      for(guint i=0;i<checks->len;i++) {
+         GtkWidget *check=g_ptr_array_index(checks,i);
+         if(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(check)))
+            g_ptr_array_add(ids,g_object_get_data(G_OBJECT(check),
+                                                 "rr-panel-id"));
+      }
+      if(ids->len)
+         rr_floating_panels_show_in_current_view(
+             (const char *const *)ids->pdata,ids->len,
+             response==GTK_RESPONSE_APPLY);
+      g_ptr_array_unref(ids);
+   }
+   gtk_widget_destroy(dialog);
+   g_ptr_array_unref(checks);
+   g_ptr_array_unref(panels);
+}
 static void main_panels_popup(GtkButton *button, gpointer unused) {
    (void)unused;
    static const char *groups[] = {"Radio & Audio", "Scripting", "Connections", "Resources", "Window Tools", "Other Panels"};
@@ -1017,6 +1118,10 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    rr_floating_panel_foreach(main_panel_collect, panels);
    g_ptr_array_sort(panels, main_panel_compare);
    GtkWidget *menu = gtk_menu_new();
+   main_panel_action(menu,"Show multiple windows in this view…",
+                     main_panel_bulk_open,NULL,NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+                         gtk_separator_menu_item_new());
    GtkWidget *sections[G_N_ELEMENTS(groups)];
    for (guint group = 0; group < G_N_ELEMENTS(groups); group++) {
       GtkWidget *item = gtk_menu_item_new_with_label(groups[group]);
