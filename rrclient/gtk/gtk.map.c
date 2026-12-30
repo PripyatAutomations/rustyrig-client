@@ -217,6 +217,12 @@ typedef struct {
    gint64 tle_updated[MAP_SAT_GROUP_COUNT],tle_attempt[MAP_SAT_GROUP_COUNT];
    gboolean tle_fetching[MAP_SAT_GROUP_COUNT],tle_stopping;
    GtkWidget *tle_status, *satellite_search, *satellite_pass_status;
+   GtkWidget *satnogs_status;
+   guint64 satnogs_norad;
+   GArray *satnogs_transmitters;
+   gint64 satnogs_updated,satnogs_attempt,satnogs_expires;
+   guint satnogs_timer;
+   gboolean satnogs_fetching,satnogs_stopping;
    guint satellite_pass_tick, satellite_alert_tick;
    guint64 satellite_selected;
    GHashTable *satellite_visible_ids; /* guint64 NORAD identifiers */
@@ -2065,6 +2071,10 @@ static gboolean map_weather_icons_context(GtkWidget *widget,
 /* CelesTrak OMM/CSV (CCSDS GP fields). Mean elements are NOT propagated as
  * two-body orbits. A native SGP4 consumer will use the validated records. */
 typedef struct {
+   char description[112],mode[28],status[24];
+   double uplink_hz,downlink_hz;
+} MapSatnogsTransmitter;
+typedef struct {
    guint64 norad_id; /* supports 6+ digit catalog IDs */
    char name[128], epoch[64];
    double mean_motion, eccentricity, inclination, raan, arg_perigee;
@@ -2877,6 +2887,7 @@ static void map_sat_alert_add(GtkButton *button,gpointer user) {
    (void)map_sat_alerts_tick(v);
 }
 
+static void map_satnogs_select(MapView *v);
 static gboolean map_sgp4_select_name(MapView *v,const char *query) {
    if(!query || !*query)return FALSE;
    char *end=NULL;
@@ -2901,6 +2912,7 @@ static gboolean map_sgp4_select_name(MapView *v,const char *query) {
    g_free(id);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
    map_sgp4_pass_refresh(v);
+   map_satnogs_select(v);
    return TRUE;
 }
 static void map_satellite_search_enter(GtkEntry *entry,gpointer user) {
@@ -2975,6 +2987,183 @@ static void map_satellite_picker_populate(MapView *v) {
         G_CALLBACK(map_satellite_picker_selected),v);
    gtk_entry_set_completion(GTK_ENTRY(v->satellite_search),completion);
    g_object_unref(completion);g_object_unref(store);
+}
+
+/* SatNOGS DB provides transmitter metadata, not operational certainty.
+ * The selected NORAD satellite is joined locally; no bulk scraping. */
+static gchar *map_satnogs_file(guint64 id,const char *suffix) {
+   gchar *name=g_strdup_printf("satnogs-tx-%"G_GUINT64_FORMAT"%s",id,suffix);
+   gchar *path=g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",name,NULL);
+   g_free(name);return path;
+}
+static GArray *map_satnogs_parse(const char *body) {
+   if(!body || strlen(body)>512*1024 || *body!='[')return NULL;
+   dict *d=json2dict(body);
+   if(!d)return NULL;
+   GArray *items=g_array_new(FALSE,FALSE,sizeof(MapSatnogsTransmitter));
+   for(guint i=0;i<128;i++) {
+      char key[96];
+      g_snprintf(key,sizeof(key),"[%u].uuid",i);
+      const char *uuid=dict_get(d,key,NULL);
+      if(!uuid)break;
+      MapSatnogsTransmitter tx={0};
+      g_snprintf(key,sizeof(key),"[%u].description",i);
+      g_strlcpy(tx.description,dict_get(d,key,"Transmitter"),sizeof(tx.description));
+      g_snprintf(key,sizeof(key),"[%u].mode",i);
+      g_strlcpy(tx.mode,dict_get(d,key,""),sizeof(tx.mode));
+      g_snprintf(key,sizeof(key),"[%u].status",i);
+      g_strlcpy(tx.status,dict_get(d,key,"unknown"),sizeof(tx.status));
+      g_snprintf(key,sizeof(key),"[%u].uplink_low",i);
+      tx.uplink_hz=dict_get_double(d,key,0.);
+      g_snprintf(key,sizeof(key),"[%u].downlink_low",i);
+      tx.downlink_hz=dict_get_double(d,key,0.);
+      if(!isfinite(tx.uplink_hz)||tx.uplink_hz<0.||tx.uplink_hz>1e12)tx.uplink_hz=0.;
+      if(!isfinite(tx.downlink_hz)||tx.downlink_hz<0.||tx.downlink_hz>1e12)tx.downlink_hz=0.;
+      g_array_append_val(items,tx);
+   }
+   dict_free(d);
+   return items;
+}
+static void map_satnogs_status_update(MapView *v) {
+   if(!GTK_IS_LABEL(v->satnogs_status))return;
+   GString *msg=g_string_new("SatNOGS DB · transmitter metadata (CC BY-SA 4.0)\n");
+   if(!v->satnogs_transmitters || v->satnogs_norad!=v->satellite_selected)
+      g_string_append(msg,"No cached transmitter data for this satellite.");
+   else if(!v->satnogs_transmitters->len)
+      g_string_append(msg,"No transmitter records in the current catalog.");
+   else {
+      const guint count=MIN(v->satnogs_transmitters->len,6u);
+      for(guint i=0;i<count;i++) {
+         const MapSatnogsTransmitter *tx=&g_array_index(
+              v->satnogs_transmitters,MapSatnogsTransmitter,i);
+         g_string_append_printf(msg,"%s [%s%s%s]\n",
+             tx->description,tx->status,tx->mode[0]?", ":"",tx->mode);
+         if(tx->uplink_hz>0.)g_string_append_printf(msg,
+             "  Up %.6f MHz",tx->uplink_hz/1e6);
+         if(tx->downlink_hz>0.)g_string_append_printf(msg,
+             "  Down %.6f MHz",tx->downlink_hz/1e6);
+         g_string_append_c(msg,'\n');
+      }
+      if(v->satnogs_transmitters->len>count)
+         g_string_append_printf(msg,"… %u more records\n",
+                                  v->satnogs_transmitters->len-count);
+   }
+   gtk_label_set_text(GTK_LABEL(v->satnogs_status),msg->str);
+   g_string_free(msg,TRUE);
+}
+static void map_satnogs_select(MapView *v) {
+   if(v->satnogs_norad==v->satellite_selected)return;
+   if(v->satnogs_transmitters)g_array_unref(v->satnogs_transmitters);
+   v->satnogs_transmitters=NULL;
+   v->satnogs_norad=v->satellite_selected;
+   v->satnogs_updated=0;v->satnogs_expires=0;
+   gchar *path=map_satnogs_file(v->satnogs_norad,".json");
+   gchar *body=NULL;
+   GStatBuf st={0};
+   if(!g_stat(path,&st) && st.st_size>0 && st.st_size<=512*1024 &&
+      (gint64)time(NULL)-st.st_mtime<7*86400 &&
+      g_file_get_contents(path,&body,NULL,NULL)) {
+      v->satnogs_transmitters=map_satnogs_parse(body);
+      if(v->satnogs_transmitters)v->satnogs_updated=st.st_mtime;
+   }
+   g_free(body);g_free(path);
+   path=map_satnogs_file(v->satnogs_norad,".expiry");body=NULL;
+   if(g_file_get_contents(path,&body,NULL,NULL)) {
+      char *end=NULL;
+      gint64 expires=g_ascii_strtoll(body,&end,10);
+      if(end!=body && !*end && expires>0 && expires<(gint64)time(NULL)+86400)
+         v->satnogs_expires=expires;
+   }
+   g_free(body);g_free(path);
+   map_satnogs_status_update(v);
+}
+static void map_satnogs_received(GObject *obj,GAsyncResult *result,gpointer user) {
+   (void)user;
+   MapView *v=&map_view;
+   guint64 *id=g_object_get_data(G_OBJECT(obj),"satnogs-id");
+   gchar *body=NULL,*err=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(obj),
+                                      result,&body,&err,&error);
+   v->satnogs_fetching=FALSE;
+   if(!v->satnogs_stopping && id && *id==v->satellite_selected && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(obj)) && body) {
+      GArray *items=map_satnogs_parse(body);
+      if(items) {
+         if(v->satnogs_transmitters)g_array_unref(v->satnogs_transmitters);
+         v->satnogs_transmitters=items;
+         v->satnogs_updated=(gint64)time(NULL);
+         gchar *path=map_satnogs_file(*id,".json");
+         (void)g_file_set_contents_full(path,body,-1,
+                 G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+         g_free(path);
+         /* 12 hours by default; honor shorter server max-age if present. */
+         guint ttl=12*3600;
+         path=map_satnogs_file(*id,".headers");
+         gchar *headers=NULL;
+         if(g_file_get_contents(path,&headers,NULL,NULL)) {
+            const char *cursor=headers,*last=NULL;
+            while((cursor=g_strstr_len(cursor,-1,"max-age="))) {
+               last=cursor+8;cursor+=8;
+            }
+            if(last) {
+               char *end=NULL;
+               guint64 age=g_ascii_strtoull(last,&end,10);
+               if(end!=last && age>=3600 && age<ttl)ttl=(guint)age;
+            }
+         }
+         g_free(headers);g_free(path);
+         v->satnogs_expires=v->satnogs_updated+ttl;
+         path=map_satnogs_file(*id,".expiry");
+         gchar *text=g_strdup_printf("%"G_GINT64_FORMAT,v->satnogs_expires);
+         (void)g_file_set_contents_full(path,text,-1,
+                 G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+         g_free(text);g_free(path);
+         map_satnogs_status_update(v);
+      }
+   }
+   g_free(body);g_free(err);g_clear_error(&error);
+}
+static gboolean map_satnogs_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(v->satnogs_stopping || v->satnogs_fetching ||
+      !v->layer_visible[MAP_SATELLITES] || !v->satellite_selected)return G_SOURCE_CONTINUE;
+   map_satnogs_select(v);
+   const gint64 now=(gint64)time(NULL);
+   if((v->satnogs_attempt && now-v->satnogs_attempt<1800) ||
+      (v->satnogs_expires && now<v->satnogs_expires) ||
+      !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   gchar *url=g_strdup_printf(
+      "https://db.satnogs.org/api/transmitters/?format=json&satellite__norad_cat_id=%"G_GUINT64_FORMAT,
+      v->satellite_selected);
+   gchar *header=map_satnogs_file(v->satellite_selected,".headers");
+   gchar *dir=g_path_get_dirname(header);
+   if(g_mkdir_with_parents(dir,0700)!=0) {
+      g_free(dir);g_free(header);g_free(url);
+      return G_SOURCE_CONTINUE;
+   }
+   g_free(dir);
+   const char *const argv[]={"curl","--fail","--silent","--show-error",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","25","--max-filesize","524288",
+      "--dump-header",header,
+      "--header","User-Agent: RustyRig/1.2.1 (https://github.com/PripyatAutomations/rustyrig-client)",
+      url,NULL};
+   GError *error=NULL;
+   GSubprocess *proc=g_subprocess_newv(argv,
+       G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   v->satnogs_attempt=now;
+   if(proc) {
+      guint64 *id=g_new(guint64,1);*id=v->satellite_selected;
+      g_object_set_data_full(G_OBJECT(proc),"satnogs-id",id,g_free);
+      v->satnogs_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(proc,NULL,NULL,map_satnogs_received,NULL);
+      g_object_unref(proc);
+   }
+   g_clear_error(&error);
+   g_free(url);g_free(header);
+   return G_SOURCE_CONTINUE;
 }
 
 /* Visible satellites are an explicit set, independent of the one tracked
@@ -9215,6 +9404,7 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
    if(id==MAP_PSKREPORTER && !previous && map_view.layer_visible[id])
       (void)map_psk_refresh(NULL);
    if(id==MAP_SATELLITES && !previous && map_view.layer_visible[id]) {
+      (void)map_satnogs_refresh(NULL);
       (void)map_tle_refresh(NULL);
       (void)map_iss_refresh(NULL);
    }
@@ -9698,6 +9888,15 @@ static void map_layers_rebuild(MapView *v) {
          g_signal_connect(visible,"clicked",
                           G_CALLBACK(map_sat_visible_choose),v);
          gtk_box_pack_start(GTK_BOX(group),visible,FALSE,FALSE,1);
+         v->satnogs_status=gtk_label_new(NULL);
+         gtk_label_set_xalign(GTK_LABEL(v->satnogs_status),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(v->satnogs_status),TRUE);
+         gtk_widget_set_tooltip_text(v->satnogs_status,
+            "SatNOGS community transmitters. Active catalog status is not "
+            "proof a satellite was recently heard.");
+         gtk_box_pack_start(GTK_BOX(group),v->satnogs_status,FALSE,FALSE,4);
+         map_satnogs_select(v);
+         map_satnogs_status_update(v);
          v->satellite_pass_status=gtk_label_new(NULL);
          gtk_label_set_line_wrap(GTK_LABEL(v->satellite_pass_status),TRUE);
          gtk_label_set_xalign(GTK_LABEL(v->satellite_pass_status),0.);
@@ -9867,6 +10066,8 @@ void rr_gtk_map_init(void) {
    }
    v->tle_timer=g_timeout_add_seconds(300,map_tle_refresh,NULL);
    v->satellite_pass_tick=g_timeout_add_seconds(120,map_sgp4_pass_refresh,v);
+   v->satnogs_timer=g_timeout_add_seconds(300,map_satnogs_refresh,NULL);
+   (void)map_satnogs_refresh(NULL);
    v->satellite_alert_tick=g_timeout_add_seconds(30,map_sat_alerts_tick,v);
    (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
@@ -11022,6 +11223,10 @@ void rr_gtk_map_shutdown(void) {
    v->tle_stopping=TRUE;
    if(v->tle_timer)g_source_remove(v->tle_timer);
    if(v->satellite_pass_tick)g_source_remove(v->satellite_pass_tick);
+   v->satnogs_stopping=TRUE;
+   if(v->satnogs_timer)g_source_remove(v->satnogs_timer);
+   if(v->satnogs_transmitters)g_array_unref(v->satnogs_transmitters);
+   v->satnogs_transmitters=NULL;
    if(v->satellite_alert_tick)g_source_remove(v->satellite_alert_tick);
    if(v->satellite_alerts)g_array_unref(v->satellite_alerts);
    v->satellite_alerts=NULL;
