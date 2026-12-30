@@ -236,45 +236,61 @@ static inline gboolean rr_watch_subdivision_match(const char *call, const char *
    g_mutex_unlock(&lock);
    return match;
 }
-static inline gboolean rr_watch_geo_match(const char *type, const char *pattern, const char *call) {
-   if (!g_ascii_strcasecmp(type, "State / Province")) {
-      return rr_watch_subdivision_match(call, pattern);
+static inline gboolean rr_watch_pattern_matches(const char *value, const char *pattern, const char *method, GRegex *regex) {
+   if (!value || !pattern) return FALSE;
+   if (!g_ascii_strcasecmp(method, "Regex"))
+      return regex && g_regex_match(regex, value, 0, NULL);
+   if (!g_ascii_strcasecmp(method, "Wildcard")) {
+      char *upper = g_ascii_strup(pattern, -1), *candidate = g_ascii_strup(value, -1);
+      gboolean matched = g_pattern_match_simple(upper, candidate);
+      g_free(upper);
+      g_free(candidate);
+      return matched;
    }
+   return !g_ascii_strcasecmp(value, pattern);
+}
+static inline gboolean rr_watch_geo_match(const char *type, const char *pattern, const char *call,
+                                          const char *method, GRegex *regex) {
+   if (!g_ascii_strcasecmp(type, "State / Province"))
+      return !g_ascii_strcasecmp(method, "Exact") && rr_watch_subdivision_match(call, pattern);
    const rr_watch_region_t *r = rr_watch_region(call);
-   if (!r) {
-      return FALSE;
-   }
-   if (!g_ascii_strcasecmp(type, "Country")) {
-      return !g_ascii_strcasecmp(pattern, r->country) || !g_ascii_strcasecmp(pattern, r->entity);
-   }
-   if (!g_ascii_strcasecmp(type, "Continent")) {
-      return !g_ascii_strcasecmp(pattern, r->continent);
-   }
-   if (!g_ascii_strcasecmp(type, "CQ zone")) {
-      return r->cq && r->cq == rr_watch_zone(pattern, 40);
-   }
-   if (!g_ascii_strcasecmp(type, "ITU zone")) {
-      return r->itu && r->itu == rr_watch_zone(pattern, 90);
+   if (!r) return FALSE;
+   if (!g_ascii_strcasecmp(type, "Country"))
+      return rr_watch_pattern_matches(r->country, pattern, method, regex) ||
+             rr_watch_pattern_matches(r->entity, pattern, method, regex);
+   if (!g_ascii_strcasecmp(type, "Continent"))
+      return rr_watch_pattern_matches(r->continent, pattern, method, regex);
+   if (!g_ascii_strcasecmp(type, "CQ zone") || !g_ascii_strcasecmp(type, "ITU zone")) {
+      unsigned zone = !g_ascii_strcasecmp(type, "CQ zone") ? r->cq : r->itu;
+      if (!zone) return FALSE;
+      char value[8];
+      g_snprintf(value, sizeof(value), "%u", zone);
+      return rr_watch_pattern_matches(value, pattern, method, regex);
    }
    return FALSE;
 }
 static inline char *rr_watch_match(const char *text, const char *pattern, const char *type, gboolean cq_only) {
-   if (!text || !pattern || !*pattern || strlen(pattern) > 256) {
-      return NULL;
+   if (!text || !pattern || !*pattern || strlen(pattern) > 256) return NULL;
+   /* Older rules have one value; new geo/grid rules store "Category|Method". */
+   char **parts = g_strsplit(type ? type : "Exact", "|", 2);
+   const char *category = parts[0], *method = parts[1] ? parts[1] : "Exact";
+   if (!parts[1] && (!g_ascii_strcasecmp(category, "Regex") || !g_ascii_strcasecmp(category, "Wildcard"))) {
+      method = category;
+      category = "Callsign";
+   } else if (!parts[1] && !g_ascii_strcasecmp(category, "Exact")) {
+      category = "Callsign";
    }
-   char **tokens = g_strsplit_set(text, " \t\r\n,;:<>!?()[]", -1);
-   gboolean re = type && !g_ascii_strcasecmp(type, "Regex");
-   gboolean glob = type && !g_ascii_strcasecmp(type, "Wildcard");
-   gboolean grid = type && !g_ascii_strcasecmp(type, "Grid");
-   gboolean geo = type && (!g_ascii_strcasecmp(type, "Country") || !g_ascii_strcasecmp(type, "Continent") || !g_ascii_strcasecmp(type, "CQ zone") ||
-                           !g_ascii_strcasecmp(type, "ITU zone") || !g_ascii_strcasecmp(type, "State / Province"));
+   gboolean grid = !g_ascii_strcasecmp(category, "Grid");
+   gboolean geo = !g_ascii_strcasecmp(category, "Country") || !g_ascii_strcasecmp(category, "Continent") ||
+                  !g_ascii_strcasecmp(category, "CQ zone") || !g_ascii_strcasecmp(category, "ITU zone") ||
+                  !g_ascii_strcasecmp(category, "State / Province");
+   gboolean re = !g_ascii_strcasecmp(method, "Regex");
    GRegex *regex = re ? rr_watch_regex(pattern) : NULL;
-   char *upper = g_ascii_strup(pattern, -1), *result = NULL, *caller = NULL;
+   char **tokens = g_strsplit_set(text, " \\t\\r\\n,;:<>!?()[]", -1);
+   char *result = NULL, *caller = NULL;
    gboolean cq = FALSE;
    for (unsigned i = 0; tokens[i]; i++) {
-      if (!*tokens[i]) {
-         continue;
-      }
+      if (!*tokens[i]) continue;
       char *call = g_ascii_strup(tokens[i], -1);
       if (!strcmp(call, "CQ")) {
          cq = TRUE;
@@ -282,7 +298,8 @@ static inline char *rr_watch_match(const char *text, const char *pattern, const 
          g_free(call);
          continue;
       }
-      if (grid && rr_watch_is_grid(call) && caller && g_str_has_prefix(call, upper)) {
+      if (grid && rr_watch_is_grid(call) && caller &&
+          rr_watch_pattern_matches(call, pattern, method, regex)) {
          result = g_strdup(caller);
          g_free(call);
          break;
@@ -291,21 +308,15 @@ static inline char *rr_watch_match(const char *text, const char *pattern, const 
       for (const char *p = call; *p; p++) {
          digit |= g_ascii_isdigit(*p);
          letter |= g_ascii_isalpha(*p);
-         if (!g_ascii_isalnum(*p) && *p != '/') {
-            valid = FALSE;
-         }
+         if (!g_ascii_isalnum(*p) && *p != '/') valid = FALSE;
       }
       if (valid && digit && letter && !rr_watch_is_grid(call) && (!cq_only || cq)) {
          if (grid) {
-            if (!caller) {
-               caller = g_strdup(call);
-            }
+            if (!caller) caller = g_strdup(call);
          } else {
-            gboolean match = re     ? (regex && g_regex_match(regex, call, 0, NULL))
-                             : glob ? g_pattern_match_simple(upper, call)
-                             : geo  ? rr_watch_geo_match(type, pattern, call)
-                                    : !strcmp(upper, call);
-            if (match) {
+            gboolean matched = geo ? rr_watch_geo_match(category, pattern, call, method, regex) :
+                                   rr_watch_pattern_matches(call, pattern, method, regex);
+            if (matched) {
                result = call;
                break;
             }
@@ -317,12 +328,10 @@ static inline char *rr_watch_match(const char *text, const char *pattern, const 
       }
       g_free(call);
    }
-   if (regex) {
-      g_regex_unref(regex);
-   }
+   if (regex) g_regex_unref(regex);
    g_free(caller);
-   g_free(upper);
    g_strfreev(tokens);
+   g_strfreev(parts);
    return result;
 }
 
