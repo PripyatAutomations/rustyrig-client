@@ -58,7 +58,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_EONET, MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
@@ -72,7 +72,7 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Sea surface temperature (NOAA CoastWatch)", "Sea temperature stations (NOAA NDBC)",
    "Land air temperature (GFS field + METAR stations)", "Weather condition icons (METAR)",
    "METAR wind directions", "METAR station temperatures",
-   "POTA activators (Parks on the Air)", "Weather Underground PWS"
+   "POTA activators (Parks on the Air)", "Weather Underground PWS", "NASA natural events (EONET)"
 };
 /* Missing data-source integrations are never presented as working overlays. */
 
@@ -108,7 +108,7 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
-          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER; /* WU awaits validated fetch adapter */
+          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER || id==MAP_EONET; /* WU awaits validated fetch adapter */
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -129,6 +129,7 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_REPEATERS: return 1440;
    case MAP_POTA: return 5;
    case MAP_WUNDERGROUND: return 10;
+   case MAP_EONET: return 60;
    case MAP_SATELLITES: return 1; /* live ISS position; not TLE polling */
    default: return 0; /* computed locally or event-driven */
    }
@@ -148,6 +149,7 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_REPEATERS: return 60;
    case MAP_POTA: return 5;
    case MAP_WUNDERGROUND: return 10;
+   case MAP_EONET: return 60;
    case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
@@ -155,6 +157,10 @@ static guint map_layer_refresh_floor(guint id) {
    default: return 0;
    }
 }
+typedef struct {
+   char id[64], title[160], category[40];
+   double lat,lon;
+} MapEonetPoint;
 typedef struct {
    char uuid[40], grid[9], name[128], callsign[32], note[1024], mode[32], source[128];
    guint64 frequency_hz;
@@ -235,6 +241,10 @@ typedef struct {
    guint quakes_timer;
    gboolean quakes_fetching,quakes_stopping;
    GtkWidget *quakes_status,*pota_status;
+   GArray *eonet_points;
+   gint64 eonet_updated,eonet_attempt,eonet_valid_until;
+   guint eonet_timer;
+   gboolean eonet_fetching,eonet_stopping;
    GArray *sea_points;
    gint64 sea_points_updated,sea_points_attempt;
    guint sea_points_tick;
@@ -4820,6 +4830,211 @@ static void map_quakes_load_cache(void) {
    g_object_unref(task);
 }
 
+/* EONET supplies event locations, not precise eyewitness positions.
+ * Only draw supplied Point geometries; polygon centroids are not invented. */
+#define MAP_EONET_URL "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=14&limit=300"
+static gchar *map_eonet_cache_file(const char *suffix) {
+   gchar *name=g_strdup_printf("eonet-events%s",suffix);
+   gchar *path=g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",name,NULL);
+   g_free(name);return path;
+}
+static GArray *map_eonet_parse(const char *body) {
+   if(!body || strlen(body)>4u*1024u*1024u)return NULL;
+   dict *d=json2dict(body);
+   if(!d || dict_get_type(d,"events[0].id")==VAL_END) {
+      if(d)dict_free(d);
+      return NULL;
+   }
+   GArray *points=g_array_new(FALSE,FALSE,sizeof(MapEonetPoint));
+   for(guint i=0;i<300;i++) {
+      char key[120];
+      g_snprintf(key,sizeof(key),"events[%u].id",i);
+      const char *id=dict_get(d,key,NULL);
+      if(!id)break;
+      MapEonetPoint point={0};
+      g_strlcpy(point.id,id,sizeof(point.id));
+      g_snprintf(key,sizeof(key),"events[%u].title",i);
+      g_strlcpy(point.title,dict_get(d,key,"Natural event"),sizeof(point.title));
+      g_snprintf(key,sizeof(key),"events[%u].categories[0].id",i);
+      g_strlcpy(point.category,dict_get(d,key,"other"),sizeof(point.category));
+      gboolean located=FALSE;
+      for(guint j=0;j<32;j++) {
+         g_snprintf(key,sizeof(key),"events[%u].geometry[%u].type",i,j);
+         const char *type=dict_get(d,key,NULL);
+         if(!type)break;
+         if(strcmp(type,"Point"))continue;
+         g_snprintf(key,sizeof(key),"events[%u].geometry[%u].coordinates[0]",i,j);
+         double lon=dict_get_double(d,key,NAN);
+         g_snprintf(key,sizeof(key),"events[%u].geometry[%u].coordinates[1]",i,j);
+         double lat=dict_get_double(d,key,NAN);
+         if(!isfinite(lon)||!isfinite(lat)||fabs(lon)>180.||fabs(lat)>90.)continue;
+         point.lon=lon;point.lat=lat;located=TRUE;
+      }
+      if(located)g_array_append_val(points,point);
+   }
+   dict_free(d);
+   return points;
+}
+static void map_eonet_receive(GObject *object,GAsyncResult *result,gpointer user) {
+   (void)user;
+   MapView *v=&map_view;
+   gchar *body=NULL,*errors=NULL;
+   GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object),
+                                                  result,&body,&errors,&error);
+   v->eonet_fetching=FALSE;
+   if(ok && !v->eonet_stopping && g_subprocess_get_successful(G_SUBPROCESS(object)) && body) {
+      GArray *parsed=map_eonet_parse(body);
+      if(parsed) {
+         if(v->eonet_points)g_array_unref(v->eonet_points);
+         v->eonet_points=parsed;
+         const gint64 now=(gint64)time(NULL);
+         v->eonet_updated=now;
+         gchar *path=map_eonet_cache_file(".json");
+         gchar *dir=g_path_get_dirname(path);
+         if(!g_mkdir_with_parents(dir,0700))
+            (void)g_file_set_contents_full(path,body,-1,G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+         g_free(dir);g_free(path);
+         /* Honor HTTP max-age when supplied, otherwise one-hour fallback.
+          * Upstream content remains usable offline for up to 48 hours. */
+         guint ttl=3600;
+         gchar *headers_path=map_eonet_cache_file(".headers"),*headers=NULL;
+         if(g_file_get_contents(headers_path,&headers,NULL,NULL)) {
+            const char *scan=headers,*found=NULL;
+            while((scan=g_strstr_len(scan,-1,"max-age="))) {
+               found=scan+8;scan+=8;
+            }
+            if(found) {
+               char *end=NULL;
+               guint64 seconds=g_ascii_strtoull(found,&end,10);
+               if(end!=found && seconds>=900 && seconds<=86400)ttl=(guint)seconds;
+            }
+         }
+         g_free(headers);g_free(headers_path);
+         v->eonet_valid_until=now+ttl;
+         gchar *expiry=map_eonet_cache_file(".expiry");
+         gchar *date=g_strdup_printf("%"G_GINT64_FORMAT,v->eonet_valid_until);
+         (void)g_file_set_contents_full(expiry,date,-1,G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+         g_free(date);g_free(expiry);
+         if(v->canvas)gtk_widget_queue_draw(v->canvas);
+      }
+   } else if(!v->eonet_stopping)
+      g_debug("map: EONET request failed: %s",error?error->message:errors?errors:"empty");
+   g_free(body);g_free(errors);g_clear_error(&error);
+}
+static gboolean map_eonet_refresh(gpointer user) {
+   (void)user;
+   MapView *v=&map_view;
+   gint64 now=(gint64)time(NULL);
+   if(v->eonet_stopping||v->eonet_fetching||!v->layer_visible[MAP_EONET]||
+      (v->eonet_valid_until && now<v->eonet_valid_until)||
+      (v->eonet_attempt && now-v->eonet_attempt<900)||
+      !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   gchar *header=map_eonet_cache_file(".headers");
+   const char *const args[]={"curl","--fail","--silent","--show-error",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","25","--max-filesize","4194304",
+      "--dump-header",header,
+      "--header","User-Agent: RustyRig/1.2.1 (https://github.com/PripyatAutomations/rustyrig-client)",
+      MAP_EONET_URL,NULL};
+   GError *error=NULL;
+   GSubprocess *p=g_subprocess_newv(args,
+     G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   v->eonet_attempt=now;
+   if(p) {
+      v->eonet_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(p,NULL,NULL,map_eonet_receive,NULL);
+      g_object_unref(p);
+   }
+   g_clear_error(&error);g_free(header);
+   return G_SOURCE_CONTINUE;
+}
+static void map_eonet_load_cache(MapView *v) {
+   gchar *path=map_eonet_cache_file(".json"),*body=NULL;
+   GStatBuf st={0};
+   if(!g_stat(path,&st) && (gint64)time(NULL)-st.st_mtime<172800 &&
+      st.st_size>0 && st.st_size<=4*1024*1024 &&
+      g_file_get_contents(path,&body,NULL,NULL)) {
+      v->eonet_points=map_eonet_parse(body);
+      if(v->eonet_points)v->eonet_updated=st.st_mtime;
+   }
+   g_free(body);g_free(path);
+   path=map_eonet_cache_file(".expiry");
+   if(g_file_get_contents(path,&body,NULL,NULL)) {
+      char *end=NULL;
+      gint64 expiry=g_ascii_strtoll(body,&end,10);
+      if(end!=body && !*end && expiry>0 && expiry<(gint64)time(NULL)+86400)
+         v->eonet_valid_until=expiry;
+   }
+   g_free(body);g_free(path);
+}
+static void map_eonet_draw(MapView *v,cairo_t *cr,int w,int h) {
+   if(!v->eonet_points || (gint64)time(NULL)-v->eonet_updated>=172800)return;
+   const gint spacing=v->zoom<2.?60:v->zoom<5.?36:20;
+   GHashTable *occupied=g_hash_table_new(g_direct_hash,g_direct_equal);
+   cairo_save(cr);
+   for(guint i=0;i<v->eonet_points->len;i++) {
+      MapEonetPoint *p=&g_array_index(v->eonet_points,MapEonetPoint,i);
+      double x,y;project(v,p->lon,p->lat,w,h,&x,&y);
+      if(x<0.||x>=w||y<0.||y>=h)continue;
+      guint col=(guint)x/spacing,row=(guint)y/spacing;
+      gpointer key=GUINT_TO_POINTER(1+row*65536+col);
+      if(g_hash_table_contains(occupied,key))continue;
+      g_hash_table_add(occupied,key);
+      const char *label="!";
+      GdkRGBA color=map_rgb(.87,.71,.31);
+      if(!strcmp(p->category,"wildfires")){label="F";color=map_rgb(.96,.37,.19);}
+      else if(!strcmp(p->category,"volcanoes")){label="V";color=map_rgb(.93,.48,.20);}
+      else if(!strcmp(p->category,"severeStorms")){label="S";color=map_rgb(.32,.70,.95);}
+      else if(!strcmp(p->category,"dustHaze")){label="D";color=map_rgb(.86,.75,.48);}
+      const double r=MAX(7.,8.*map_marker_draw_scale(v));
+      cairo_new_path(cr);
+      cairo_move_to(cr,x-r,y-r);
+      cairo_line_to(cr,x+r*.5,y-r);
+      cairo_line_to(cr,x+r,y-r*.5);
+      cairo_line_to(cr,x+r,y+r);
+      cairo_line_to(cr,x-r,y+r);
+      cairo_close_path(cr);
+      map_source(cr,color,.9);cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,.07,.12,.19,.95);
+      cairo_set_line_width(cr,1.);cairo_stroke(cr);
+      cairo_set_source_rgba(cr,.05,.09,.15,.98);
+      cairo_set_font_size(cr,map_label_font(v,10.));
+      cairo_move_to(cr,x-r*.4,y+r*.4);cairo_show_text(cr,label);
+   }
+   g_hash_table_unref(occupied);
+   cairo_restore(cr);
+}
+static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(event->button!=GDK_BUTTON_SECONDARY ||
+      !v->layer_visible[MAP_EONET] || !v->eonet_points)return FALSE;
+   const int w=gtk_widget_get_allocated_width(widget),h=gtk_widget_get_allocated_height(widget);
+   MapEonetPoint *closest=NULL;
+   double distance=225.;
+   for(guint i=0;i<v->eonet_points->len;i++) {
+      MapEonetPoint *p=&g_array_index(v->eonet_points,MapEonetPoint,i);
+      double x,y;project(v,p->lon,p->lat,w,h,&x,&y);
+      double dx=x-event->x,dy=y-event->y;
+      if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
+      double d=dx*dx+dy*dy;
+      if(d<distance){distance=d;closest=p;}
+   }
+   if(!closest)return FALSE;
+   GtkWidget *menu=gtk_menu_new();
+   GtkWidget *item=gtk_menu_item_new_with_label(closest->title);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   item=gtk_menu_item_new_with_label(closest->category);
+   gtk_widget_set_sensitive(item,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
+
 /* Grid decodes are AREA estimates, not point fixes. Jitter their drawing
  * locations deterministically within the reported Maidenhead cell so two
  * callsigns in FN20 don't obscure one another. APRS fixes remain exact.
@@ -5020,6 +5235,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_SEA_TEMP_POINTS) map_sea_points_draw(v,cr,w,h);
    if (v->active_layer == MAP_LAND_TEMP) map_land_temperature_draw(v,cr,w,h);
    if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
+   if (v->active_layer == MAP_EONET) map_eonet_draw(v,cr,w,h);
    if (v->active_layer == MAP_POTA) map_pota_draw(v,cr,w,h);
    if (v->active_layer == MAP_PSKREPORTER) map_psk_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
@@ -8773,6 +8989,7 @@ static void map_layers_load(MapView *v) {
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
+         i!=MAP_EONET &&
          i!=MAP_SEA_TEMP_GRADIENT && i!=MAP_SEA_TEMP_POINTS &&
          i!=MAP_LAND_TEMP && i!=MAP_WEATHER_ICONS &&
          i!=MAP_ANTIPODE && i!=MAP_POTA && map_layer_ready(i);
@@ -8967,6 +9184,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_sea_points_refresh(NULL);
    if(id==MAP_USGS_QUAKES && !previous && map_view.layer_visible[id])
       (void)map_quakes_refresh(NULL);
+   if(id==MAP_EONET && !previous && map_view.layer_visible[id])
+      (void)map_eonet_refresh(NULL);
    if(id==MAP_POTA && !previous && map_view.layer_visible[id])
       (void)map_pota_refresh(NULL);
    if(id==MAP_PSKREPORTER && !previous && map_view.layer_visible[id])
@@ -9206,6 +9425,16 @@ static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
                m->newest_observed_at=q->origin_utc;
          }
       }
+      break;
+   case MAP_EONET:
+      m->source="NASA EONET · natural events";
+      m->url="https://eonet.gsfc.nasa.gov/api/v3/events";
+      m->retrieved_at=v->eonet_updated;
+      m->last_attempt_at=v->eonet_attempt;
+      m->has_data=v->eonet_points!=NULL;
+      m->fetching=v->eonet_fetching;
+      m->stale_after_seconds=172800;
+      if(v->eonet_points)m->records=v->eonet_points->len;
       break;
    case MAP_SATELLITES:
       m->source="CelesTrak · GP OMM/CSV (orbital epochs)";
@@ -9628,6 +9857,9 @@ void rr_gtk_map_init(void) {
    v->pota_timer=g_timeout_add_seconds(60,map_pota_refresh,NULL);
    (void)map_pota_refresh(NULL);
    map_quakes_load_cache();
+   map_eonet_load_cache(v);
+   v->eonet_timer=g_timeout_add_seconds(60,map_eonet_refresh,NULL);
+   (void)map_eonet_refresh(NULL);
    v->quakes_timer=g_timeout_add_seconds(60,map_quakes_refresh,NULL);
    (void)map_quakes_refresh(NULL);
    for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++)map_wms_load_cache(v,i);
@@ -10519,6 +10751,7 @@ void rr_gtk_map_show(void) {
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_eonet_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_pota_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(press), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_spot_details), NULL);
@@ -10698,6 +10931,10 @@ void rr_gtk_map_shutdown(void) {
    v->pota_stopping=TRUE;
    if(v->pota_timer){g_source_remove(v->pota_timer);v->pota_timer=0;}
    rr_map_pota_free(v->pota_snapshot);v->pota_snapshot=NULL;
+   v->eonet_stopping=TRUE;
+   if(v->eonet_timer)g_source_remove(v->eonet_timer);
+   if(v->eonet_points)g_array_unref(v->eonet_points);
+   v->eonet_points=NULL;
    v->quakes_stopping=TRUE;
    if(v->quakes_timer){g_source_remove(v->quakes_timer);v->quakes_timer=0;}
    rr_map_quakes_free(v->quakes_snapshot);
