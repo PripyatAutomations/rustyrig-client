@@ -6250,14 +6250,16 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                      for(guint j=0;j<spot_positions->len;j++) {
                         const MapPathPoint *spot=&g_array_index(
                              spot_positions,MapPathPoint,j);
-                        const double sx=spot->x+round((cx-spot->x)/period)*period;
+                        const double sx=period>0.?
+                           spot->x+round((cx-spot->x)/period)*period:spot->x;
                         const double near_x=MAX(box.x-sx,MAX(0.,sx-(box.x+box.width)));
                         const double near_y=MAX(box.y-spot->y,MAX(0.,spot->y-(box.y+box.height)));
                         if(hypot(near_x,near_y)<18.)penalty+=800.;
                      }
                      /* Score the current spot as well, and avoid placing
                       * labels too close to the map edge. */
-                     const double spotx=x1+round((cx-x1)/period)*period;
+                     const double spotx=period>0.?
+                        x1+round((cx-x1)/period)*period:x1;
                      if(spotx>=box.x-16. && spotx<=box.x+box.width+16. &&
                         y1>=box.y-16. && y1<=box.y+box.height+16.)
                         penalty+=1000.;
