@@ -1035,33 +1035,71 @@ skip_preview:;
          continue;
       }
       if (b->timer) {
-         /* Show the schedule in existing free space; details stay in Properties. */
-         char summary[64];
-         if (b->timer_mode == 3) {
-            guint seconds = b->timer_seconds_of_day;
-            g_snprintf(summary, sizeof(summary), "%02u:%02u:%02u daily",
-                       seconds / 3600u, (seconds / 60u) % 60u, seconds % 60u);
-         } else if (b->timer_mode >= 4) {
-            g_snprintf(summary, sizeof(summary), "%s twilight",
-                       b->timer_on_event >= 2 ? "RF greyline" : "Civil");
-         } else if (b->timer_ms >= 60000u) {
-            g_snprintf(summary, sizeof(summary), "%g min", b->timer_ms / 60000.);
+         /* Keep mode-specific configuration on the face itself. The
+          * existing Properties dialog remains the only edit surface.
+          * Solar's three sockets occupy the upper half of the node,
+          * leaving the bottom for threshold, offsets and location. */
+         GString *summary=g_string_new(NULL);
+         const gboolean solar=b->timer_mode>=4;
+         if (b->timer_mode<=2) {
+            const guint ms=b->timer_ms;
+            g_string_append_printf(summary,"Interval: %ud %02u:%02u:%02u.%03u",
+               ms/86400000u,(ms/3600000u)%24u,
+               (ms/60000u)%60u,(ms/1000u)%60u,ms%1000u);
+         } else if (b->timer_mode==3) {
+            const guint sod=b->timer_seconds_of_day;
+            g_string_append_printf(summary,"Daily: %02u:%02u:%02u (local)",
+               sod/3600u,(sod/60u)%60u,sod%60u);
          } else {
-            g_snprintf(summary, sizeof(summary), "%g sec", b->timer_ms / 1000.);
+            g_string_append_printf(summary,"Threshold: %s (%s)",
+               b->timer_on_event>=2 ? "RF greyline" : "Civil",
+               b->timer_on_event>=2 ? "-3 deg" : "-6 deg");
+            g_string_append_printf(summary,"\\nDusk offset: %+g min",
+               b->timer_on_offset_seconds/60.);
+            g_string_append_printf(summary,"\\nDawn offset: %+g min",
+               b->timer_off_offset_seconds/60.);
+            if (b->timer_location_set)
+               g_string_append_printf(summary,"\\nLocation: %.4f, %.4f",
+                                      b->timer_latitude,b->timer_longitude);
+            else
+               g_string_append(summary,"\\nLocation: not configured");
+         }
+         /* Duration is a held-high countdown rather than a configurable
+          * event/CV pulse. For the remaining modes only timed CV uses the
+          * pulse width; EVENT and held CV intentionally omit it. */
+         if (b->timer_mode==0) {
+            g_string_append(summary,"\\nOutput: HIGH until timeout");
+         } else {
+            const char *output=b->timer_output_mode==0 ? "EVENT" :
+                               b->timer_output_mode==1 ? "Timed CV" : "Held CV";
+            g_string_append_printf(summary,"\\nOutput: %s",output);
+            if(b->timer_output_mode==1)
+               g_string_append_printf(summary,"\\nPulse: %g sec",
+                                      b->timer_pulse_ms/1000.);
          }
          cairo_save(cr);
-         PangoLayout *layout = pango_cairo_create_layout(cr);
-         PangoFontDescription *font = pango_font_description_from_string("Sans 9");
-         pango_layout_set_font_description(layout, font);
-         pango_layout_set_text(layout, summary, -1);
-         pango_layout_set_width(layout, (int)((RR_GTK_GRAPH_NODE_W - 58.) * PANGO_SCALE));
-         pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-         cairo_set_source_rgb(cr, .75, .83, .89);
-         cairo_move_to(cr, b->x + 18., b->y + RR_GTK_GRAPH_NODE_H - 23.);
-         pango_cairo_show_layout(cr, layout);
+         PangoLayout *layout=pango_cairo_create_layout(cr);
+         PangoFontDescription *font=pango_font_description_from_string("Sans 8");
+         pango_layout_set_font_description(layout,font);
+         pango_layout_set_text(layout,summary->str,-1);
+         pango_layout_set_width(layout,
+            (int)((RR_GTK_GRAPH_NODE_W-36.)*PANGO_SCALE));
+         pango_layout_set_alignment(layout,PANGO_ALIGN_LEFT);
+         pango_layout_set_wrap(layout,PANGO_WRAP_WORD_CHAR);
+         pango_layout_set_ellipsize(layout,PANGO_ELLIPSIZE_END);
+         const double y=b->y+(solar?93.:97.);
+         pango_layout_set_height(layout,
+            -(solar?6:3));
+         cairo_rectangle(cr,b->x+17.,y,
+                         RR_GTK_GRAPH_NODE_W-34.,
+                         b->y+RR_GTK_GRAPH_NODE_H-8.-y);
+         cairo_clip(cr);
+         cairo_set_source_rgb(cr,.77,.86,.92);
+         cairo_move_to(cr,b->x+18.,y);
+         pango_cairo_show_layout(cr,layout);
          pango_font_description_free(font);
          g_object_unref(layout);
+         g_string_free(summary,TRUE);
          cairo_restore(cr);
       }
       if (b->timer && b->timer_mode >= 4) {
