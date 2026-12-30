@@ -27,6 +27,7 @@
 #include <librustyaxe/config.h>
 #include <librustyaxe/core.h>
 #include "gtk.profile.h"
+#include "gtk.audio-routing.h"
 #include "gtk.tuning-group.h"
 #include "gtk.waterfall.geometry.h"
 
@@ -1178,6 +1179,20 @@ static void af_fullscreen_menu_activate(GtkMenuItem *item, gpointer data) {
    af_fullscreen_toggle((spectrum_panel_t *)data);
 }
 
+/* Navigate after the menu grab is released. Copy the stable graph ID
+ * rather than retaining a pointer into the waterfall's mutable state. */
+static gboolean af_show_graph_idle(gpointer user) {
+   const char *id=user;
+   if(!id || !*id || !gtk_audio_graph_focus_block(id))
+      gtk_audio_graph_present();
+   return G_SOURCE_REMOVE;
+}
+static void af_show_graph_activate(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"rr-af-graph-id");
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,af_show_graph_idle,
+                   g_strdup(id?id:""),g_free);
+}
 static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer data) {
    (void)widget;
 
@@ -1186,6 +1201,17 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
    }
    spectrum_panel_t *p = data;
    GtkWidget *menu = gtk_menu_new();
+   /* A graph-backed AF view can navigate directly to its PCM block.
+    * Ordinary mixed-source AF viewers open the graph without claiming
+    * a graph node that does not exist. */
+   GtkWidget *graph=gtk_menu_item_new_with_label("Show in graph");
+   const char *graph_id=(p->graph_owned || p->source_mode=='S') &&
+                        p->source_id[0] ? p->source_id : "";
+   g_object_set_data_full(G_OBJECT(graph),"rr-af-graph-id",
+                          g_strdup(graph_id),g_free);
+   g_signal_connect(graph,"activate",G_CALLBACK(af_show_graph_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),graph);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
    gtk_tuning_group_menu_append(menu, p->member);
    GtkWidget *palette_item = gtk_menu_item_new_with_label("Color palette");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, p->palette_setting_key, p->drawing, &p->fullscreen_drawing, TRUE));
