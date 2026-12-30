@@ -17031,6 +17031,12 @@ static void routing_open_block_properties(const char *id) {
       else routing_utility_dialog(info.kind, slot);
       return;
    }
+   /* Existing placed widget IDs resolve to the same property provider
+    * from both graph and UI views; graph source IDs still use Add Control. */
+   if (g_str_has_prefix(id,"control.") && g_uuid_string_is_valid(id+8)) {
+      gtk_block_properties_dialog(id+8,graph_canvas);
+      return;
+   }
    if (g_str_has_prefix(id, "control.") || g_str_has_prefix(id, "osc.")) {
       GtkWidget *proxy = gtk_menu_item_new();
       g_object_set_data_full(G_OBJECT(proxy), "routing-block-id", g_strdup(id), g_free);
@@ -17343,9 +17349,8 @@ static gboolean routing_compact_context(GtkWidget *widget, GdkEventButton *event
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id",
                              g_strdup(control->uuid), g_free);
-      rr_block_property_binding_t binding = {0};
-      gtk_widget_set_sensitive(properties,
-                               rr_block_property_resolve(control->uuid, &binding));
+      /* The placed widget owns this Properties editor even if its graph
+       * binding is temporarily absent or disconnected. */
       g_signal_connect_object(properties, "activate", G_CALLBACK(routing_context_properties), widget, 0);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
       g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
