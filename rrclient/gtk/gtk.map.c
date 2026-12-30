@@ -1999,6 +1999,33 @@ static gboolean map_weather_icons_tooltip(GtkWidget *widget,gint px,gint py,
    g_free(label);
    return TRUE;
 }
+static gchar *map_marker_details_with_receiver(MapView *v,const char *text,
+                                                double lat,double lon,
+                                                const char *source);
+static void map_marker_details_menu_activate(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *text=g_object_get_data(G_OBJECT(item),"marker-details");
+   if(!text)return;
+   GtkWidget *parent=map_view.page?
+      gtk_widget_get_toplevel(map_view.page):NULL;
+   GtkWidget *dialog=gtk_message_dialog_new(
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",text);
+   gtk_window_set_title(GTK_WINDOW(dialog),"Marker Details");
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+}
+static void map_marker_details_menu_add(GtkWidget *menu,const char *text,
+                                         double lat,double lon,
+                                         const char *source) {
+   gchar *details=map_marker_details_with_receiver(&map_view,text,lat,lon,source);
+   GtkWidget *item=gtk_menu_item_new_with_label("Details…");
+   g_object_set_data_full(G_OBJECT(item),"marker-details",details,g_free);
+   g_signal_connect(item,"activate",
+                    G_CALLBACK(map_marker_details_menu_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+}
 static gboolean map_weather_icons_context(GtkWidget *widget,
                                            GdkEventButton *event,gpointer unused) {
    (void)unused;
@@ -2007,6 +2034,10 @@ static gboolean map_weather_icons_context(GtkWidget *widget,
    if(!map_weather_icons_hit(&map_view,widget,event->x,event->y,&station))
       return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("METAR %s: %s",station.icao,
+                                map_weather_name(station.weather));
+   map_marker_details_menu_add(menu,detail,station.latitude,station.longitude,NULL);
+   g_free(detail);
    gchar *heading=g_strdup_printf("%s — %s",station.icao,
                                    map_weather_name(station.weather));
    GtkWidget *label=gtk_menu_item_new_with_label(heading);
@@ -3788,6 +3819,10 @@ static gboolean map_metar_context(GtkWidget *widget,GdkEventButton *event,
    }
    if(!selected)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("METAR %s",selected->icao);
+   map_marker_details_menu_add(menu,detail,selected->latitude,
+                               selected->longitude,NULL);
+   g_free(detail);
    gchar *heading=g_strdup_printf("METAR: %s",selected->icao);
    GtkWidget *item=gtk_menu_item_new_with_label(heading);
    gtk_widget_set_sensitive(item,FALSE);
@@ -4556,6 +4591,10 @@ static gboolean map_sea_points_context(GtkWidget *widget,
    }
    if(!best)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("NDBC %s: %.1f°C",
+                                best->id,best->celsius);
+   map_marker_details_menu_add(menu,detail,best->lat,best->lon,NULL);
+   g_free(detail);
    gchar *heading=g_strdup_printf("NOAA NDBC: %s",best->id);
    GtkWidget *label=gtk_menu_item_new_with_label(heading);
    gtk_widget_set_sensitive(label,FALSE);
@@ -4947,6 +4986,10 @@ static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
    }
    if(!best)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("POTA %s: %s (%s)",
+                                best->call,best->park,best->name);
+   map_marker_details_menu_add(menu,detail,best->latitude,best->longitude,NULL);
+   g_free(detail);
    gchar *lines[]={
       g_strdup_printf("%s · %s",best->call,best->park),
       g_strdup_printf("%s",best->name),
@@ -5055,6 +5098,10 @@ static gboolean map_quakes_context(GtkWidget *widget,GdkEventButton *event,
    }
    if(!best)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   gchar *detail=g_strdup_printf("Earthquake M%.1f: %s",
+                                best->magnitude,best->place);
+   map_marker_details_menu_add(menu,detail,best->latitude,best->longitude,NULL);
+   g_free(detail);
    gchar *description=g_strdup_printf("M %.1f — %s",best->magnitude,best->place);
    GtkWidget *item=gtk_menu_item_new_with_label(description);
    gtk_widget_set_sensitive(item,FALSE);
@@ -5448,6 +5495,8 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
    }
    if(!closest)return FALSE;
    GtkWidget *menu=gtk_menu_new();
+   map_marker_details_menu_add(menu,closest->title,
+                               closest->lat,closest->lon,NULL);
    GtkWidget *item=gtk_menu_item_new_with_label(closest->title);
    gtk_widget_set_sensitive(item,FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
@@ -10278,7 +10327,7 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
    if(!v->store.spots)return FALSE;
    sqlite3_stmt *q=NULL;
    if(sqlite3_prepare_v2(v->store.spots,
-      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz "
+      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source "
       "FROM spots ORDER BY received_at DESC LIMIT 700",
       -1,&q,NULL)!=SQLITE_OK)return FALSE;
    gboolean found=FALSE;
@@ -10309,7 +10358,9 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       closest=dist;
       selected_lat=sqlite3_column_double(q,2);
       selected_lon=sqlite3_column_double(q,3);
-      selected_source[0]=0;
+      const char *rx_source=(const char *)sqlite3_column_text(q,8);
+      g_strlcpy(selected_source,rx_source?rx_source:"",
+                sizeof(selected_source));
       gint64 hz=sqlite3_column_int64(q,7);
       char freq[72];
       map_rf_frequency_label(hz>0?(guint64)hz:0,freq,sizeof(freq));
