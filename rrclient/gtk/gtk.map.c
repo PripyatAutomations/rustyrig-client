@@ -11312,6 +11312,10 @@ static void map_layers_toolbar_clicked(GtkToggleButton *button,gpointer data) {
    MapView *v=data;
    map_layers_sidebar_visible(v,gtk_toggle_button_get_active(button));
 }
+static void map_layers_sidebar_close(GtkButton *button,gpointer data) {
+   (void)button;
+   map_layers_sidebar_visible(data,FALSE);
+}
 static GtkWidget *map_layers_sidebar_new(MapView *v) {
    GtkWidget *window=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
    v->layers_window=window;
@@ -11324,10 +11328,19 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
    gtk_container_set_border_width(GTK_CONTAINER(panel),8);
    gtk_container_add(GTK_CONTAINER(window),panel);
+   GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
    GtkWidget *title=gtk_label_new(NULL);
    gtk_label_set_markup(GTK_LABEL(title),"<b>Layers &amp; overlays</b>");
    gtk_label_set_xalign(GTK_LABEL(title),0.);
-   gtk_box_pack_start(GTK_BOX(panel),title,FALSE,FALSE,0);
+   gtk_widget_set_hexpand(title,TRUE);
+   gtk_box_pack_start(GTK_BOX(header),title,TRUE,TRUE,0);
+   GtkWidget *close=gtk_button_new_from_icon_name(
+      "window-close-symbolic",GTK_ICON_SIZE_MENU);
+   gtk_button_set_relief(GTK_BUTTON(close),GTK_RELIEF_NONE);
+   gtk_widget_set_tooltip_text(close,"Hide Layers sidebar");
+   g_signal_connect(close,"clicked",G_CALLBACK(map_layers_sidebar_close),v);
+   gtk_box_pack_end(GTK_BOX(header),close,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(panel),header,FALSE,FALSE,0);
    GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
    gtk_label_set_xalign(GTK_LABEL(line_label),0.);
    gtk_box_pack_start(GTK_BOX(panel),line_label,FALSE,FALSE,0);
