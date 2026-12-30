@@ -1,7 +1,7 @@
 # RustyRig feature recovery — execution checklist
 
 **Cross-repository master tracker:** [rrpk/PROGRESS.md](https://github.com/PripyatAutomations/rrpk/blob/master/PROGRESS.md) (historical retrospective, backlog IDs, verification gates, and bundled-work priorities). Keep this file for detailed client-specific recovery notes.
-Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyrig-client/v1.2.1-pre.
+Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyrig-client/v1.2.1-pre.
 
 ## Working rules
 - This is a living backlog, not a claim that an unchecked feature is absent. Inspect current v1.2.1-pre code before implementing; record verified commit(s) and user's testing before checking a box.
@@ -17,6 +17,31 @@ Updated: 2026-12-29. Owner: cross-repository development, tracked here on rustyr
 - `rustyrig-client/rrclient/gtk/gtk.block-placement.h` already implements two-phase click/release placement and pan exclusion. Verify all IC/trunk menu insertion paths actually invoke it before treating A11-A13 as missing.
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
+
+## December 30 recovery notes (not acceptance-tested)
+
+- **PB-06 / panel views:** Bulk **Panel Visibility** picker with per-tab
+  visibility, Show here and Show only here; compact header menu and
+  selection count. Client commits `d9c11ebb`, `b9b63b85`,
+  `e92f03b4`. Verify with floating/docked panels and new tabs.
+- **PB-09 / floating graph widgets:** Meter and AF waterfall **Show in graph**
+  callbacks `814936d4`, `8e068625`. Audit remaining graph-backed
+  floating panels for parity before closing this item.
+- **PB-09 / timers:** Face readout displays selected mode's settings
+  (interval, daily time, solar threshold, dusk/dawn offsets, location,
+  output type, timed pulse). Timer properties show-all visibility fix
+  `f1b020dc`; follow-up compact face layout `87ea86d2`.
+  Verify font clipping, high-DPI, and solar OUT/DUSK/DAWN pin labels.
+- **MAP-03 / MAP-04:** EONET natural-event source split into six independently
+  toggleable categories (five named plus Other) without duplicating the
+  download/cache. `2da0a027`, `e37243c7`, `501dcf28`, `ab4a0f69`.
+  PSK Reporter and POTA already have adapters; source catalog reconciled,
+  but no live GTK test was run. Avoid marking GloTEC/foF2/MUF/lightning/
+  repeaters/APRS-IS/SOTA functional.
+- **PB-02:** Inspected Output Switch spare/numbered outlet geometry.
+  `routing_switch_outlet_row` is already used by ports and dynamic
+  height. Dangling junction and diagonal regressions remain open until
+  a reproducible capture identifies an actual discrepancy.
 
 ## Batch A — ICs, graph identity and UX (18 small tasks)
 - [ ] A01 Audit IC definition/instance serialization on v1.2.1-pre; identify exact gaps.
