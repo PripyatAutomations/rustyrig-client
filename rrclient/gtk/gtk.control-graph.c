@@ -1202,6 +1202,15 @@ static void logic_timer_properties_changed(GtkComboBox *combo,gpointer user) {
       g_object_get_data(G_OBJECT(ui->pulse_mode),"timer-mode")));
    const gboolean duration=mode==0;
    const gboolean solar=mode==4;
+   /* The MDI dialog runner reparents and calls show_all(content) on each
+    * open. Protect mode-dependent sections from that recursive show so
+    * only the selected timer mode decides which settings are visible. */
+   gtk_widget_set_no_show_all(ui->interval_section,TRUE);
+   gtk_widget_set_no_show_all(ui->daily_section,TRUE);
+   gtk_widget_set_no_show_all(ui->solar_section,TRUE);
+   gtk_widget_set_no_show_all(ui->output_section,TRUE);
+   if(ui->reset_button)
+      gtk_widget_set_no_show_all(ui->reset_button,TRUE);
    gtk_widget_set_visible(ui->interval_section,mode>=0 && mode<=2);
    gtk_widget_set_visible(ui->daily_section,mode==3);
    gtk_widget_set_visible(ui->solar_section,solar);
