@@ -294,7 +294,7 @@ static inline char *rr_watch_match(const char *text, const char *pattern, const 
                   !g_ascii_strcasecmp(category, "State / Province");
    gboolean re = !g_ascii_strcasecmp(method, "Regex");
    GRegex *regex = re ? rr_watch_regex(pattern) : NULL;
-   char **tokens = g_strsplit_set(text, " \\t\\r\\n,;:<>!?()[]", -1);
+   char **tokens = g_strsplit_set(text, " \t\r\n,;:<>!?()[]", -1);
    char *result = NULL, *caller = NULL;
    gboolean cq = FALSE;
    for (unsigned i = 0; tokens[i]; i++) {
