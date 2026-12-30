@@ -75,6 +75,28 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   telemetry, output switch -> modem wiring, and L/R fan-out into HQ
   mixers. No build, test execution or CI was run.
 
+## December 30 PB-02/03 output fan-out connection and visibility pass — IMPLEMENTED / VERIFY
+
+- Typed socket fast-path drops for numbered Output Switch outlets, L/R
+  RX mixer sinks and modem PCM input now snap to the exact center of the
+  hit port instead of the pointer position. Resolves a likely cause of
+  visual dangling/offset wire endpoints on near-ring drops; both drag
+  directions share this behavior (`a80de291`).
+- The 8-to-1 Input Switch is included in native clock-incompatible
+  wire detection, matching the recent backend rule that its mixer cannot
+  transparently resample switched PCM. Source and sink paths are checked
+  separately (`ba89af29`).
+- A numbered Output Switch outlet -> local RX LQ/HQ mixer cable is marked
+  invalid if that particular lane's published native rate does not match
+  the destination clock. Sibling outlets and independently valid consumers
+  are unaffected (`80f7411b`).
+- Static source checks in `rrclient/tests/test_live_modem_switch_wiring.sh`
+  were extended (`036c1435`, `d07b81ba`). These were not executed.
+- **Still open:** a user-verified live split into both L/R ears, saved
+  outlet to multiple separate consumers, active modem output switching,
+  reselect while running, and whether the renderer paints mismatches
+  dashed red in all zoom/page states. No build/CI was run.
+
 ## Batch A — ICs, graph identity and UX (18 small tasks)
 - [ ] A01 Audit IC definition/instance serialization on v1.2.1-pre; identify exact gaps.
 - [ ] A02 Keep an editable internal definition graph AND a distinct placed IC block for every instance.
