@@ -10940,7 +10940,10 @@ static void map_layers_toolbar_clicked(GtkButton *button,gpointer user) {
    GtkWidget *window=gtk_popover_new(GTK_WIDGET(button));
    v->layers_window=window;
    gtk_popover_set_position(GTK_POPOVER(window),GTK_POS_BOTTOM);
-   gtk_popover_set_modal(GTK_POPOVER(window),FALSE);
+   /* Let GTK dismiss the picker on Escape or a click outside it,
+    * including the map canvas. Child checkboxes and sliders remain
+    * interactive and do not dismiss the popover. */
+   gtk_popover_set_modal(GTK_POPOVER(window),TRUE);
    g_signal_connect(window,"destroy",G_CALLBACK(map_layers_panel_destroy),v);
    g_signal_connect(window,"scroll-event",
       G_CALLBACK(map_layers_window_scroll),v);
