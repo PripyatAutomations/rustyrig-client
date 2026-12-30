@@ -25,9 +25,9 @@ assert "bool ui_notify_message(" in impl
 print("PASS: GTK libnotify calls only compile with the linked optional object")
 
 # Incremental builds must invalidate module objects when feature flags change.
-sig=s.index("# GNU make does not notice changes to a recipe's compiler flags.")
-ld=s.index("GTK_LDFLAGS :=")
+sig=rules.index("# GNU make does not notice changes to a recipe's compiler flags.")
+ld=rules.index("GTK_LDFLAGS :=")
 assert sig > ld, "GTK signature must include finalized link flags"
-assert "GTK_BUILD_SIGNATURE_FILE" in s[sig:]
-assert "rm -f $(gtk_module_real_objs) $(gtk_module)" in s[sig:]
-assert "grep -Eq ' ui_notify_message$$'" in s[sig:]
+assert "GTK_BUILD_SIGNATURE_FILE" in rules[sig:]
+assert "rm -f $(gtk_module_real_objs) $(gtk_module)" in rules[sig:]
+assert "grep -Eq ' ui_notify_message$'" in rules
