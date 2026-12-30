@@ -679,6 +679,16 @@ int main(int argc, char **argv) {
    panel_visibility_set_known(shared,TRUE);
    g_assert_true(panel_view_allowed(shared,"tab:View A"));
    g_assert_true(panel_view_allowed(shared,"tab:View B"));
+   /* Unselect all preserves the CURRENT tab and excludes future tabs. */
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs),
+      gtk_notebook_page_num(GTK_NOTEBOOK(tabs),view_b));
+   rr_floating_panels_view_changed(view_b);
+   GtkWidget *unselect=gtk_menu_item_new_with_label("Unselect");
+   panel_visibility_batch(GTK_MENU_ITEM(unselect),shared);
+   g_assert_false(panel_view_allowed(shared,"tab:View A"));
+   g_assert_true(panel_view_allowed(shared,"tab:View B"));
+   g_assert_false(panel_view_allowed(shared,"tab:future-new-view"));
+   gtk_widget_destroy(unselect);
    rr_floating_panel_destroy(shared);
 
    /* Regression: creating the Volume dialog does not present it.
