@@ -1260,6 +1260,27 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    g_ptr_array_unref(panels);
 }
 
+/* Toolbar buttons may navigate to notebook pages (Admin / Config), or
+ * open independent floating panels. Highlight only true page selectors.
+ * Use the switch-page argument: current-page can still be stale in a
+ * BEFORE handler, especially during programmatic navigation. */
+static void main_toolbar_page_highlight(GtkWidget *page) {
+   if(!GTK_IS_CONTAINER(rr_main_toolbar))return;
+   GList *children=gtk_container_get_children(GTK_CONTAINER(rr_main_toolbar));
+   for(GList *it=children;it;it=it->next) {
+      GtkWidget *button=it->data;
+      if(!GTK_IS_BUTTON(button))continue;
+      const char *tool=g_object_get_data(G_OBJECT(button),"rr-main-tool");
+      gboolean active=page && tool &&
+         ((!strcmp(tool,"admin") && page==admin_tab) ||
+          (!strcmp(tool,"config") && page==config_tab));
+      GtkStyleContext *style=gtk_widget_get_style_context(button);
+      if(active)gtk_style_context_add_class(style,"rr-active-page");
+      else gtk_style_context_remove_class(style,"rr-active-page");
+   }
+   g_list_free(children);
+}
+
 /* The switch-page emission can precede GtkNotebook's current-page update,
  * and fullscreen focus mode restores visibility in an AFTER handler.
  * Reconcile the clock and bottom tabs once both transitions have settled. */
@@ -1279,6 +1300,7 @@ static void main_panels_page_switched(GtkNotebook *book, GtkWidget *page, guint 
       g_object_get_data(G_OBJECT(page), "rr-main-zoom") ||
       g_object_get_data(G_OBJECT(page), "rr-terminal-page"));
    rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB, zoom);
+   main_toolbar_page_highlight(page);
    rr_floating_panel_chat_activate(page);
    rr_floating_panels_view_changed(page);
    /* Routing borrows the global clock into its fixed canvas overlay. */
@@ -2177,6 +2199,7 @@ static void main_toolbar_tool(GtkWidget *toolbar, const char *text, const char *
    gtk_widget_set_tooltip_text(image, tooltip);
    gtk_widget_set_tooltip_text(label, tooltip);
    gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
+   g_object_set_data(G_OBJECT(button),"rr-main-tool",(gpointer)tool);
    /* GTK themes may render a 16px icon, but keep an easy finger target. */
    gtk_widget_set_size_request(button, 30, 28);
    g_signal_connect(button, "clicked", G_CALLBACK(main_toolbar_tool_clicked), (gpointer)tool);
@@ -2438,6 +2461,13 @@ bool gui_init(void) {
                                     * when a previously hidden button is mapped.
                                     * Status chrome must paint its current state. */
                                    " transition: none; }"
+                                   ".rr-main-toolbar button.rr-active-page {"
+                                   " background-image:none;"
+                                   " background-color:rgba(90,151,188,.38);"
+                                   " box-shadow:inset 0 -3px #9ad3f4, inset 0 0 0 1px #79b9df;"
+                                   " border-color:#79b9df; }"
+                                   ".rr-main-toolbar button.rr-active-page:hover {"
+                                   " background-color:rgba(90,151,188,.55); }"
                                    ".rr-main-toolbar button * { transition: none; }"
                                    ".rr-main-toolbar entry { min-height: 22px; padding: 0 2px; }"
                                    ".rr-main-toolbar .rr-connection-button { min-height: 23px;"
@@ -2644,6 +2674,8 @@ bool gui_init(void) {
 
    /* Attach after pages exist. This also handles Status/Log tab selection via mouse, keyboard, commands and programmatic navigation. */
    g_signal_connect(main_notebook, "switch-page", G_CALLBACK(main_panels_page_switched), NULL);
+   main_toolbar_page_highlight(gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),
+      gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook))));
 
    // GTK Signals
    g_signal_connect(main_window, "window-state-event", G_CALLBACK(on_window_state), NULL);
