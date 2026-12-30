@@ -129,6 +129,8 @@ extern bool cmd_prefix(int argc, char **args);
 extern bool rrclient_prefix_report(const char *query,char *out,size_t capacity);
 /* Render one structured callsign-lookup response line in the active UI. */
 extern void rrclient_print_callsign_line(const char *line);
+/* Copies cached public lookup details, or NULL. Caller frees with g_free(). */
+extern char *rrclient_callsign_cached_details(const char *call);
 extern bool cmd_rehash(int argc, char **args);
 extern bool cmd_restart(int argc, char **args);
 extern bool cmd_receivers(int argc, char **args);
