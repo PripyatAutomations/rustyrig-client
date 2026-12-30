@@ -1107,15 +1107,14 @@ skip_preview:;
          cairo_restore(cr);
       }
       if (b->timer && b->timer_mode >= 4) {
-         const char *names[] = {"OUT", "DUSK", "DAWN"};
+         /* OUT/DUSK/DAWN are named by the shared graph ports already.
+          * Only paint the live indication here, avoiding doubled labels. */
          for (unsigned pin = 0; pin < 3; pin++) {
             char id[RR_CONTROL_NAME_LEN];
             solar_pin_name(b, pin, id);
             bool v = false, h = false;
             rr_logic_output(id, &v, &h);
             double y = solar_pin_y(b, pin);
-            cairo_move_to(cr, output_x(b) - 53., y - 11.);
-            cairo_show_text(cr, names[pin]);
             logic_status_light(cr, output_x(b) - 13., y, v, h);
          }
       } else {
