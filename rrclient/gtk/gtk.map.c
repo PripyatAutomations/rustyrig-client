@@ -194,6 +194,7 @@ typedef struct {
    guint64 frequency_hz;
    double lat, lon;
    gint64 created_at, last_decoded_at;
+   guint symbol; /* 0 pin, 1 circle, 2 star, 3 diamond, 4 flag, 5 cross */
    GdkRGBA color;
 } MapUserMarker;
 typedef struct {
@@ -573,6 +574,7 @@ static void map_user_markers_save(void) {
        g_key_file_set_string(key, m->uuid, "callsign", m->callsign);
        g_key_file_set_string(key, m->uuid, "note", m->note);
       g_key_file_set_string(key,m->uuid,"mode",m->mode);
+      g_key_file_set_integer(key,m->uuid,"symbol",(gint)MIN(m->symbol,5u));
       g_key_file_set_string(key,m->uuid,"source",m->source);
       g_key_file_set_uint64(key,m->uuid,"frequency_hz",m->frequency_hz);
       g_key_file_set_int64(key,m->uuid,"created_at",m->created_at);
@@ -674,6 +676,8 @@ static void map_user_markers_load(void) {
             g_strlcpy(m->callsign,call?call:"",sizeof(m->callsign));
             g_strlcpy(m->note,note?note:"",sizeof(m->note));
             g_strlcpy(m->mode,mode?mode:"",sizeof(m->mode));
+            gint symbol=g_key_file_get_integer(key,groups[i],"symbol",NULL);
+            m->symbol=(guint)CLAMP(symbol,0,5);
             g_strlcpy(m->source,source?source:"",sizeof(m->source));
             m->frequency_hz=g_key_file_get_uint64(key,groups[i],"frequency_hz",NULL);
             m->created_at=g_key_file_get_int64(key,groups[i],"created_at",NULL);
@@ -6594,18 +6598,44 @@ static void map_user_markers_draw(MapView *v, cairo_t *cr, int width, int height
          map_source(cr, m->color, .98);
          cairo_set_line_width(cr,2.*map_marker_draw_scale(v));
          cairo_new_path(cr);
-         /* Saved locations are pushpins, never WEFAX/SSTV diamonds. */
          const double sz=map_marker_draw_scale(v);
-         cairo_arc(cr,px,y-4.*sz,5.*sz,0.,2.*M_PI);
-         cairo_fill(cr);
-         cairo_new_path(cr);
-         cairo_move_to(cr,px,y-1.*sz);
-         cairo_line_to(cr,px,y+10.*sz);
-         cairo_set_line_width(cr,2.5*sz);
-         cairo_stroke(cr);
-         cairo_set_source_rgba(cr, 0., 0., 0., .73);
-         cairo_set_line_width(cr, 1.);
-         cairo_stroke(cr);
+         /* Personal marker shapes are distinct from modem decode glyphs. */
+         switch(MIN(m->symbol,5u)) {
+         case 1: /* Dot */
+            cairo_arc(cr,px,y,5.5*sz,0.,2.*M_PI);
+            cairo_fill(cr);break;
+         case 2: /* Five-point star */
+            for(int k=0;k<10;k++) {
+               double a=-M_PI/2.+k*M_PI/5.;
+               double radius=(k&1?3.:8.)*sz;
+               double x0=px+cos(a)*radius,y0=y+sin(a)*radius;
+               if(!k)cairo_move_to(cr,x0,y0);else cairo_line_to(cr,x0,y0);
+            }
+            cairo_close_path(cr);cairo_fill(cr);break;
+         case 3: /* Diamond */
+            cairo_move_to(cr,px,y-8.*sz);cairo_line_to(cr,px+7.*sz,y);
+            cairo_line_to(cr,px,y+8.*sz);cairo_line_to(cr,px-7.*sz,y);
+            cairo_close_path(cr);cairo_fill(cr);break;
+         case 4: /* Flag */
+            cairo_move_to(cr,px-5.*sz,y+9.*sz);
+            cairo_line_to(cr,px-5.*sz,y-9.*sz);
+            cairo_line_to(cr,px+8.*sz,y-7.*sz);
+            cairo_line_to(cr,px-5.*sz,y-2.*sz);
+            cairo_close_path(cr);cairo_fill(cr);break;
+         case 5: /* Cross */
+            cairo_set_line_width(cr,3.5*sz);
+            cairo_move_to(cr,px-7.*sz,y);cairo_line_to(cr,px+7.*sz,y);
+            cairo_move_to(cr,px,y-7.*sz);cairo_line_to(cr,px,y+7.*sz);
+            cairo_stroke(cr);break;
+         default: /* Classic saved-location pushpin. */
+            cairo_arc(cr,px,y-4.*sz,5.*sz,0.,2.*M_PI);
+            cairo_fill(cr);
+            cairo_new_path(cr);
+            cairo_move_to(cr,px,y-1.*sz);
+            cairo_line_to(cr,px,y+10.*sz);
+            cairo_set_line_width(cr,2.5*sz);
+            cairo_stroke(cr);break;
+         }
          cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
          cairo_set_font_size(cr, map_label_font(v, 11.));
          char *caption = NULL;
