@@ -40,7 +40,9 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   repeaters/APRS-IS/SOTA functional.
 - **PB-02:** Inspected Output Switch spare/numbered outlet geometry.
   `routing_switch_outlet_row` is already used by ports and dynamic
-  height. Dangling junction and diagonal regressions remain open until
+  height. Corrected the source regression guard to use the active packed
+  spare-row geometry instead of old fixed-row assertions (`e3c12f9d`).
+  Dangling junction and diagonal regressions remain open until
   a reproducible capture identifies an actual discrepancy.
 
 ## Batch A — ICs, graph identity and UX (18 small tasks)
