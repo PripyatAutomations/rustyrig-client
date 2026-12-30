@@ -17,6 +17,10 @@ assert "gtk_module_objs += gtk/gtk.notify.o" in rules
 assert "pkg-config --exists libnotify" in rules
 assert "GTK_CFLAGS += -DRR_GTK_HAS_LIBNOTIFY=1" in rules
 assert "GTK_LDFLAGS += ${notify_ldflags}" in rules
+debian_rules=(root.parent/"debian/rules").read_text()
+assert "RRPK_OPT_NOTIFY" in debian_rules
+assert "DEB_WITH_NOTIFY" in debian_rules
+assert "USE_LIBNOTIFY=$(DEB_WITH_NOTIFY)" in debian_rules
 assert "notify_cflags" in rules and "notify_ldflags" in rules
 assert core.count("#ifdef RR_GTK_HAS_LIBNOTIFY") >= 2
 assert "#ifdef RR_GTK_HAS_LIBNOTIFY" in decoders
