@@ -5317,7 +5317,8 @@ static void map_spot_display_position(const char *call,const char *grid,
  * samples; the existing map tiling keeps date-line crossings continuous.
  * For listening overlays, shift duplicates by integral world periods. */
 static void map_great_circle_stroke(MapView *v,cairo_t *cr,int w,int h,
-      double lat0,double lon0,double lat1,double lon1,double shift) {
+      double lat0,double lon0,double lat1,double lon1,double shift,
+      double *middle_x,double *middle_y,double *screen_length) {
    if(!isfinite(lat0)||!isfinite(lon0)||!isfinite(lat1)||!isfinite(lon1))return;
    const double p0=lat0*M_PI/180.,p1=lat1*M_PI/180.;
    const double l0=lon0*M_PI/180.,l1=lon1*M_PI/180.;
@@ -5347,7 +5348,7 @@ static void map_great_circle_stroke(MapView *v,cairo_t *cr,int w,int h,
       axis[0]*a[1]-axis[1]*a[0]};
    const unsigned steps=MAX(12,MIN(96,(unsigned)ceil(angle*90./M_PI)));
    const double period=w*v->zoom;
-   double previous_x=0.;
+   double previous_x=0.,previous_y=0.,length=0.;
    cairo_new_path(cr);
    for(unsigned i=0;i<=steps;i++) {
       const double z=angle*(double)i/steps;
@@ -5360,9 +5361,20 @@ static void map_great_circle_stroke(MapView *v,cairo_t *cr,int w,int h,
       project(v,lon,lat,w,h,&x,&y);
       if(i && period>0.)x+=round((previous_x-x)/period)*period;
       if(!i)cairo_move_to(cr,x+shift,y);
-      else cairo_line_to(cr,x+shift,y);
+      else {
+         cairo_line_to(cr,x+shift,y);
+         length+=hypot(x-previous_x,y-previous_y);
+      }
+      /* Exactly the same unwrapped projected points used for drawing:
+       * captions must not use the endpoint chord on a plate-carree map. */
+      if(i==steps/2) {
+         if(middle_x)*middle_x=x+shift;
+         if(middle_y)*middle_y=y;
+      }
       previous_x=x;
+      previous_y=y;
    }
+   if(screen_length)*screen_length=length;
    cairo_stroke(cr);
 }
 /* Local spot paths and distance rings are rendered with active receiving
@@ -5527,7 +5539,8 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                continue;
             }
             if (!strcmp(previous, call) && when >= old_when && when - old_when <= 7200 && fabs(lon - old_lon) < 180. && fabs(lat - old_lat) < 20.) {
-               map_great_circle_stroke(v,cr,w,h,old_lat,old_lon,lat,lon,0.);
+               map_great_circle_stroke(v,cr,w,h,old_lat,old_lon,lat,lon,0.,
+                                     NULL,NULL,NULL);
             }
             g_strlcpy(previous, call, sizeof(previous));
             old_lon = lon;
@@ -6034,14 +6047,17 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             map_source(cr,sources[k].color,
                alpha*v->layer_opacity[layer_id]/100.);
             cairo_set_line_width(cr,MAX(.25,v->spot_line_width));
+            double label_x=0.,label_y=0.,path_length=0.;
             for(int tile=-2;tile<=2;tile++) {
                const double shift=tile*period;
                map_great_circle_stroke(v,cr,w,h,
-                  sources[k].lat,sources[k].lon,lat,lon,shift);
+                  sources[k].lat,sources[k].lon,lat,lon,shift,
+                  tile==0?&label_x:NULL,tile==0?&label_y:NULL,
+                  tile==0?&path_length:NULL);
             }
-            /* Limit inline captions to readable spans; dense short paths
-             * stay available as colored lines instead of covering spots. */
-            if(hypot(x1-x0,y1-y0)>110. && age<3600.) {
+            /* Label the actual projected great circle, not the straight
+             * map-projection chord joining its two geographic endpoints. */
+            if(path_length>110. && age<3600.) {
                char caption[80],distance[40];
                if(v->measure_metric) {
                   if(distance_km<1.)g_snprintf(distance,sizeof(distance),"%.0f m",distance_km*1000.);
@@ -6053,8 +6069,8 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                cairo_text_extents_t ext;
                cairo_text_extents(cr,caption,&ext);
                for(int tile=-2;tile<=2;tile++) {
-                  const double cx=(x0+x1)*.5+tile*period;
-                  const double cy=(y0+y1)*.5-7.;
+                  const double cx=label_x+tile*period;
+                  const double cy=label_y-7.;
                   if(cx-ext.x_advance*.5<4.||cx+ext.x_advance*.5>w-4.||
                      cy<20.||cy>h-6.)continue;
                   cairo_set_source_rgba(cr,.05,.08,.12,.9);
