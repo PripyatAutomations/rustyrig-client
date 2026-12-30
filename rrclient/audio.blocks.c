@@ -4353,14 +4353,14 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          char id[64];
          util_id(slot, id, sizeof(id));
          const unsigned input = primary ? 0 : 1;
-         /* At zero reduction the auto-notch must be a transparent graph
-          * wire, not a 320-frame DSP/republication loop. The source keeps
-          * its exact PCM samples and native clock. In particular, avoid
-          * multiplying downstream graph dispatches on SDR ingress threads
-          * when the operator has disabled suppression. */
+         /* At zero reduction Beep Buster is a transparent graph path at
+          * the currently negotiated native LQ/HQ clock. Keep the original
+          * samples and frame count; never add an invisible SRC or funnel
+          * HQ audio through a 16 kHz processing loop. Stereo needs its
+          * explicit mono lane selection and does not qualify. */
          if (primary && u->info.kind == 'F' &&
-             format->sample_rate_hz == 16000 && format->channels == 1 &&
-             u->info.rate_hz == 16000 &&
+             format->channels == 1 &&
+             format->sample_rate_hz == u->info.rate_hz &&
              (util_bypass(u) || util_notch_reduction(u) <= 0.f)) {
             g_atomic_int_set(&u->notch_fast_bypass_active,1);
             if(!g_atomic_int_get(&u->notch_module_bypass_synced) &&
