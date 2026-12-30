@@ -5454,9 +5454,12 @@ static void map_spot_display_position(const char *call,const char *grid,
 /* Sample a true short great-circle route. Longitude is unwrapped between
  * samples; the existing map tiling keeps date-line crossings continuous.
  * For listening overlays, shift duplicates by integral world periods. */
+/* Screen-space anchors at 20% and 80% of the actual great-circle arc. */
+typedef struct {double x,y;} MapPathPoint;
+typedef struct {double x,y,width,height;} MapPathCaptionBox;
 static void map_great_circle_stroke(MapView *v,cairo_t *cr,int w,int h,
       double lat0,double lon0,double lat1,double lon1,double shift,
-      double *middle_x,double *middle_y,double *screen_length) {
+      MapPathPoint anchors[2],double *screen_length) {
    if(!isfinite(lat0)||!isfinite(lon0)||!isfinite(lat1)||!isfinite(lon1))return;
    const double p0=lat0*M_PI/180.,p1=lat1*M_PI/180.;
    const double l0=lon0*M_PI/180.,l1=lon1*M_PI/180.;
@@ -5505,9 +5508,9 @@ static void map_great_circle_stroke(MapView *v,cairo_t *cr,int w,int h,
       }
       /* Exactly the same unwrapped projected points used for drawing:
        * captions must not use the endpoint chord on a plate-carree map. */
-      if(i==steps/2) {
-         if(middle_x)*middle_x=x+shift;
-         if(middle_y)*middle_y=y;
+      if(anchors) {
+         if(i==steps/5)anchors[0]=(MapPathPoint){x+shift,y};
+         if(i==(steps*4)/5)anchors[1]=(MapPathPoint){x+shift,y};
       }
       previous_x=x;
       previous_y=y;
@@ -5678,7 +5681,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             }
             if (!strcmp(previous, call) && when >= old_when && when - old_when <= 7200 && fabs(lon - old_lon) < 180. && fabs(lat - old_lat) < 20.) {
                map_great_circle_stroke(v,cr,w,h,old_lat,old_lon,lat,lon,0.,
-                                     NULL,NULL,NULL);
+                                     NULL,NULL);
             }
             g_strlcpy(previous, call, sizeof(previous));
             old_lon = lon;
@@ -6137,6 +6140,10 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    const gboolean paths_ft=v->layer_visible[MAP_LOCAL_FT_PATHS] &&
                            v->layer_opacity[MAP_LOCAL_FT_PATHS]>0;
    if(v->store.spots && (paths_all || paths_wspr || paths_ft)) {
+      /* Captions are placed newest-first; keep earlier text and received
+       * spot positions clear instead of stacking annotations on busy paths. */
+      GArray *caption_boxes=g_array_new(FALSE,FALSE,sizeof(MapPathCaptionBox));
+      GArray *spot_positions=g_array_new(FALSE,FALSE,sizeof(MapPathPoint));
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
          "SELECT source,lat,lon,received_at,callsign,grid,mode FROM ("
@@ -6185,16 +6192,17 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             map_source(cr,sources[k].color,
                alpha*v->layer_opacity[layer_id]/100.);
             cairo_set_line_width(cr,MAX(.25,v->spot_line_width));
-            double label_x=0.,label_y=0.,path_length=0.;
+            MapPathPoint anchors[2]={{0}};
+            double path_length=0.;
             for(int tile=-2;tile<=2;tile++) {
                const double shift=tile*period;
                map_great_circle_stroke(v,cr,w,h,
                   sources[k].lat,sources[k].lon,lat,lon,shift,
-                  tile==0?&label_x:NULL,tile==0?&label_y:NULL,
-                  tile==0?&path_length:NULL);
+                  tile==0?anchors:NULL,tile==0?&path_length:NULL);
             }
-            /* Label the actual projected great circle, not the straight
-             * map-projection chord joining its two geographic endpoints. */
+            /* Prefer the least obstructed END of the curved path, keeping
+             * captions off receiver pins, decode spots and prior captions.
+             * An annotation can be omitted if both ends are crowded. */
             if(path_length>110. && age<3600.) {
                char caption[80],distance[40];
                if(v->measure_metric) {
@@ -6206,19 +6214,70 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                cairo_set_font_size(cr,map_label_font(v,9.));
                cairo_text_extents_t ext;
                cairo_text_extents(cr,caption,&ext);
-               for(int tile=-2;tile<=2;tile++) {
-                  const double cx=label_x+tile*period;
-                  const double cy=label_y-7.;
-                  if(cx-ext.x_advance*.5<4.||cx+ext.x_advance*.5>w-4.||
-                     cy<20.||cy>h-6.)continue;
+               MapPathCaptionBox best={0};
+               double lowest=G_MAXDOUBLE;
+               for(int tile=-2;tile<=2;tile++)for(guint end=0;end<2;end++)
+                  for(int side=-1;side<=1;side+=2) {
+                     const double cx=anchors[end].x+tile*period;
+                     const double cy=anchors[end].y+side*13.;
+                     MapPathCaptionBox box={cx-ext.x_advance*.5-5.,
+                                            cy-14.,ext.x_advance+10.,18.};
+                     if(box.x<4.||box.x+box.width>w-4.||
+                        box.y<5.||box.y+box.height>h-5.)continue;
+                     double penalty=0.;
+                     /* Previously placed labels have priority (newest
+                      * decoded paths are visited first). */
+                     for(guint j=0;j<caption_boxes->len;j++) {
+                        const MapPathCaptionBox *used=&g_array_index(
+                             caption_boxes,MapPathCaptionBox,j);
+                        const double overlap_x=MIN(box.x+box.width,
+                            used->x+used->width)-MAX(box.x,used->x);
+                        const double overlap_y=MIN(box.y+box.height,
+                            used->y+used->height)-MAX(box.y,used->y);
+                        if(overlap_x> -5. && overlap_y> -5.)
+                           penalty+=10000.;
+                     }
+                     /* Receiver/source pins and visible spot endpoints
+                      * should not be covered by label backgrounds. */
+                     for(guint j=0;j<count;j++) {
+                        double sx,sy;
+                        project(v,sources[j].lon,sources[j].lat,w,h,&sx,&sy);
+                        if(period>0.)sx+=round((cx-sx)/period)*period;
+                        const double near_x=MAX(box.x-sx,MAX(0.,sx-(box.x+box.width)));
+                        const double near_y=MAX(box.y-sy,MAX(0.,sy-(box.y+box.height)));
+                        if(hypot(near_x,near_y)<22.)penalty+=2500.;
+                     }
+                     for(guint j=0;j<spot_positions->len;j++) {
+                        const MapPathPoint *spot=&g_array_index(
+                             spot_positions,MapPathPoint,j);
+                        const double sx=spot->x+round((cx-spot->x)/period)*period;
+                        const double near_x=MAX(box.x-sx,MAX(0.,sx-(box.x+box.width)));
+                        const double near_y=MAX(box.y-spot->y,MAX(0.,spot->y-(box.y+box.height)));
+                        if(hypot(near_x,near_y)<18.)penalty+=800.;
+                     }
+                     /* Score the current spot as well, and avoid placing
+                      * labels too close to the map edge. */
+                     const double spotx=x1+round((cx-x1)/period)*period;
+                     if(spotx>=box.x-16. && spotx<=box.x+box.width+16. &&
+                        y1>=box.y-16. && y1<=box.y+box.height+16.)
+                        penalty+=1000.;
+                     penalty+=1./MAX(1.,MIN(MIN(box.x,w-box.x-box.width),
+                                             MIN(box.y,h-box.y-box.height)));
+                     if(penalty<lowest) {lowest=penalty;best=box;}
+                  }
+               if(lowest<800.) {
                   cairo_set_source_rgba(cr,.05,.08,.12,.9);
-                  cairo_rectangle(cr,cx-ext.x_advance*.5-5.,cy-14.,
-                                  ext.x_advance+10.,18.);
+                  cairo_rectangle(cr,best.x,best.y,best.width,best.height);
                   cairo_fill(cr);
                   map_source(cr,sources[k].color,MAX(.55,alpha));
-                  cairo_move_to(cr,cx-ext.x_advance*.5,cy);
+                  cairo_move_to(cr,best.x+5.,best.y+14.);
                   cairo_show_text(cr,caption);
+                  g_array_append_val(caption_boxes,best);
                }
+            }
+            if(period>0.) {
+               MapPathPoint endpoint={x1,y1};
+               g_array_append_val(spot_positions,endpoint);
             }
             /* Match the receiving-source pin and the decoded spot with
              * the same outline, preserving the spot's mode/band glyph. */
@@ -6235,6 +6294,8 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
          }
       }
       sqlite3_finalize(q);
+      g_array_unref(spot_positions);
+      g_array_unref(caption_boxes);
    }
    /* Draw last, so active listening pins remain visible over the map even
     * with the SDR directory layer disabled. */
