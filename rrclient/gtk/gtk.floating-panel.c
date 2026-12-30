@@ -3509,7 +3509,8 @@ static void panel_visibility_all_toggled(GtkToggleButton *item,gpointer data) {
       }
       panel_visibility_mode(p,FALSE);
    }
-   panel_visibility_refresh(p);
+   /* Visibility edits persist now; actual hide waits until dismissal
+    * so deselecting the current tab cannot destroy this popover. */
    panel_visibility_sync(gtk_widget_get_ancestor(GTK_WIDGET(item),GTK_TYPE_POPOVER),p);
 }
 static void panel_visibility_tab_toggled(GtkToggleButton *item,gpointer data) {
@@ -3520,7 +3521,8 @@ static void panel_visibility_tab_toggled(GtkToggleButton *item,gpointer data) {
    rrclient_database_setting_set(key,
       gtk_toggle_button_get_active(item)?"true":"false");
    g_free(key);
-   panel_visibility_refresh(p);
+   /* Visibility edits persist now; actual hide waits until dismissal
+    * so deselecting the current tab cannot destroy this popover. */
    panel_visibility_sync(gtk_widget_get_ancestor(GTK_WIDGET(item),GTK_TYPE_POPOVER),p);
 }
 static void panel_visibility_batch(GtkButton *item,gpointer data) {
@@ -3540,7 +3542,8 @@ static void panel_visibility_batch(GtkButton *item,gpointer data) {
       g_free(key);
       g_free(view);
    }
-   panel_visibility_refresh(p);
+   /* Visibility edits persist now; actual hide waits until dismissal
+    * so deselecting the current tab cannot destroy this popover. */
    panel_visibility_sync(gtk_widget_get_ancestor(GTK_WIDGET(item),GTK_TYPE_POPOVER),p);
 }
 static void panel_visibility_sync(GtkWidget *popover,RRFloatPanel *p) {
@@ -3562,6 +3565,11 @@ static void panel_visibility_sync(GtkWidget *popover,RRFloatPanel *p) {
       g_signal_handlers_unblock_by_func(widget,callback,context);
    }
    g_list_free(children);
+}
+static void panel_visibility_popover_closed(GtkPopover *popover,gpointer data) {
+   (void)popover;
+   /* Escape and outside-click both commit and apply the edited state. */
+   panel_visibility_refresh(data);
 }
 static void panel_visibility_menu_show(GtkWidget *popover,gpointer data) {
    RRFloatPanel *p=data;
@@ -4754,6 +4762,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(visibility),visibility_popover);
       g_signal_connect(visibility_popover,"show",
          G_CALLBACK(panel_visibility_menu_show),p);
+      g_signal_connect(visibility_popover,"closed",
+         G_CALLBACK(panel_visibility_popover_closed),p);
       gtk_box_pack_start(GTK_BOX(settings),visibility,FALSE,FALSE,0);
       GtkWidget *stack=gtk_menu_button_new();
       gtk_button_set_label(GTK_BUTTON(stack),"Stacking ▸");
