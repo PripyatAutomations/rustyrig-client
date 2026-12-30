@@ -18,6 +18,31 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 stable module pins and two-SDK graph bridge (implemented / verify)
+
+- Module lease `rrpb_lease_pins()` now supplies a stable numeric
+  `socket_id` computed from immutable pin names (`c3326189`,
+  `b687adbf`). Loader rejects collisions before accepting a new module
+  generation; scan checks include known stable hashes
+  (`f935edd8`, `99358231`).
+- Graph batch API `rr_audio_graph_port_register_batch()` in
+  `librustyrig/v1.2.1-pre` (`99e6ab9f`, `569fbd44`,
+  `566dfaea`) stages all pin descriptors before publishing them.
+  Invalid/duplicated pins cannot leave a half-registered module;
+  regression assertions `1948c014` added.
+- Optional `librustyrig-patchbay`
+  `<rrpb/rustyrig.graph.adapter.h>` (`e4ae23d5`,
+  `db1f58b8`) bridges a pinned v1 module generation into a complete
+  graph registration transaction without GTK/TUI dependencies.
+  `tests/graph_adapter.c` (`08c697fd`) and opt-in
+  `make test-graph-adapter` (`4a3bcd45`) exercise the actual DSP
+  module→graph boundary when both SDKs are installed. Not executed.
+- **OPEN:** Bind this bridge to actual Local/Remote host instance lifecycle;
+  preserve existing wires with safe hot reload; project authoritative
+  masks into both GTK/TUI; add versioned module declarations for genuine
+  multi-type pins and trusted PTT/COS roles. No source promotion to main
+  or CI/build requested.
+
 ## December 30 module-provider pin discovery (implemented / verify)
 
 - **First real source:** `librustyrig-patchbay/v1.2.1-pre`
