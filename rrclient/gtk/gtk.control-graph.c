@@ -1155,6 +1155,7 @@ typedef struct {
    GtkWidget *output_section;
    GtkWidget *pulse_length;
    GtkWidget *pulse_mode;
+   GtkWidget *reset_button;
 } rr_logic_timer_properties_t;
 static void logic_timer_properties_changed(GtkComboBox *combo,gpointer user) {
    rr_logic_timer_properties_t *ui=user;
@@ -1167,12 +1168,15 @@ static void logic_timer_properties_changed(GtkComboBox *combo,gpointer user) {
    gtk_widget_set_visible(ui->daily_section,mode==3);
    gtk_widget_set_visible(ui->solar_section,solar);
    gtk_widget_set_visible(ui->output_section,mode>=1 && mode<=4);
-   gtk_widget_set_sensitive(ui->pulse_length,!duration &&
-      gtk_combo_box_get_active(GTK_COMBO_BOX(ui->pulse_mode))==1);
+   const gint output=gtk_combo_box_get_active(GTK_COMBO_BOX(ui->pulse_mode));
+   gtk_widget_set_sensitive(ui->pulse_length,!duration && output==1);
+   if(ui->reset_button)
+      gtk_widget_set_visible(ui->reset_button,mode>0 && output>0);
 }
-static void logic_timer_pulse_mode_changed(GtkComboBox *mode, gpointer field) {
-   gtk_widget_set_sensitive(GTK_WIDGET(field),
-      gtk_combo_box_get_active(mode)==1);
+static void logic_timer_solar_location_changed(GtkToggleButton *toggle,
+                                                gpointer coordinates) {
+   gtk_widget_set_sensitive(GTK_WIDGET(coordinates),
+      gtk_toggle_button_get_active(toggle));
 }
 static void properties(gate_view_t *b, GtkWidget *parent) {
    if (b->slew) {
@@ -1322,11 +1326,16 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(coordinates), gtk_label_new("Longitude"), FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(coordinates), longitude, FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(solar_section),coordinates,FALSE,FALSE,4);
+      g_signal_connect(location,"toggled",
+         G_CALLBACK(logic_timer_solar_location_changed),coordinates);
+      logic_timer_solar_location_changed(GTK_TOGGLE_BUTTON(location),coordinates);
       gtk_box_pack_start(GTK_BOX(box),solar_section,FALSE,FALSE,4);
       rr_logic_timer_properties_t ui={
          .interval_section=interval_section,.daily_section=daily_section,
          .solar_section=solar_section,.output_section=output_section,
-         .pulse_mode=pulse_mode,.pulse_length=pulse_length
+         .pulse_mode=pulse_mode,.pulse_length=pulse_length,
+         .reset_button=gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog),
+            GTK_RESPONSE_APPLY)
       };
       g_object_set_data(G_OBJECT(pulse_mode),"timer-mode",mode);
       g_signal_connect(mode,"changed",
@@ -1363,17 +1372,27 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          unsigned seconds = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(clock[0])) * 3600u +
                             (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(clock[1])) * 60u +
                             (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(clock[2]));
-         gboolean greyline = gtk_combo_box_get_active(GTK_COMBO_BOX(solar_threshold)) == 1;
-         gboolean pair_ok = rr_logic_timer_solar_pair(b->id, greyline ? 2u : 0u, gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(solar_offsets[0])) * 60,
-                                                      greyline ? 3u : 1u, gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(solar_offsets[1])) * 60);
-         gboolean solar_ok =
-            rr_logic_timer_solar_configure(b->id, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(location)),
-                                           gtk_spin_button_get_value(GTK_SPIN_BUTTON(latitude)), gtk_spin_button_get_value(GTK_SPIN_BUTTON(longitude)), 0);
+         gboolean solar_ok=TRUE;
+         if(which>=4) {
+            const gboolean greyline=gtk_combo_box_get_active(
+               GTK_COMBO_BOX(solar_threshold))==1;
+            const gboolean pair_ok=rr_logic_timer_solar_pair(b->id,
+               greyline ? 2u : 0u,
+               gtk_spin_button_get_value_as_int(
+                  GTK_SPIN_BUTTON(solar_offsets[0]))*60,
+               greyline ? 3u : 1u,
+               gtk_spin_button_get_value_as_int(
+                  GTK_SPIN_BUTTON(solar_offsets[1]))*60);
+            solar_ok=pair_ok && rr_logic_timer_solar_configure(b->id,
+               gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(location)),
+               gtk_spin_button_get_value(GTK_SPIN_BUTTON(latitude)),
+               gtk_spin_button_get_value(GTK_SPIN_BUTTON(longitude)),0);
+         }
          const guint output_mode=(guint)gtk_combo_box_get_active(GTK_COMBO_BOX(pulse_mode));
          const guint64 pulse_ms=output_mode==1 ?
             (guint64)llround(gtk_spin_button_get_value(
                GTK_SPIN_BUTTON(pulse_length))*1000.) : 0u;
-         if ((which >= 3 || (total >= 100. && total <= 1209600000.)) && solar_ok && pair_ok &&
+         if ((which >= 3 || (total >= 100. && total <= 1209600000.)) && solar_ok &&
              rr_logic_timer_output_configure(b->id,output_mode,pulse_ms) &&
              rr_logic_timer_configure(b->id, which, (guint)total, seconds)) {
             changed();
