@@ -22,7 +22,6 @@
 #include <rrclient/gtk/gtk.freqentry.h>
 #include <rrclient/gtk/gtk.notify.h>
 
-#ifdef RR_GTK_HAS_LIBNOTIFY
 #include <libnotify/notify.h>
 
 bool ui_notify_init(void) {
@@ -63,12 +62,3 @@ void ui_message_notify(const char *title, const char *message) {
    ui_notify_message(title, message, NOTIFY_URGENCY_NORMAL, 5000);
 }
 
-#else
-/* Keep the GTK module ABI complete when desktop notifications are disabled. */
-bool ui_notify_init(void) { return false; }
-void ui_notify_fini(void) { }
-bool ui_notify_message(const char *title,const char *message,int urgency,int timeout) {
-   (void)title;(void)message;(void)urgency;(void)timeout;
-   return false;
-}
-#endif
