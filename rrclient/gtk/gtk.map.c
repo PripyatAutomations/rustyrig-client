@@ -10209,20 +10209,20 @@ static gboolean map_reference_hit(GtkWidget *canvas,double px,double py,
       g_strlcpy(hit->name,(NAME),sizeof(hit->name)); \
       g_strlcpy(hit->note,(NOTE),sizeof(hit->note));} \
 } while(0)
-   if(v->layer_visible[MAP_SOLAR_SUBPOINT] ||
-      v->layer_visible[MAP_ANTISOLAR_POINT]) {
+   if((v->layer_visible[MAP_SOLAR_SUBPOINT] && v->layer_opacity[MAP_SOLAR_SUBPOINT]) ||
+      (v->layer_visible[MAP_ANTISOLAR_POINT] && v->layer_opacity[MAP_ANTISOLAR_POINT])) {
       double lat,lon;
       map_solar_subpoint(time(NULL),&lat,&lon);
-      if(v->layer_visible[MAP_SOLAR_SUBPOINT])
+      if(v->layer_visible[MAP_SOLAR_SUBPOINT] && v->layer_opacity[MAP_SOLAR_SUBPOINT])
          MAP_TRY_REFERENCE(lat,lon,"Solar noon","Subsolar point");
-      if(v->layer_visible[MAP_ANTISOLAR_POINT])
+      if(v->layer_visible[MAP_ANTISOLAR_POINT] && v->layer_opacity[MAP_ANTISOLAR_POINT])
          MAP_TRY_REFERENCE(-lat,remainder(lon+180.,360.),
                            "Solar midnight","Antisolar point");
    }
-   if(v->layer_visible[MAP_ANTIPODE] && v->station_valid)
+   if(v->layer_visible[MAP_ANTIPODE] && v->layer_opacity[MAP_ANTIPODE] && v->station_valid)
       MAP_TRY_REFERENCE(-v->station_lat,remainder(v->station_lon+180.,360.),
                          "Station antipode","Opposite the configured station");
-   if(v->layer_visible[MAP_SATELLITES]) {
+   if(v->layer_visible[MAP_SATELLITES] && v->layer_opacity[MAP_SATELLITES]) {
       const double now=(double)time(NULL);
       const MapOmmElement *selected=map_sgp4_find(v,v->satellite_selected);
       gboolean selected_ok=FALSE;
@@ -10230,7 +10230,7 @@ static gboolean map_reference_hit(GtkWidget *canvas,double px,double py,
       if(selected)selected_ok=map_sgp4_position(selected,now,&lat,&lon,&alt);
       if(selected_ok) {
          char note[160];
-         g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km",
+         g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km (ground-track distance)",
                     selected->norad_id,alt);
          MAP_TRY_REFERENCE(lat,lon,selected->name,note);
          double observer_lat=0.,observer_lon=0.;
@@ -10251,7 +10251,7 @@ static gboolean map_reference_hit(GtkWidget *canvas,double px,double py,
                      continue;
                }
                char note[160];
-               g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km",
+               g_snprintf(note,sizeof(note),"NORAD %" G_GUINT64_FORMAT " · altitude %.0f km (ground-track distance)",
                           sat->norad_id,alt);
                MAP_TRY_REFERENCE(lat,lon,sat->name,note);
             }
@@ -10259,7 +10259,7 @@ static gboolean map_reference_hit(GtkWidget *canvas,double px,double py,
       } else if(v->satellite_selected==25544 &&
                 v->iss_updated && (gint64)time(NULL)-v->iss_updated<=180) {
          MAP_TRY_REFERENCE(v->iss_lat,v->iss_lon,"ISS",
-                           "Live ISS telemetry position");
+                           "Live ISS ground position (not slant range)");
       }
    }
 #undef MAP_TRY_REFERENCE
