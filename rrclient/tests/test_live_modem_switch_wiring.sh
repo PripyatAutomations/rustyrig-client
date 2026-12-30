@@ -23,6 +23,11 @@ rxedge=$(grep -nF 'rr_audio_graph_add_port_link(graph, source, rx_id, RR_AG_NORM
 [ "$publish" -lt "$rxedge" ]
 grep -Fq 'RR_LOCAL_MODEM_ROUTE_RESULT' rrclient/local.modem.c
 grep -Fq 'result->cookie != routing_modem_pending_cookie' "$src"
+# The 8-to-1 input switch must not hide an SRC in its mixer backend.
+# Clock mismatch leaves its saved connection in place but inactive.
+grep -Fq "if (u->info.kind == 'J' &&" rrclient/audio.blocks.c
+grep -Fq 'u->info.rate_hz != format->sample_rate_hz)' rrclient/audio.blocks.c
+grep -Fq 'Auto clock negotiation occurs on the control thread.' rrclient/audio.blocks.c
 echo 'PASS: utility nodes precede modem RX links and local routes have correlated results'
 
 # The modem FIR is a capture-boundary implementation, never an editable node.
