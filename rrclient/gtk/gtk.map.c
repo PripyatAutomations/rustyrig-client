@@ -2028,6 +2028,23 @@ static void map_marker_details_menu_add(GtkWidget *menu,const char *text,
                     G_CALLBACK(map_marker_details_menu_activate),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
 }
+/* Context Details should include the same previously queried callbook
+ * summary that a map hover shows, without requesting QRZ again. */
+static void map_marker_details_menu_add_callbook(GtkWidget *menu,
+          const char *text,double lat,double lon,const char *source,
+          const char *call) {
+   gchar *base=map_marker_details_with_receiver(&map_view,text,lat,lon,source);
+   gchar *cached=rrclient_callsign_cached_details(call);
+   gchar *details=cached?
+       g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",base,cached):
+       g_strdup(base);
+   GtkWidget *item=gtk_menu_item_new_with_label("Details…");
+   g_object_set_data_full(G_OBJECT(item),"marker-details",details,g_free);
+   g_signal_connect(item,"activate",
+                    G_CALLBACK(map_marker_details_menu_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   g_free(cached);g_free(base);
+}
 static gboolean map_weather_icons_context(GtkWidget *widget,
                                            GdkEventButton *event,gpointer unused) {
    (void)unused;
@@ -4990,7 +5007,8 @@ static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
    GtkWidget *menu=gtk_menu_new();
    gchar *detail=g_strdup_printf("POTA %s: %s (%s)",
                                 best->call,best->park,best->name);
-   map_marker_details_menu_add(menu,detail,best->latitude,best->longitude,NULL);
+   map_marker_details_menu_add_callbook(menu,detail,
+                     best->latitude,best->longitude,NULL,best->call);
    g_free(detail);
    gchar *lines[]={
       g_strdup_printf("%s · %s",best->call,best->park),
@@ -7116,7 +7134,8 @@ static gboolean map_user_marker_context(GtkWidget *widget, GdkEventButton *event
    gchar *description=g_strdup_printf("%s%s%s%s%s",m->name,
       m->callsign[0]?" / ":"",m->callsign,
       m->note[0]?"\nNote: ":"",m->note);
-   map_marker_details_menu_add(menu,description,m->lat,m->lon,NULL);
+   map_marker_details_menu_add_callbook(menu,description,m->lat,m->lon,
+                                           NULL,m->callsign);
    g_free(description);
    const struct {
       const char *name;
@@ -8557,10 +8576,14 @@ static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
    gchar *details=map_marker_details_with_receiver(&map_view,ctx->details,
         ctx->marker.lat,ctx->marker.lon,ctx->marker.source);
+   gchar *cached=rrclient_callsign_cached_details(ctx->marker.callsign);
+   gchar *display=cached?
+      g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",details,cached):
+      g_strdup(details);
    GtkWidget *dlg=gtk_message_dialog_new(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",details);
-   g_free(details);
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",display);
+   g_free(display);g_free(cached);g_free(details);
    gtk_window_set_title(GTK_WINDOW(dlg),"Decoded station position");
    gtk_dialog_run(GTK_DIALOG(dlg));
    gtk_widget_destroy(dlg);
