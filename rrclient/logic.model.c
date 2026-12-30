@@ -695,12 +695,14 @@ static void logic_solar_pair_publish(gate_view_t *b, bool events) {
    gboolean fire_dusk = events && known && latest[0] > previous && latest[0] <= now;
    gboolean fire_dawn = events && known && latest[1] > previous && latest[1] <= now;
    if(fire_dusk)logic_solar_emit(b,0);
-   else if(!known || !b->timer_solar_pulse_source[0]) {
+   else if(!known || (b->timer_output_mode!=2 &&
+                     !b->timer_solar_pulse_source[0])) {
       g_snprintf(name,sizeof(name),"%s.dusk",b->id);
       logic_timer_source_set(name,known,false);
    }
    if(fire_dawn)logic_solar_emit(b,1);
-   else if(!known || !b->timer_solar_pulse_source[1]) {
+   else if(!known || (b->timer_output_mode!=2 &&
+                     !b->timer_solar_pulse_source[1])) {
       g_snprintf(name,sizeof(name),"%s.dawn",b->id);
       logic_timer_source_set(name,known,false);
    }
