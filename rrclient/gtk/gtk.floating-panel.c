@@ -3561,7 +3561,6 @@ static void panel_visibility_sync(GtkWidget *popover,RRFloatPanel *p) {
       PanelViewChoice *choice=g_object_get_data(G_OBJECT(widget),"rr-panel-view-choice");
       gboolean selected=choice?panel_view_allowed(p,choice->view):
          !panel_visibility_custom(p->id);
-      gpointer context=choice?(gpointer)choice:(gpointer)p;
       /* Avoid GLib's by-function API here: its gpointer callback parameter
        * triggers ISO C function-pointer/object-pointer diagnostics under
        * -Wpedantic. The callbacks use this per-widget sync guard instead. */
