@@ -7612,9 +7612,22 @@ static gboolean map_zoom_at(GtkWidget *widget, double x, double y, double factor
    return TRUE;
 }
 static void map_zoom_to_receiver(MapView *v) {
-   double lat,lon;
-   if(!map_follow_position(v,&lat,&lon))return;
-   v->manual_pan=TRUE; /* one-shot locate; do not silently enable Follow */
+   double lat=0.,lon=0.;
+   if(!strcmp(v->follow_target,"station"))return;
+   if(*v->follow_target && strcmp(v->follow_target,"auto")) {
+      /* Respect an explicitly selected SDR or rig, but never interpret
+       * a missing/offline target as a reason to relocate the map. */
+      if(!map_follow_position(v,&lat,&lon))return;
+   } else {
+      /* Auto must use a genuinely connected receiver marker; unlike the
+       * Follow chooser it cannot fall back to the station's grid. */
+      MapListeningSource sources[32]={0};
+      guint count=map_listening_sources(v,gtk_audio_routing_snapshot_view(),
+                                      sources,G_N_ELEMENTS(sources));
+      if(!count)return;
+      lat=sources[0].lat;lon=sources[0].lon;
+   }
+   if(!v->follow_rig)v->manual_pan=TRUE; /* one-shot, not Follow */
    v->center_lat=lat;
    v->center_lon=lon;
    v->center_pending=TRUE;
