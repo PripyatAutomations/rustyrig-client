@@ -717,66 +717,6 @@ static MapUserMarker *map_user_marker_find(const char *uuid) {
    }
    return NULL;
 }
-static gboolean map_user_marker_add(const char *grid, rr_map_bounds_t *out) {
-   rr_map_bounds_t bounds;
-   if (!rr_map_grid_bounds(grid, &bounds)) {
-      return FALSE;
-   }
-   if (!map_view.user_markers) {
-      map_user_markers_load();
-   }
-   /* A second lookup recenters the existing marker instead of silently
-    * stacking visually identical pins. Rename remains independent of grid. */
-   for (guint i = 0; i < map_view.user_markers->len; i++) {
-      MapUserMarker *existing = g_ptr_array_index(map_view.user_markers, i);
-      if (g_ascii_strcasecmp(existing->grid, grid)) {
-         continue;
-      }
-      if (out) {
-         *out = bounds;
-      }
-      map_view.center_lat = bounds.lat;
-      map_view.center_lon = bounds.lon;
-      map_view.center_pending = TRUE;
-      map_view.manual_pan = FALSE;
-      map_view.zoom = MAX(map_view.zoom, 3.);
-      if (map_view.canvas) {
-         gtk_widget_queue_draw(map_view.canvas);
-      }
-      return TRUE;
-   }
-   if (map_view.user_markers->len >= MAP_USER_MARKER_LIMIT) {
-      return FALSE;
-   }
-   MapUserMarker *m = g_new0(MapUserMarker, 1);
-   char *uuid = g_uuid_string_random();
-   g_strlcpy(m->uuid, uuid, sizeof(m->uuid));
-   g_free(uuid);
-   g_strlcpy(m->grid, grid, sizeof(m->grid));
-   for (char *p = m->grid; *p; p++) {
-      *p = g_ascii_toupper(*p);
-   }
-   g_strlcpy(m->name, m->grid, sizeof(m->name));
-   m->lat = bounds.lat;
-   m->lon = bounds.lon;
-   m->created_at=(gint64)time(NULL);
-   gdk_rgba_parse(&m->color, "#ffcc44");
-   g_ptr_array_add(map_view.user_markers, m);
-   map_user_markers_save();
-   if (out) {
-      *out = bounds;
-   }
-   map_view.center_lat = bounds.lat;
-   map_view.center_lon = bounds.lon;
-   map_view.center_pending = TRUE;
-   map_view.manual_pan = FALSE;
-   map_view.zoom = MAX(map_view.zoom, 3.);
-   if (map_view.canvas) {
-      gtk_widget_queue_draw(map_view.canvas);
-   }
-   return TRUE;
-}
-
 /* Keep map colors coherent with GTK (including user-customized themes).
  * GtkSettings alone is insufficient: XFCE themes may be dark even when
  * gtk-application-prefer-dark-theme is false. Use the actual text color and
@@ -6717,7 +6657,9 @@ static gboolean map_user_marker_tooltip(GtkWidget *widget, gint x, gint y, gbool
 static gboolean map_saved_marker_edit(MapUserMarker *marker,gboolean creating) {
    if(!marker) return FALSE;
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
-   GtkWidget *dlg=gtk_dialog_new_with_buttons(creating?"Save decoded marker":"Edit saved marker",
+   GtkWidget *dlg=gtk_dialog_new_with_buttons(creating?
+      (marker->source[0] && strcmp(marker->source,"Manual")?
+       "Save decoded marker":"Place Marker"):"Edit saved marker",
       GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
@@ -11061,68 +11003,6 @@ static void map_page_destroyed(GtkWidget *widget, gpointer unused) {
    map_view.dataset_label = NULL;
    map_view.dragging = FALSE;
    map_view.legend_dragging = FALSE;
-}
-/* A locator is an area. Show a nearby populated place and only confirmed
- * enclosing administrative divisions, never claim a precise city fix. */
-static void map_lookup_grid_clicked(GtkButton *button, gpointer unused) {
-   (void)button;
-   (void)unused;
-   extern GtkWidget *main_window;
-   GtkWidget *dlg =
-      gtk_dialog_new_with_buttons("Look up Maidenhead grid", GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
-                                  GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, "_Look up", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
-   GtkWidget *entry = gtk_entry_new();
-   gtk_entry_set_max_length(GTK_ENTRY(entry), 8);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "e.g. FN31pr");
-   char *grid = rrclient_database_setting_get("station.gridsquare");
-   if (grid) {
-      gtk_entry_set_text(GTK_ENTRY(entry), grid);
-   }
-   g_free(grid);
-   GtkWidget *result = gtk_label_new("Enter a 2, 4, 6, or 8-character grid square, then press Look up.");
-   rr_gtk_status_watch(result,"gtk.map.grid-lookup",LOG_INFO);
-   gtk_label_set_xalign(GTK_LABEL(result), 0);
-   gtk_label_set_line_wrap(GTK_LABEL(result), TRUE);
-   gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 8);
-   gtk_box_pack_start(GTK_BOX(box), result, FALSE, FALSE, 8);
-   gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
-   gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_ACCEPT);
-   gtk_widget_show_all(dlg);
-   while (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
-      const char *grid = gtk_entry_get_text(GTK_ENTRY(entry));
-      rr_map_bounds_t bounds;
-      if (!rr_map_grid_bounds(grid, &bounds)) {
-         gtk_label_set_text(GTK_LABEL(result), "Enter a valid 2, 4, 6, or 8-character Maidenhead grid.");
-         continue;
-      }
-      /* A valid grid does not require either optional Natural Earth dataset.
-       * Offline place lookup is supplemental, never a marker prerequisite. */
-      rr_map_grid_place_t place = {0};
-      (void)rr_map_grid_place_lookup(grid, &place);
-      char distance[48] = "";
-      if (place.place[0]) {
-         g_snprintf(distance, sizeof(distance), " (%.0f km)", place.place_distance_km);
-      }
-      char *details = g_strdup_printf("Nearest mapped place: %s%s\nState/province: %s\nCountry: %s\n"
-                                      "(Grid location and place distance are approximate.)",
-                                      place.place[0] ? place.place : "Unavailable", distance, place.region[0] ? place.region : "Uncertain",
-                                      place.country[0] ? place.country : "Uncertain");
-      gtk_label_set_text(GTK_LABEL(result), details);
-      g_free(details);
-      rr_map_bounds_t center;
-      if (map_user_marker_add(gtk_entry_get_text(GTK_ENTRY(entry)), &center)) {
-         char *summary = g_strdup_printf("%s\nMarker saved: %s at %.6f°, %.6f° (grid center).", gtk_label_get_text(GTK_LABEL(result)),
-                                         gtk_entry_get_text(GTK_ENTRY(entry)), center.lat, center.lon);
-         gtk_label_set_text(GTK_LABEL(result), summary);
-         g_free(summary);
-      } else {
-         char *summary = g_strdup_printf("%s\nUnable to save marker. Check grid format or marker limit.", gtk_label_get_text(GTK_LABEL(result)));
-         gtk_label_set_text(GTK_LABEL(result), summary);
-         g_free(summary);
-      }
-   }
-   gtk_widget_destroy(dlg);
 }
 static void map_legend_save(MapView *v) {
    char data[80];
