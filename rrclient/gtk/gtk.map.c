@@ -3766,37 +3766,60 @@ static GdkRGBA map_sea_temp_color(double celsius) {
       .blue=colors[index].blue+(colors[index+1].blue-colors[index].blue)*fraction,
       .alpha=1.};
 }
+/* Screen-space thinning prevents coastal buoy clusters from covering ham
+ * decodes at world zoom.  Only the drawing is thinned; source data remains
+ * intact for station hit-testing and details. */
 static void map_sea_points_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(!v->sea_points || !v->sea_points_updated ||
-      (gint64)time(NULL)-v->sea_points_updated>21600)return;
+      (gint64)time(NULL)-v->sea_points_updated>21600 || w<=0 || h<=0)return;
    const gint64 now=(gint64)time(NULL);
+   const int spacing=v->zoom<2.5?52:v->zoom<5.?34:v->zoom<8.?20:0;
+   const int cols=spacing?(w+spacing-1)/spacing:0;
+   const int rows=spacing?(h+spacing-1)/spacing:0;
+   guint8 *occupied=spacing?g_malloc0((gsize)cols*rows):NULL;
    cairo_save(cr);
    for(guint i=0;i<v->sea_points->len;i++) {
       const MapSeaPoint *p=&g_array_index(v->sea_points,MapSeaPoint,i);
       if(p->observed_at>now+600 || now-p->observed_at>21600)continue;
       double x,y;
       project(v,p->lon,p->lat,w,h,&x,&y);
-      if(x< -30.||x>w+30.||y< -30.||y>h+30.)continue;
-      const double radius=MAX(3.,5.*map_marker_draw_scale(v));
-      cairo_new_path(cr);
-      cairo_arc(cr,x,y,radius,0.,2.*M_PI);
+      if(x<0.||x>=w||y<0.||y>=h)continue;
+      if(occupied) {
+         const int cell_x=MIN(cols-1,(int)x/spacing);
+         const int cell_y=MIN(rows-1,(int)y/spacing);
+         guint8 *cell=&occupied[(gsize)cell_y*cols+cell_x];
+         if(*cell)continue;
+         *cell=1;
+      }
+      /* A slim thermometer/temperature bar, never a decoder spot shape. */
+      const double scale=map_marker_draw_scale(v);
+      const double size=MAX(4.,5.*scale);
       map_source(cr,map_sea_temp_color(p->celsius),.95);
+      cairo_rectangle(cr,x-size*.28,y-size,size*.56,size*2.);
       cairo_fill_preserve(cr);
       cairo_set_source_rgba(cr,.03,.08,.15,.95);
-      cairo_set_line_width(cr,1.1);
+      cairo_set_line_width(cr,1.);
       cairo_stroke(cr);
-      if(v->zoom>=2.5) {
+      cairo_move_to(cr,x+size*.45,y-size*.65);
+      cairo_line_to(cr,x+size*.9,y-size*.65);
+      cairo_move_to(cr,x+size*.45,y);
+      cairo_line_to(cr,x+size*.9,y);
+      cairo_move_to(cr,x+size*.45,y+size*.65);
+      cairo_line_to(cr,x+size*.9,y+size*.65);
+      cairo_stroke(cr);
+      if(v->zoom>=5.) {
          char label[48];
          if(v->measure_metric)
             g_snprintf(label,sizeof(label),"%.1f°C",p->celsius);
          else g_snprintf(label,sizeof(label),"%.1f°F",p->celsius*1.8+32.);
          cairo_set_font_size(cr,map_label_font(v,9.));
          cairo_set_source_rgba(cr,.95,.97,.99,.95);
-         cairo_move_to(cr,x+radius+3.,y+3.);
+         cairo_move_to(cr,x+size+4.,y+3.);
          cairo_show_text(cr,label);
       }
    }
    cairo_restore(cr);
+   g_free(occupied);
 }
 /* One integrated land-temperature layer: the global model field is
  * clipped to Natural Earth land polygons; real METAR thermometer points
