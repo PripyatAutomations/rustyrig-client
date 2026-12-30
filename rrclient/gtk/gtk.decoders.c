@@ -556,7 +556,7 @@ static void decode_alert_own_call(const rr_local_modem_decode_t *d, const char *
       g_strdup_printf("%s\n%s\n%s",d->engine,context,body);
    /* A CQ from our call is prominent, but not treated as a security alarm.
     * Normal urgency for own CQ and directed calls; no modal interruption. */
-   ui_notify_message(title,details,NOTIFY_URGENCY_NORMAL,10000);
+   ui_notify_message(title,details,RR_UI_NOTIFY_URGENCY_NORMAL,10000);
    g_free(details);g_free(other);g_free(title);
 }
 
