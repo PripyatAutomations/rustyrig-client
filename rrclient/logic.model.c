@@ -834,6 +834,10 @@ gboolean rr_logic_timer_reset(const char *id) {
    }
    b->timer_pulse_deadline_us=0;
    for(unsigned edge=0;edge<2;edge++) {
+      if(b->timer_solar_pulse_source[edge]) {
+         g_source_remove(b->timer_solar_pulse_source[edge]);
+         b->timer_solar_pulse_source[edge]=0;
+      }
       b->timer_solar_deadline_us[edge]=0;
       char pin[RR_CONTROL_NAME_LEN];
       g_snprintf(pin,sizeof(pin),"%s.%s",id,
