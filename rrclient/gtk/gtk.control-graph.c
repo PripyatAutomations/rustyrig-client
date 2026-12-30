@@ -1212,6 +1212,24 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       }
       gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Interval (days / hours / minutes / seconds)"), FALSE, FALSE, 4);
       gtk_box_pack_start(GTK_BOX(box), times, FALSE, FALSE, 4);
+      GtkWidget *pulse_mode=gtk_combo_box_text_new();
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(pulse_mode),
+         "1 event (momentary)");
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(pulse_mode),
+         "Timed HIGH duration");
+      gtk_combo_box_set_active(GTK_COMBO_BOX(pulse_mode),
+         b->timer_pulse_ms ? 1 : 0);
+      GtkWidget *pulse_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+      GtkWidget *pulse_length=gtk_spin_button_new_with_range(0.001,1209600.,.1);
+      gtk_spin_button_set_digits(GTK_SPIN_BUTTON(pulse_length),3);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(pulse_length),
+         b->timer_pulse_ms ? b->timer_pulse_ms/1000. : 1.);
+      gtk_box_pack_start(GTK_BOX(pulse_row),pulse_mode,TRUE,TRUE,0);
+      gtk_box_pack_start(GTK_BOX(pulse_row),pulse_length,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(pulse_row),gtk_label_new("seconds"),FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Output pulse width"),FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),pulse_row,FALSE,FALSE,4);
+
       GtkWidget *daily = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
       GtkWidget *clock[3];
       const char *clocknames[] = {"Hour", "Minute", "Second"};
@@ -1282,7 +1300,13 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          gboolean solar_ok =
             rr_logic_timer_solar_configure(b->id, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(location)),
                                            gtk_spin_button_get_value(GTK_SPIN_BUTTON(latitude)), gtk_spin_button_get_value(GTK_SPIN_BUTTON(longitude)), 0);
-         if (total >= 100. && total <= 1209600000. && solar_ok && pair_ok && rr_logic_timer_configure(b->id, which, (guint)total, seconds)) {
+         const gboolean timed=gtk_combo_box_get_active(GTK_COMBO_BOX(pulse_mode))==1;
+         const guint pulse_ms=timed ?
+            (guint)CLAMP(round(gtk_spin_button_get_value(
+               GTK_SPIN_BUTTON(pulse_length))*1000.),1.,1209600000.) : 0u;
+         if (total >= 100. && total <= 1209600000. && solar_ok && pair_ok &&
+             rr_logic_timer_pulse_width(b->id,pulse_ms) &&
+             rr_logic_timer_configure(b->id, which, (guint)total, seconds)) {
             changed();
          } else {
             GtkWidget *warning = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
