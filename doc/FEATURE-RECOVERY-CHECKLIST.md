@@ -18,6 +18,12 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 selected satellite track styling and viewport clipping (implemented / verify)
+
+- `rrclient/gtk/gtk.map.c` `9ea13ec2`: selected satellite's orbital period determines a current/nearby pass drawn in **solid amber** and the later upcoming track drawn in **lighter, dashed amber** (same bird). The geometric horizon footprint remains solid.
+- Tracks use continuous longitude unwrapping per phase plus shifted world copies clipped exactly to the Cairo canvas viewport. This prevents anti-meridian recentering from creating abrupt interior endpoints and makes visible edge crossings touch the map boundaries. A geosynchronous/very slow orbit retains a short solid-only window.
+- `rrclient/tests/test_map_satellite_track.py` `e2da81c1` guards style/period/wrap behavior including an antimeridian crossing. Not run. **VERIFY** live ISS / LEO map at zoom 1 and higher, panning across ±180°, current-vs-next orbit readability, and edge continuation. No builds/CI and `main` unchanged.
+
 ## December 30 map Layers picker dismissal (implemented / verify)
 
 - `rrclient/gtk/gtk.map.c` `a4315c4b` makes the existing Layers GtkPopover modal, so native GTK Escape/outside-click dismissal works on the map canvas while layer controls remain editable. The Layers toolbar still toggles the picker.
