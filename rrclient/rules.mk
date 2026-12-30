@@ -463,10 +463,10 @@ ${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs} $(if $(filter WIN64,$(OS
 ifeq ($(OS),WIN64)
 	@objdump -f $@ | grep -Fq pei-x86-64 || { echo "ERROR: GTK module is not Win64 PE" >&2; exit 2; }
 else
-	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo "ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1" >&2; exit 2; }
-	@nm -D --undefined-only $@ | grep -Fq rrui_gtk_schematic_draw || { echo "ERROR: schematic renderer reference missing from GTK module" >&2; exit 2; }
-	@if nm -D --undefined-only $@ | grep -Fq ' ui_notify_message'; then echo "ERROR: rrclient-gtk.so has an unresolved ui_notify_message reference; check USE_LIBNOTIFY and rebuild GTK module objects" >&2; exit 2; fi
-	@if nm -D --defined-only $@ | grep -E " [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$" >/dev/null; then echo "ERROR: GTK module embeds a duplicate graph renderer" >&2; exit 2; fi
+	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo 'ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1' >&2; exit 2; }
+	@nm -D --undefined-only $@ | grep -Fq rrui_gtk_schematic_draw || { echo 'ERROR: schematic renderer reference missing from GTK module' >&2; exit 2; }
+	@if nm -D --undefined-only $@ | grep -Fq ui_notify_message; then echo 'ERROR: rrclient-gtk.so has an unresolved ui_notify_message reference; check USE_LIBNOTIFY and rebuild GTK module objects' >&2; exit 2; fi
+	@if nm -D --defined-only $@ | grep -E ' [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$' >/dev/null; then echo 'ERROR: GTK module embeds a duplicate graph renderer' >&2; exit 2; fi
 endif
 	@ls -a1ls $@
 	@file $@
