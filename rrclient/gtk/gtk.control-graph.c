@@ -1148,6 +1148,28 @@ gboolean rr_logic_canvas_remove_block(const char *id) {
    changed();
    return TRUE;
 }
+typedef struct {
+   GtkWidget *interval_section;
+   GtkWidget *daily_section;
+   GtkWidget *solar_section;
+   GtkWidget *output_section;
+   GtkWidget *pulse_length;
+   GtkWidget *pulse_mode;
+} rr_logic_timer_properties_t;
+static void logic_timer_properties_changed(GtkComboBox *combo,gpointer user) {
+   rr_logic_timer_properties_t *ui=user;
+   (void)combo;
+   const gint mode=gtk_combo_box_get_active(GTK_COMBO_BOX(
+      g_object_get_data(G_OBJECT(ui->pulse_mode),"timer-mode")));
+   const gboolean duration=mode==0;
+   const gboolean solar=mode==4;
+   gtk_widget_set_visible(ui->interval_section,mode>=0 && mode<=2);
+   gtk_widget_set_visible(ui->daily_section,mode==3);
+   gtk_widget_set_visible(ui->solar_section,solar);
+   gtk_widget_set_visible(ui->output_section,mode>=1 && mode<=4);
+   gtk_widget_set_sensitive(ui->pulse_length,!duration &&
+      gtk_combo_box_get_active(GTK_COMBO_BOX(ui->pulse_mode))==1);
+}
 static void logic_timer_pulse_mode_changed(GtkComboBox *mode, gpointer field) {
    gtk_widget_set_sensitive(GTK_WIDGET(field),
       gtk_combo_box_get_active(mode)==1);
@@ -1223,8 +1245,11 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          gtk_box_pack_start(GTK_BOX(part), fields[i], FALSE, FALSE, 2);
          gtk_box_pack_start(GTK_BOX(times), part, FALSE, FALSE, 2);
       }
-      gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Interval (days / hours / minutes / seconds)"), FALSE, FALSE, 4);
-      gtk_box_pack_start(GTK_BOX(box), times, FALSE, FALSE, 4);
+      GtkWidget *interval_section=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+      gtk_box_pack_start(GTK_BOX(interval_section),
+         gtk_label_new("Interval (days / hours / minutes / seconds)"),FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(interval_section),times,FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(box),interval_section,FALSE,FALSE,4);
       GtkWidget *pulse_mode=gtk_combo_box_text_new();
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(pulse_mode),
          "EVENT — notify once, no CV pulse");
@@ -1237,16 +1262,16 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       GtkWidget *pulse_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
       GtkWidget *pulse_length=gtk_spin_button_new_with_range(0.001,1000000000.,.1);
       gtk_spin_button_set_digits(GTK_SPIN_BUTTON(pulse_length),3);
-      g_signal_connect(pulse_mode,"changed",
-         G_CALLBACK(logic_timer_pulse_mode_changed),pulse_length);
-      logic_timer_pulse_mode_changed(GTK_COMBO_BOX(pulse_mode),pulse_length);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(pulse_length),
          b->timer_pulse_ms ? b->timer_pulse_ms/1000. : 1.);
       gtk_box_pack_start(GTK_BOX(pulse_row),pulse_mode,TRUE,TRUE,0);
       gtk_box_pack_start(GTK_BOX(pulse_row),pulse_length,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(pulse_row),gtk_label_new("seconds"),FALSE,FALSE,0);
-      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Output on trigger (Delay / Repeat / Daily / Solar)"),FALSE,FALSE,4);
-      gtk_box_pack_start(GTK_BOX(box),pulse_row,FALSE,FALSE,4);
+      GtkWidget *output_section=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+      gtk_box_pack_start(GTK_BOX(output_section),
+         gtk_label_new("Output on trigger"),FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(output_section),pulse_row,FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(box),output_section,FALSE,FALSE,4);
 
       GtkWidget *daily = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
       GtkWidget *clock[3];
@@ -1259,14 +1284,19 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          gtk_box_pack_start(GTK_BOX(daily), gtk_label_new(clocknames[i]), FALSE, FALSE, 2);
          gtk_box_pack_start(GTK_BOX(daily), clock[i], FALSE, FALSE, 2);
       }
-      gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Daily time (host local time)"), FALSE, FALSE, 4);
-      gtk_box_pack_start(GTK_BOX(box), daily, FALSE, FALSE, 4);
+      GtkWidget *daily_section=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+      gtk_box_pack_start(GTK_BOX(daily_section),
+         gtk_label_new("Daily time (host local time)"),FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(daily_section),daily,FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(box),daily_section,FALSE,FALSE,4);
+      GtkWidget *solar_section=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
       GtkWidget *solar_threshold = gtk_combo_box_text_new();
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(solar_threshold), "Civil twilight (sun -6 degrees)");
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(solar_threshold), "RF greyline (sun -3 degrees)");
       gtk_combo_box_set_active(GTK_COMBO_BOX(solar_threshold), b->timer_on_event >= 2 ? 1 : 0);
-      gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Solar threshold"), FALSE, FALSE, 4);
-      gtk_box_pack_start(GTK_BOX(box), solar_threshold, FALSE, FALSE, 4);
+      gtk_box_pack_start(GTK_BOX(solar_section),
+         gtk_label_new("Solar threshold"),FALSE,FALSE,2);
+      gtk_box_pack_start(GTK_BOX(solar_section),solar_threshold,FALSE,FALSE,2);
       GtkWidget *solar_offsets[2];
       for (unsigned edge = 0; edge < 2; edge++) {
          GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -1275,11 +1305,11 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          gtk_spin_button_set_value(GTK_SPIN_BUTTON(solar_offsets[edge]), (edge == 0 ? b->timer_on_offset_seconds : b->timer_off_offset_seconds) / 60.);
          gtk_box_pack_start(GTK_BOX(row), gtk_label_new("Offset (min)"), FALSE, FALSE, 4);
          gtk_box_pack_start(GTK_BOX(row), solar_offsets[edge], FALSE, FALSE, 4);
-         gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 4);
+         gtk_box_pack_start(GTK_BOX(solar_section),row,FALSE,FALSE,4);
       }
       GtkWidget *location = gtk_check_button_new_with_label("Enable solar schedule at this location");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(location), b->timer_location_set);
-      gtk_box_pack_start(GTK_BOX(box), location, FALSE, FALSE, 4);
+      gtk_box_pack_start(GTK_BOX(solar_section),location,FALSE,FALSE,4);
       GtkWidget *coordinates = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
       GtkWidget *latitude = gtk_spin_button_new_with_range(-90., 90., .0001);
       GtkWidget *longitude = gtk_spin_button_new_with_range(-180., 180., .0001);
@@ -1291,8 +1321,20 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(coordinates), latitude, FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(coordinates), gtk_label_new("Longitude"), FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(coordinates), longitude, FALSE, FALSE, 2);
-      gtk_box_pack_start(GTK_BOX(box), coordinates, FALSE, FALSE, 4);
+      gtk_box_pack_start(GTK_BOX(solar_section),coordinates,FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),solar_section,FALSE,FALSE,4);
+      rr_logic_timer_properties_t ui={
+         .interval_section=interval_section,.daily_section=daily_section,
+         .solar_section=solar_section,.output_section=output_section,
+         .pulse_mode=pulse_mode,.pulse_length=pulse_length
+      };
+      g_object_set_data(G_OBJECT(pulse_mode),"timer-mode",mode);
+      g_signal_connect(mode,"changed",
+         G_CALLBACK(logic_timer_properties_changed),&ui);
+      g_signal_connect(pulse_mode,"changed",
+         G_CALLBACK(logic_timer_properties_changed),&ui);
       gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      logic_timer_properties_changed(GTK_COMBO_BOX(mode),&ui);
       /* Start, Stop and Reset operate on the live scheduler without
        * dismissing the properties editor. Only Cancel, Remove and the
        * Apply response close it. Start also applies edited settings. */
