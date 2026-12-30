@@ -214,6 +214,8 @@ typedef struct {
    guint satellite_pass_tick, satellite_alert_tick;
    guint64 satellite_selected;
    GHashTable *satellite_visible_ids; /* guint64 NORAD identifiers */
+   gboolean satellite_above_horizon;
+   guint satellite_min_elevation;
    GArray *satellite_alerts; /* MapSatelliteAlert; persisted per client. */
    GtkWidget *satellite_alert_rows, *satellite_lead, *satellite_elevation;
    gboolean metar_fetching,metar_stopping;
@@ -2968,6 +2970,8 @@ static void map_satellite_picker_populate(MapView *v) {
 /* Visible satellites are an explicit set, independent of the one tracked
  * for ground tracks and pass alerts. Preserve NORAD IDs across catalog reloads. */
 #define MAP_SAT_VISIBLE_KEY "map.satellite.visible.ids"
+#define MAP_SAT_HORIZON_KEY "map.satellite.above_horizon"
+#define MAP_SAT_MIN_ELEVATION_KEY "map.satellite.min_elevation"
 static void map_sat_visible_save(MapView *v) {
    GString *ids=g_string_new(NULL);
    if(v->satellite_visible_ids) {
@@ -3027,6 +3031,7 @@ typedef struct {
    GtkListStore *store;
    GtkTreeModel *filtered;
    GtkWidget *search;
+   GtkWidget *group_checks[MAP_SAT_GROUP_COUNT];
 } MapSatVisibleDialog;
 static gboolean map_sat_visible_filter(GtkTreeModel *model,
                                         GtkTreeIter *iter,gpointer data) {
@@ -3062,6 +3067,42 @@ static void map_sat_visible_toggle(GtkCellRendererToggle *renderer,
    map_sat_visible_save(ui->view);
    if(ui->view->canvas)gtk_widget_queue_draw(ui->view->canvas);
 }
+static void map_sat_visible_group(GtkToggleButton *button,gpointer data) {
+   MapSatVisibleDialog *ui=data;
+   guint group=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button),"sat-group"));
+   gboolean enable=gtk_toggle_button_get_active(button);
+   GtkTreeIter iter;
+   gboolean valid=gtk_tree_model_get_iter_first(GTK_TREE_MODEL(ui->store),&iter);
+   while(valid) {
+      guint64 id=0;
+      guint row_group=0;
+      gtk_tree_model_get(GTK_TREE_MODEL(ui->store),&iter,
+                         2,&id,3,&row_group,-1);
+      if(row_group==group) {
+         gtk_list_store_set(ui->store,&iter,0,enable,-1);
+         map_sat_visible_set(ui->view,id,enable);
+      }
+      valid=gtk_tree_model_iter_next(GTK_TREE_MODEL(ui->store),&iter);
+   }
+   map_sat_visible_save(ui->view);
+   if(ui->view->canvas)gtk_widget_queue_draw(ui->view->canvas);
+}
+static void map_sat_horizon_changed(GtkToggleButton *button,gpointer data) {
+   MapView *v=data;
+   v->satellite_above_horizon=gtk_toggle_button_get_active(button);
+   rrclient_database_setting_set(MAP_SAT_HORIZON_KEY,
+                                  v->satellite_above_horizon?"1":"0");
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_sat_elevation_changed(GtkSpinButton *button,gpointer data) {
+   MapView *v=data;
+   v->satellite_min_elevation=CLAMP(
+       gtk_spin_button_get_value_as_int(button),0,90);
+   gchar *value=g_strdup_printf("%u",v->satellite_min_elevation);
+   rrclient_database_setting_set(MAP_SAT_MIN_ELEVATION_KEY,value);
+   g_free(value);
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
 static void map_sat_visible_bulk(GtkButton *button,gpointer data) {
    MapSatVisibleDialog *ui=data;
    const gboolean enable=GPOINTER_TO_INT(g_object_get_data(
@@ -3088,11 +3129,13 @@ static void map_sat_visible_choose(GtkButton *button,gpointer user) {
    GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    MapSatVisibleDialog ui={0};
    ui.view=v;
-   ui.store=gtk_list_store_new(3,G_TYPE_BOOLEAN,G_TYPE_STRING,G_TYPE_UINT64);
+   ui.store=gtk_list_store_new(4,G_TYPE_BOOLEAN,G_TYPE_STRING,G_TYPE_UINT64,G_TYPE_UINT);
    ui.search=gtk_search_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(ui.search),
       "Filter satellite name, group or NORAD ID");
    gtk_box_pack_start(GTK_BOX(content),ui.search,FALSE,FALSE,4);
+   GtkWidget *groups=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+   gtk_box_pack_start(GTK_BOX(content),groups,FALSE,FALSE,3);
    GHashTable *seen=g_hash_table_new_full(g_int64_hash,g_int64_equal,g_free,NULL);
    for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
       GArray *catalog=v->omm_elements[group];
@@ -3108,11 +3151,34 @@ static void map_sat_visible_choose(GtkButton *button,gpointer user) {
          gtk_list_store_append(ui.store,&iter);
          gtk_list_store_set(ui.store,&iter,
              0,map_sat_visible_has(v,sat->norad_id),
-             1,label,2,sat->norad_id,-1);
+             1,label,2,sat->norad_id,3,group,-1);
          g_free(label);
       }
    }
    g_hash_table_unref(seen);
+   for(guint i=0;i<MAP_SAT_GROUP_COUNT;i++) {
+      ui.group_checks[i]=gtk_check_button_new_with_label(map_tle_groups[i]);
+      g_object_set_data(G_OBJECT(ui.group_checks[i]),"sat-group",GUINT_TO_POINTER(i));
+      gtk_box_pack_start(GTK_BOX(groups),ui.group_checks[i],FALSE,FALSE,0);
+      g_signal_connect(ui.group_checks[i],"toggled",
+                       G_CALLBACK(map_sat_visible_group),&ui);
+   }
+   GtkWidget *horizon=gtk_check_button_new_with_label(
+      "Above receiver horizon only");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(horizon),
+                                v->satellite_above_horizon);
+   g_signal_connect(horizon,"toggled",G_CALLBACK(map_sat_horizon_changed),v);
+   gtk_box_pack_start(GTK_BOX(content),horizon,FALSE,FALSE,3);
+   GtkWidget *elevation=gtk_spin_button_new_with_range(0,90,1);
+   gtk_spin_button_set_value(GTK_SPIN_BUTTON(elevation),v->satellite_min_elevation);
+   g_signal_connect(elevation,"value-changed",G_CALLBACK(map_sat_elevation_changed),v);
+   GtkWidget *elrow=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+   gtk_box_pack_start(GTK_BOX(elrow),gtk_label_new("Minimum elevation (°)"),FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(elrow),elevation,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(content),elrow,FALSE,FALSE,3);
+   gtk_widget_set_tooltip_text(horizon,
+      "Uses the active located rig/SDR. When unavailable, hides additional "
+      "satellites instead of assuming an observer position.");
    ui.filtered=gtk_tree_model_filter_new(GTK_TREE_MODEL(ui.store),NULL);
    gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(ui.filtered),
                                            map_sat_visible_filter,&ui,NULL);
@@ -3202,7 +3268,10 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    }
    if(started)cairo_stroke(cr);
    /* User-selected catalog subset; never arbitrate by catalog order. */
-   for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
+   double observer_lat=0.,observer_lon=0.;
+   const gboolean have_observer=!v->satellite_above_horizon ||
+       map_follow_position(v,&observer_lat,&observer_lon);
+   for(guint group=0;group<MAP_SAT_GROUP_COUNT && have_observer;group++) {
       GArray *catalog=v->omm_elements[group];
       if(!catalog)continue;
       for(guint i=0;i<catalog->len;i++) {
@@ -3210,6 +3279,12 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
          if(sat->norad_id==v->satellite_selected ||
             !map_sat_visible_has(v,sat->norad_id) ||
             !map_sgp4_position(sat,now,&lat,&lon,NULL))continue;
+         if(v->satellite_above_horizon) {
+            sgp4_look_angles_t look={0};
+            if(!map_sgp4_look(sat,now,observer_lat,observer_lon,&look) ||
+               sgp4_rad_to_deg(look.elevation_rad)<v->satellite_min_elevation)
+               continue;
+         }
          double x,y;
          project(v,lon,lat,w,h,&x,&y);
          if(period>0.)x+=round((w*.5-x)/period)*period;
@@ -9623,6 +9698,17 @@ void rr_gtk_map_init(void) {
    map_sat_alerts_load(v);
    v->satellite_visible_ids=g_hash_table_new_full(
          g_int64_hash,g_int64_equal,g_free,NULL);
+   char *horizon_setting=rrclient_database_setting_get(MAP_SAT_HORIZON_KEY);
+   v->satellite_above_horizon=horizon_setting && !strcmp(horizon_setting,"1");
+   g_free(horizon_setting);
+   char *elevation_setting=rrclient_database_setting_get(MAP_SAT_MIN_ELEVATION_KEY);
+   if(elevation_setting) {
+      char *end=NULL;
+      long elevation=strtol(elevation_setting,&end,10);
+      if(end!=elevation_setting && !*end && elevation>=0 && elevation<=90)
+         v->satellite_min_elevation=(guint)elevation;
+      g_free(elevation_setting);
+   }
    char *visible_ids=rrclient_database_setting_get(MAP_SAT_VISIBLE_KEY);
    if(visible_ids) {
       gchar **tokens=g_strsplit(visible_ids,",",-1);
