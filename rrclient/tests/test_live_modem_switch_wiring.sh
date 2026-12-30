@@ -25,6 +25,8 @@ grep -Fq '*snap_y = routing_node_y(peer_node)+peer_port->y;' "$src"
 grep -Fq 'strchr("FGSLVCYlbhWDZJ",info_b.kind)' "$src"
 grep -Fq 'strchr("FGSLVCYlbhWDZJ",info_a.kind)' "$src"
 grep -Fq 'const unsigned from=outlet_rate ? outlet_rate :' "$src"
+grep -Fq 'outlet_rate!=sink_clock;' "$src"
+grep -Fq 'outlet_rate && (!strcmp(b->id,"local.mix.rx.lq")' "$src"
 echo 'PASS: modem patch validation uses authoritative core state and PCM socket identity'
 
 # All real producer nodes must precede modem RX edge construction.
