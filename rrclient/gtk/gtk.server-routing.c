@@ -335,7 +335,7 @@ static gboolean audio_rpc_stats_observe(const char *csv) {
    if(v[6])valid=FALSE;
    if(valid) {
       g_snprintf(audio_rpc_diagnostics,sizeof(audio_rpc_diagnostics),
-         "Server RPC totals: sent %" G_GUINT64_FORMAT
+         "Server RPC totals: registered %" G_GUINT64_FORMAT
          " · replies %" G_GUINT64_FORMAT
          " · rejected %" G_GUINT64_FORMAT
          " · timeout %" G_GUINT64_FORMAT
