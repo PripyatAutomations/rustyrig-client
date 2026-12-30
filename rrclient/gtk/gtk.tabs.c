@@ -325,25 +325,39 @@ static const tab_color_t *tab_server_color(GtkNotebook *notebook, const char *se
    return stored;
 }
 
+/* The selected page must read as selected regardless of its origin.
+ * Some local pages (&localsdr, status, local device routing) intentionally
+ * lack rr-server-name and previously inherited an unshaded theme toggle.
+ * The shared selected rule lives on each tab's button, not its labels. */
 static void tab_apply_color(GtkNotebook *notebook, GtkWidget *page, GtkWidget *widget) {
    const char *server = g_object_get_data(G_OBJECT(page), "rr-server-name");
-
-   if (!server || !*server) {
-      return;
-   }
-   const tab_color_t *color = tab_server_color(notebook, server);
-   const char *foreground = color->light ? "#000000" : "#ffffff";
+   const tab_color_t *color = server && *server ?
+                               tab_server_color(notebook, server) : NULL;
+   const char *foreground = color ? (color->light ? "#000000" : "#ffffff") : "#f3f7fc";
    char css[1024];
-   g_snprintf(css, sizeof(css),
-              "* {background-image:none; background-color:rgb(%u,%u,%u); color:%s;}"
-              "button:checked {box-shadow:inset 0 -3px %s; border-color:%s;}"
-              "button:hover {border-color:%s;} button label {color:%s;}",
-              color->r, color->g, color->b, foreground, foreground, foreground, foreground, foreground);
+   if (color) {
+      g_snprintf(css, sizeof(css),
+         "* {background-image:none; background-color:rgb(%u,%u,%u); color:%s;}"
+         "button:checked {background-color:rgb(%u,%u,%u);"
+         " box-shadow:inset 0 -3px %s, inset 0 0 0 1px %s; border-color:%s;}"
+         "button:hover {border-color:%s;} button label {color:%s;}",
+         color->r,color->g,color->b,foreground,
+         color->r,color->g,color->b,foreground,foreground,
+         foreground,foreground,foreground);
+   } else {
+      g_snprintf(css,sizeof(css),
+         "button.tab:checked {background-image:none;"
+         " background-color:rgba(90,151,188,.38);"
+         " border-color:#79b9df;"
+         " box-shadow:inset 0 -3px #9ad3f4, inset 0 0 0 1px #79b9df;}"
+         "button.tab:checked label {color:%s;}",foreground);
+   }
    GtkCssProvider *provider = gtk_css_provider_new();
    gtk_css_provider_load_from_data(provider, css, -1, NULL);
-   gtk_style_context_add_provider(gtk_widget_get_style_context(widget), GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+   gtk_style_context_add_provider(gtk_widget_get_style_context(widget),
+      GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
    g_object_unref(provider);
-   gtk_widget_set_tooltip_text(widget, server);
+   if(server && *server)gtk_widget_set_tooltip_text(widget, server);
 }
 
 static void tab_native_color(GtkNotebook *notebook, GtkWidget *page, guint number, gpointer data) {
