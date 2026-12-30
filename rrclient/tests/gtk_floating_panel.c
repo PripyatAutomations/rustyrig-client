@@ -599,6 +599,48 @@ int main(int argc, char **argv) {
    g_assert_cmpint(gtk_widget_get_margin_start(first_frame), ==, saved_x);
    g_assert_cmpint(gtk_widget_get_margin_top(first_frame), ==, saved_y);
    rr_floating_panel_destroy(first);
+
+   /* One native viewer, but two independent tab presentation records. */
+   GtkWidget *view_a=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+   GtkWidget *view_b=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+   gtk_notebook_append_page(GTK_NOTEBOOK(tabs),view_a,gtk_label_new("View A"));
+   gtk_notebook_append_page(GTK_NOTEBOOK(tabs),view_b,gtk_label_new("View B"));
+   gtk_widget_show_all(tabs);
+   RRFloatPanel *shared=rr_floating_panel_new(GTK_OVERLAY(overlay),
+      GTK_NOTEBOOK(tabs),"fixture-view-panel","Shared");
+   rr_floating_panel_show(shared);
+   drain_events();
+   rr_floating_panels_view_changed(view_a);
+   shared->zoom=15;shared->opacity=80;shared->rolled=FALSE;
+   gtk_widget_set_margin_start(shared->frame,45);
+   gtk_widget_set_margin_top(shared->frame,115);
+   panel_view_snapshot(shared,panel_active_view);
+   rr_floating_panels_view_changed(view_b);
+   shared->zoom=-20;shared->opacity=55;shared->rolled=TRUE;
+   gtk_widget_set_margin_start(shared->frame,120);
+   panel_view_snapshot(shared,panel_active_view);
+   rr_floating_panels_view_changed(view_a);
+   g_assert_cmpint(shared->zoom,==,15);
+   g_assert_cmpint(shared->opacity,==,80);
+   g_assert_false(shared->rolled);
+   g_assert_cmpint(gtk_widget_get_margin_start(shared->frame),==,45);
+   rr_floating_panels_view_changed(view_b);
+   g_assert_cmpint(shared->zoom,==,-20);
+   g_assert_cmpint(shared->opacity,==,55);
+   g_assert_true(shared->rolled);
+   /* The menu's selection changes visibility, never the live instance. */
+   panel_visibility_mode(shared,FALSE);
+   panel_visibility_set_known(shared,FALSE);
+   g_assert_false(panel_view_allowed(shared,"tab:View A"));
+   g_assert_false(panel_view_allowed(shared,"tab:View B"));
+   char *view_key=panel_view_pref_named(shared->id,"tab:View A");
+   rrclient_database_setting_set(view_key,"true");
+   g_free(view_key);
+   g_assert_true(panel_view_allowed(shared,"tab:View A"));
+   g_assert_false(panel_view_allowed(shared,"tab:View B"));
+   panel_visibility_mode(shared,TRUE);
+   g_assert_true(panel_view_allowed(shared,"tab:future-new-view"));
+   rr_floating_panel_destroy(shared);
    gtk_widget_destroy(window);
 
    return 0;
