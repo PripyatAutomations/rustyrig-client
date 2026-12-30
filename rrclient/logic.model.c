@@ -1748,6 +1748,11 @@ gboolean rr_logic_connect(const char *src, const char *dst, unsigned pin, gboole
    char parent_id[RR_CONTROL_NAME_LEN];
    logic_pin_parent(src, parent_id);
    gate_view_t *target = rr_logic_find(dst), *source = rr_logic_find(parent_id);
+   /* An EVENT output is a discrete addressed notification, not Boolean
+    * HIGH. Require Timed/Held CV before connecting to Boolean gate pins.
+    * Solar OUT remains the maintained day/night CV state. */
+   if(source && source->timer && source->timer_output_mode==0 &&
+      (source->timer_mode<4 || strcmp(parent_id,src)))return FALSE;
    if (!rr_logic_model || !src || !target || (logic_pages && !rr_pages_wire_allowed(logic_pages, parent_id, dst)) || target->constant || target->note ||
        (source && source->sign) || rr_logic_wire_count >= MAX_UI_WIRES) {
       return FALSE;
