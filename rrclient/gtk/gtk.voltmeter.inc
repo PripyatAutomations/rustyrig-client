@@ -401,6 +401,13 @@ static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    rr_floating_panel_set_default_dimensions(f->panel, MAX(200, 36 * (gint)f->digits + 36), 135);
    rr_floating_panel_set_close_callback(f->panel, voltage_face_close, GUINT_TO_POINTER(slot));
    rr_floating_panel_set_properties_callback(f->panel, voltage_face_properties_open, GUINT_TO_POINTER(slot));
+   /* The meter's graph node has a stable slot ID, independent of the
+    * floating display's title or saved window identity. Use the shared
+    * Show in graph action for both the display and the panel chrome. */
+   char graph_id[64];
+   g_snprintf(graph_id,sizeof(graph_id),"meter.voltage.%u",slot);
+   rr_floating_panel_set_graph_callback(f->panel,
+                                        routing_panel_show_graph,graph_id,NULL);
    GtkWidget *body = rr_floating_panel_body(f->panel);
    f->display = gtk_drawing_area_new();
    gtk_widget_set_size_request(f->display, 48, 24);
