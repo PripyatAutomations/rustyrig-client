@@ -598,6 +598,41 @@ static gboolean logic_solar_latest(const gate_view_t *b, gint64 now, gint64 late
    }
    return latest[0] != G_MININT64 && latest[1] != G_MININT64;
 }
+typedef struct {
+   char id[RR_CONTROL_NAME_LEN];
+   guint edge; /* 0 dusk, 1 dawn */
+} logic_solar_pulse_t;
+static gboolean logic_solar_pulse_end(gpointer user) {
+   const logic_solar_pulse_t *pulse=user;
+   gate_view_t *b=rr_logic_find(pulse->id);
+   if(b && b->timer && pulse->edge<2) {
+      b->timer_solar_pulse_source[pulse->edge]=0;
+      char pin[RR_CONTROL_NAME_LEN];
+      g_snprintf(pin,sizeof(pin),"%s.%s",b->id,
+         pulse->edge==0 ? "dusk" : "dawn");
+      logic_timer_source_set(pin,true,false);
+      if(timer_notify)timer_notify(timer_notify_user);
+   }
+   return G_SOURCE_REMOVE;
+}
+static void logic_solar_emit(gate_view_t *b,guint edge) {
+   if(edge>=2)return;
+   char pin[RR_CONTROL_NAME_LEN];
+   g_snprintf(pin,sizeof(pin),"%s.%s",b->id,edge==0 ? "dusk" : "dawn");
+   logic_timer_source_set(pin,true,true);
+   if(b->timer_solar_pulse_source[edge])
+      g_source_remove(b->timer_solar_pulse_source[edge]);
+   logic_solar_pulse_t *event=g_new0(logic_solar_pulse_t,1);
+   g_strlcpy(event->id,b->id,sizeof(event->id));
+   event->edge=edge;
+   b->timer_solar_pulse_source[edge]=rrscript_timer_schedule(
+      b->timer_pulse_ms ? b->timer_pulse_ms : 1000u,
+      FALSE,logic_solar_pulse_end,event,g_free);
+   if(!b->timer_solar_pulse_source[edge]) {
+      g_free(event); /* schedule failure does not retain ownership */
+      logic_timer_source_set(pin,true,false);
+   }
+}
 static void logic_solar_pair_publish(gate_view_t *b, bool events) {
    gint64 now = g_get_real_time() / G_USEC_PER_SEC;
    gint64 latest[2];
@@ -606,12 +641,18 @@ static void logic_solar_pair_publish(gate_view_t *b, bool events) {
    gint64 previous = b->timer_last_observed_unix;
    char name[RR_CONTROL_NAME_LEN];
    logic_timer_source_set(b->id, known, known && dusk);
-   g_snprintf(name, sizeof(name), "%s.dusk", b->id);
    gboolean fire_dusk = events && known && latest[0] > previous && latest[0] <= now;
-   logic_timer_source_set(name, known, fire_dusk);
-   g_snprintf(name, sizeof(name), "%s.dawn", b->id);
    gboolean fire_dawn = events && known && latest[1] > previous && latest[1] <= now;
-   logic_timer_source_set(name, known, fire_dawn);
+   if(fire_dusk)logic_solar_emit(b,0);
+   else if(!known || !b->timer_solar_pulse_source[0]) {
+      g_snprintf(name,sizeof(name),"%s.dusk",b->id);
+      logic_timer_source_set(name,known,false);
+   }
+   if(fire_dawn)logic_solar_emit(b,1);
+   else if(!known || !b->timer_solar_pulse_source[1]) {
+      g_snprintf(name,sizeof(name),"%s.dawn",b->id);
+      logic_timer_source_set(name,known,false);
+   }
    b->timer_last_observed_unix = now;
    b->timer_solar_level = dusk;
    if (timer_notify) {
