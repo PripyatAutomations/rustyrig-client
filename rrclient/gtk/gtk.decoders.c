@@ -216,6 +216,8 @@ static void decode_close_clicked(GtkButton *button, gpointer user) {
    }
 }
 
+static void sstv_zoom_changed(GtkRange *range,gpointer user);
+static void sstv_clear_clicked(GtkButton *button,gpointer user);
 static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
    if (!decode_notebook || d->slot < 1 || d->slot > RR_DECODER_TABS) {
       return NULL;
@@ -343,6 +345,38 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
       gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(tab->sstv_progress), TRUE);
       gtk_progress_bar_set_text(GTK_PROGRESS_BAR(tab->sstv_progress), "Waiting for VIS sync");
       gtk_box_pack_start(GTK_BOX(tab->page), tab->sstv_progress, FALSE, FALSE, 3);
+      /* SSTV images get the main viewport; retain a compact transcript. */
+      gtk_widget_set_vexpand(tab->scroll,FALSE);
+      gtk_widget_set_size_request(tab->scroll,-1,100);
+      GtkWidget *toolbar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+      gtk_box_pack_start(GTK_BOX(toolbar),gtk_label_new("Image size"),
+                         FALSE,FALSE,0);
+      tab->sstv_zoom=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,
+                                              96,640,16);
+      gtk_range_set_value(GTK_RANGE(tab->sstv_zoom),240);
+      gtk_widget_set_hexpand(tab->sstv_zoom,TRUE);
+      g_signal_connect(tab->sstv_zoom,"value-changed",
+                       G_CALLBACK(sstv_zoom_changed),tab);
+      gtk_box_pack_start(GTK_BOX(toolbar),tab->sstv_zoom,TRUE,TRUE,0);
+      GtkWidget *clear=gtk_button_new_with_label("Clear gallery");
+      gtk_widget_set_tooltip_text(clear,
+         "Remove displayed images only; saved SSTV PNG files are retained");
+      g_signal_connect(clear,"clicked",G_CALLBACK(sstv_clear_clicked),tab);
+      gtk_box_pack_start(GTK_BOX(toolbar),clear,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(tab->page),toolbar,FALSE,FALSE,3);
+      GtkWidget *gallery_scroll=gtk_scrolled_window_new(NULL,NULL);
+      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(gallery_scroll),
+         GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+      tab->sstv_gallery=gtk_flow_box_new();
+      gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(tab->sstv_gallery),
+                                      GTK_SELECTION_NONE);
+      gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(tab->sstv_gallery),12);
+      gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(tab->sstv_gallery),1);
+      gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(tab->sstv_gallery),8);
+      gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(tab->sstv_gallery),8);
+      gtk_container_add(GTK_CONTAINER(gallery_scroll),tab->sstv_gallery);
+      gtk_widget_set_vexpand(gallery_scroll,TRUE);
+      gtk_box_pack_start(GTK_BOX(tab->page),gallery_scroll,TRUE,TRUE,0);
    }
    /* A modem's advertised TX-enabled state controls the composer, not
     * the decoder engine name. This leaves room for other text-capable TX
