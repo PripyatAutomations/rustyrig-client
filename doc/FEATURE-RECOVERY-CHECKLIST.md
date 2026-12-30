@@ -18,6 +18,12 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 toolbar active-page highlight and lower tab shading (implemented / verify)
+
+- `rrclient/gtk/gtk.window.c` `28f95be9`: top toolbar buttons retain their tool identifiers and the notebook's `switch-page` now marks the Admin or Config action with `rr-active-page` when its corresponding actual notebook page is selected. Highlight clears automatically on other pages, and unrelated floating-panel launcher icons do not claim to be active tabs. Screen-wide toolbar CSS gives the active icon a contrasting tinted fill and underline.
+- `rrclient/gtk/gtk.tabs.c` `f529884c`: the lower wrapping tab strip now explicitly shades the selected button for **all** local/uncolored tabs (including `&localsdr`), rather than only tabs that define `rr-server-name`. Server-specific palette colors remain stable, with a clearer checked border/underline. Existing GTK button state still governs selection and keyboard behavior.
+- `rrclient/tests/gtk_tabs.c` `32422edf` extends GTK selection fixtures for a local SDR page without a server color; `rrclient/tests/test_gtk_active_tabs.py` asserts source-level wiring for toolbar/page selection and tab colors. **Not built/run**. VERIFY tab switching via toolbar, mouse, keyboard, hidden pages, local SDR and remote chat tabs, dark/light themes and fractional HiDPI. `main` unchanged.
+
 ## December 30 Admin tab-bar Server dropdown clipped height (implemented / verify)
 
 - Correction: the reported one-row popup is the **Server:** dropdown at the top right of the Admin notebook, not the separate floating Server Picker. The unrelated changes to `gtk.serverpick.c` and its test were reverted (`f5ebdfd9`, `f52f6c85`).
