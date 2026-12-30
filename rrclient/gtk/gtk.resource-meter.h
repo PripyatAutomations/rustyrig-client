@@ -107,6 +107,10 @@ typedef struct {
    rr_memory_trend_t memory_trend;
 } RRResourceMeter;
 static RRResourceMeter rr_resource_meter;
+/* Registration does not allocate widgets or start sampling. The operator
+ * explicitly opens the diagnostic meter before any collector is created. */
+static GtkOverlay *rr_resource_meter_overlay;
+static GtkNotebook *rr_resource_meter_tabs;
 /* A hidden category is excluded from chart stacking/scaling, but remains
  * sampled and included in the all-process totals. */
 static gboolean rr_meter_series_enabled(const RRResourceMeter *m, unsigned type) {
@@ -723,9 +727,31 @@ static gboolean rr_resource_meter_history_press(GtkWidget *widget,GdkEventButton
    gtk_widget_queue_draw(widget);
    return TRUE;
 }
+/* No periodic callback when both presentations are hidden or collection
+ * was disabled. A visibility transition restarts with a fresh CPU delta. */
+static void rr_resource_meter_sync_sampling(void) {
+   RRResourceMeter *m=&rr_resource_meter;
+   const gboolean visible=m->panel && m->capture &&
+      gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(m->capture)) &&
+      ((gtk_widget_get_mapped(rr_floating_panel_widget(m->panel))) ||
+       (m->history_window && gtk_widget_get_mapped(m->history_window)));
+   if(visible && !m->timer) {
+      m->previous_at=0;
+      m->timer=g_timeout_add_seconds(1,rr_resource_meter_sample,NULL);
+   } else if(!visible && m->timer) {
+      g_source_remove(m->timer);
+      m->timer=0;
+      m->previous_at=0;
+   }
+}
+static void rr_resource_meter_visibility_changed(GtkWidget *widget,gpointer unused) {
+   (void)widget;(void)unused;
+   rr_resource_meter_sync_sampling();
+}
 static void rr_resource_meter_capture_changed(GtkCheckMenuItem *button, gpointer unused) {
    (void)button; (void)unused;
-   rr_resource_meter.previous_at = 0;
+   rr_resource_meter.previous_at=0;
+   rr_resource_meter_sync_sampling();
 }
 /* Share one history buffer between compact and full views. */
 static void rr_resource_meter_history_destroy(GtkWidget *widget, gpointer unused) {
@@ -734,6 +760,7 @@ static void rr_resource_meter_history_destroy(GtkWidget *widget, gpointer unused
    rr_resource_meter.history_canvas = NULL;
    rr_resource_meter.history_totals = NULL;
    memset(rr_resource_meter.legend_buttons[1], 0, sizeof(rr_resource_meter.legend_buttons[1]));
+   rr_resource_meter_sync_sampling();
 }
 static void rr_resource_meter_show_history(void) {
    RRResourceMeter *m = &rr_resource_meter;
@@ -782,7 +809,10 @@ static void rr_resource_meter_show_history(void) {
    g_signal_connect(m->history_canvas, "query-tooltip", G_CALLBACK(rr_resource_meter_tooltip), NULL);
    gtk_widget_set_tooltip_text(caption, "Double-click CPU or RAM to expand; double-click again to restore both charts.");
    g_signal_connect(window, "destroy", G_CALLBACK(rr_resource_meter_history_destroy), NULL);
+   g_signal_connect(window,"map",G_CALLBACK(rr_resource_meter_visibility_changed),NULL);
+   g_signal_connect(window,"unmap",G_CALLBACK(rr_resource_meter_visibility_changed),NULL);
    gtk_widget_show_all(window);
+   rr_resource_meter_sync_sampling();
 }
 /* Context options belong to the chart, not to its minimum window geometry. */
 static gboolean rr_resource_meter_button_press(GtkWidget *widget, GdkEventButton *event,
@@ -857,7 +887,7 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
       g_object_unref(item);
    }
 }
-static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
+static void rr_resource_meter_create(GtkOverlay *overlay, GtkNotebook *tabs) {
    RRResourceMeter *m = &rr_resource_meter;
    if (m->panel) return;
    m->panel = rr_floating_panel_new(overlay, tabs, "process-meter", "CPU/RAM");
@@ -953,13 +983,22 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    gtk_widget_hide(legend);
    gtk_widget_set_no_show_all(legend, TRUE);
    gtk_widget_set_no_show_all(rr_floating_panel_widget(m->panel), TRUE);
-   /* The timer is cheap when hidden: no procfs reads or history writes. */
-   m->timer = g_timeout_add_seconds(1, rr_resource_meter_sample, NULL);
+   GtkWidget *frame=rr_floating_panel_widget(m->panel);
+   g_signal_connect(frame,"map",G_CALLBACK(rr_resource_meter_visibility_changed),NULL);
+   g_signal_connect(frame,"unmap",G_CALLBACK(rr_resource_meter_visibility_changed),NULL);
+   /* No collector is started by creating the optional diagnostics panel. */
+}
+static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
+   rr_resource_meter_overlay=overlay;
+   rr_resource_meter_tabs=tabs;
 }
 static void rr_resource_meter_show(void) {
-   if (rr_resource_meter.panel) {
+   if(!rr_resource_meter.panel &&
+      rr_resource_meter_overlay && rr_resource_meter_tabs)
+      rr_resource_meter_create(rr_resource_meter_overlay,rr_resource_meter_tabs);
+   if(rr_resource_meter.panel) {
       rr_floating_panel_present(rr_resource_meter.panel);
-      rr_resource_meter_sample(NULL);
+      rr_resource_meter_sync_sampling();
    }
 }
 static void rr_resource_meter_stop(void) {
@@ -967,6 +1006,8 @@ static void rr_resource_meter_stop(void) {
    if (m->timer) g_source_remove(m->timer);
    m->timer = 0;
    if (m->history_window) gtk_widget_destroy(m->history_window);
+   rr_resource_meter_overlay=NULL;
+   rr_resource_meter_tabs=NULL;
    m->panel = NULL;
    m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = m->menu = m->legend = NULL;
    memset(m->legend_labels, 0, sizeof(m->legend_labels));
