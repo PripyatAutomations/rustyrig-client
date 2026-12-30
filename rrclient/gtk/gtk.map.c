@@ -224,6 +224,10 @@ typedef struct {
    gint64 satnogs_updated,satnogs_attempt,satnogs_expires;
    guint satnogs_timer;
    gboolean satnogs_fetching,satnogs_stopping;
+   GHashTable *amsat_reports; /* NORAD guint64 -> latest observation unix time */
+   gint64 amsat_updated,amsat_attempt;
+   guint amsat_timer;
+   gboolean amsat_fetching,amsat_stopping;
    guint satellite_pass_tick, satellite_alert_tick;
    guint64 satellite_selected;
    GHashTable *satellite_visible_ids; /* guint64 NORAD identifiers */
@@ -3180,6 +3184,139 @@ static gboolean map_satnogs_refresh(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 
+/* AMSAT recent reception reports: an optional observational overlay on
+ * satellite icons, never an assertion that an uplink is operational.
+ * Only the newest bounded page is sampled; missing entries mean UNKNOWN. */
+#define MAP_AMSAT_URL "https://status.amsat.org/api/v1/reports.php?hours=24&limit=500"
+static gchar *map_amsat_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig","maps",
+                            "amsat-recent-reports.json",NULL);
+}
+static GHashTable *map_amsat_parse(const char *body,gint64 now) {
+   if(!body || strlen(body)>1024*1024 || *body!='{')return NULL;
+   dict *d=json2dict(body);
+   if(!d)return NULL;
+   if(dict_get_type(d,"meta.count")==VAL_END ||
+      dict_get_type(d,"data")==VAL_END) {
+      dict_free(d);return NULL;
+   }
+   GHashTable *reports=g_hash_table_new_full(g_int64_hash,g_int64_equal,g_free,g_free);
+   for(guint i=0;i<500;i++) {
+      char key[100];
+      g_snprintf(key,sizeof(key),"data[%u].norad_cat_id",i);
+      guint64 norad=(guint64)dict_get_double(d,key,0.);
+      if(!norad || norad>=1000000000ULL) {
+         g_snprintf(key,sizeof(key),"data[%u].name",i);
+         if(!dict_get(d,key,NULL))break;
+         continue;
+      }
+      g_snprintf(key,sizeof(key),"data[%u].report",i);
+      const char *report=dict_get(d,key,"");
+      if(g_ascii_strcasecmp(report,"Heard") &&
+         g_ascii_strcasecmp(report,"Telemetry Only") &&
+         g_ascii_strcasecmp(report,"Crew Active"))continue;
+      g_snprintf(key,sizeof(key),"data[%u].observation_time",i);
+      const char *stamp=dict_get(d,key,"");
+      GDateTime *date=g_date_time_new_from_iso8601(stamp,NULL);
+      if(!date)continue;
+      gint64 when=g_date_time_to_unix(date);
+      g_date_time_unref(date);
+      if(when<=now-86400 || when>now+300)continue;
+      gint64 *existing=g_hash_table_lookup(reports,&norad);
+      if(existing && *existing>=when)continue;
+      guint64 *key_copy=g_new(guint64,1);*key_copy=norad;
+      gint64 *value=g_new(gint64,1);*value=when;
+      g_hash_table_replace(reports,key_copy,value);
+   }
+   dict_free(d);return reports;
+}
+static void map_amsat_accept(MapView *v,const char *body,gint64 updated,
+                             gboolean save) {
+   GHashTable *new_reports=map_amsat_parse(body,updated);
+   if(!new_reports)return;
+   if(v->amsat_reports)g_hash_table_unref(v->amsat_reports);
+   v->amsat_reports=new_reports;
+   v->amsat_updated=updated;
+   if(save) {
+      gchar *path=map_amsat_cache_path(),*dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,body,-1,
+             G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+   }
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_amsat_received(GObject *obj,GAsyncResult *result,gpointer user) {
+   (void)user;
+   MapView *v=&map_view;
+   gchar *body=NULL,*errors=NULL;GError *error=NULL;
+   gboolean ok=g_subprocess_communicate_utf8_finish(G_SUBPROCESS(obj),
+                                       result,&body,&errors,&error);
+   v->amsat_fetching=FALSE;
+   if(!v->amsat_stopping && ok &&
+      g_subprocess_get_successful(G_SUBPROCESS(obj)) && body)
+      map_amsat_accept(v,body,(gint64)time(NULL),TRUE);
+   else if(!v->amsat_stopping)
+      g_debug("map: AMSAT recent reports unavailable: %s",
+              error?error->message:errors?errors:"empty response");
+   g_free(body);g_free(errors);g_clear_error(&error);
+}
+static gboolean map_amsat_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   gint64 now=(gint64)time(NULL);
+   if(v->amsat_stopping || v->amsat_fetching ||
+      !v->layer_visible[MAP_SATELLITES] ||
+      (v->amsat_attempt && now-v->amsat_attempt<900) ||
+      !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
+   const char *const args[]={"curl","--fail","--silent","--show-error",
+      "--location","--proto","=https","--proto-redir","=https",
+      "--max-time","25","--max-filesize","1048576",
+      "--header","User-Agent: RustyRig/1.2.1 (+https://github.com/PripyatAutomations/rustyrig-client)",
+      MAP_AMSAT_URL,NULL};
+   GError *error=NULL;
+   GSubprocess *proc=g_subprocess_newv(args,
+     G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE,&error);
+   v->amsat_attempt=now;
+   if(proc) {
+      v->amsat_fetching=TRUE;
+      g_subprocess_communicate_utf8_async(proc,NULL,NULL,map_amsat_received,NULL);
+      g_object_unref(proc);
+   } else {
+      g_debug("map: AMSAT fetch could not start: %s",
+              error?error->message:"unknown error");
+   }
+   g_clear_error(&error);
+   return G_SOURCE_CONTINUE;
+}
+static void map_amsat_load_cache(MapView *v) {
+   gchar *path=map_amsat_cache_path(),*body=NULL;
+   GStatBuf st={0};
+   if(g_stat(path,&st)==0 && st.st_size>0 && st.st_size<=1024*1024 &&
+      (gint64)time(NULL)-st.st_mtime<86400 &&
+      g_file_get_contents(path,&body,NULL,NULL))
+      map_amsat_accept(v,body,st.st_mtime,FALSE);
+   g_free(body);g_free(path);
+}
+static gboolean map_amsat_recent(MapView *v,guint64 norad) {
+   if(!v->amsat_reports || !v->amsat_updated ||
+      (gint64)time(NULL)-v->amsat_updated>3600)return FALSE;
+   gint64 *observed=g_hash_table_lookup(v->amsat_reports,&norad);
+   return observed && *observed>=(gint64)time(NULL)-86400;
+}
+static void map_amsat_halo(MapView *v,cairo_t *cr,
+                            double x,double y,guint64 norad) {
+   if(!map_amsat_recent(v,norad))return;
+   cairo_save(cr);
+   cairo_new_path(cr);
+   cairo_arc(cr,x,y,MAX(12.,13.*map_marker_draw_scale(v)),
+             0.,2.*M_PI);
+   cairo_set_source_rgba(cr,.28,1.,.52,.85);
+   cairo_set_line_width(cr,1.5);
+   cairo_stroke(cr);
+   cairo_restore(cr);
+}
+
 /* Visible satellites are an explicit set, independent of the one tracked
  * for ground tracks and pass alerts. Preserve NORAD IDs across catalog reloads. */
 #define MAP_SAT_VISIBLE_KEY "map.satellite.visible.ids"
@@ -3503,6 +3640,7 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
          if(period>0.)x+=round((w*.5-x)/period)*period;
          if(x<0.||x>w||y<0.||y>h)continue;
          map_satellite_icon(cr,x,y,MAX(.43,map_marker_draw_scale(v)*.65),FALSE);
+         map_amsat_halo(v,cr,x,y,sat->norad_id);
       }
    }
    /* Restore selected satellite position after traversing catalog. */
@@ -3511,6 +3649,7 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
       project(v,lon,lat,w,h,&x,&y);
       if(period>0.)x+=round((w*.5-x)/period)*period;
       map_satellite_icon(cr,x,y,MAX(.7,map_marker_draw_scale(v)),TRUE);
+      map_amsat_halo(v,cr,x,y,selected->norad_id);
       cairo_set_source_rgba(cr,.99,.98,.89,.98);
       cairo_set_font_size(cr,map_label_font(v,10.));
       cairo_move_to(cr,x+10.,y-8.);
@@ -9462,6 +9601,7 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_psk_refresh(NULL);
    if(id==MAP_SATELLITES && !previous && map_view.layer_visible[id]) {
       (void)map_satnogs_refresh(NULL);
+      (void)map_amsat_refresh(NULL);
       (void)map_tle_refresh(NULL);
       (void)map_iss_refresh(NULL);
    }
@@ -10125,6 +10265,9 @@ void rr_gtk_map_init(void) {
    v->satellite_pass_tick=g_timeout_add_seconds(120,map_sgp4_pass_refresh,v);
    v->satnogs_timer=g_timeout_add_seconds(300,map_satnogs_refresh,NULL);
    (void)map_satnogs_refresh(NULL);
+   map_amsat_load_cache(v);
+   v->amsat_timer=g_timeout_add_seconds(300,map_amsat_refresh,NULL);
+   (void)map_amsat_refresh(NULL);
    v->satellite_alert_tick=g_timeout_add_seconds(30,map_sat_alerts_tick,v);
    (void)map_tle_refresh(NULL);
    v->iss_refresh_tick=g_timeout_add_seconds(30,map_iss_refresh,NULL);
@@ -11282,6 +11425,10 @@ void rr_gtk_map_shutdown(void) {
    if(v->satellite_pass_tick)g_source_remove(v->satellite_pass_tick);
    v->satnogs_stopping=TRUE;
    if(v->satnogs_timer)g_source_remove(v->satnogs_timer);
+   v->amsat_stopping=TRUE;
+   if(v->amsat_timer)g_source_remove(v->amsat_timer);
+   if(v->amsat_reports)g_hash_table_unref(v->amsat_reports);
+   v->amsat_reports=NULL;
    if(v->satnogs_transmitters)g_array_unref(v->satnogs_transmitters);
    v->satnogs_transmitters=NULL;
    if(v->satellite_alert_tick)g_source_remove(v->satellite_alert_tick);
