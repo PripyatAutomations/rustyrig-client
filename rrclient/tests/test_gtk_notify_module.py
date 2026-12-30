@@ -33,7 +33,7 @@ for source in root.glob("gtk/*.[ch]"):
         continue
     body=source.read_text(errors="replace")
     assert "libnotify/notify.h" not in body, source
-    assert not re.search(r"\\bnotify_(?:init|uninit|notification_)",body), source
+    assert not re.search(r"\bnotify_(?:init|uninit|notification_)",body), source
 
 assert "#include <libnotify/notify.h>" in impl
 assert "notify_init(" in impl and "notify_notification_show(" in impl
