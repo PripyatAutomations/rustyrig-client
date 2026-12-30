@@ -1227,7 +1227,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(pulse_row),pulse_mode,TRUE,TRUE,0);
       gtk_box_pack_start(GTK_BOX(pulse_row),pulse_length,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(pulse_row),gtk_label_new("seconds"),FALSE,FALSE,0);
-      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Output pulse width"),FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Output pulse width (Delay / Repeat / Daily / Solar)"),FALSE,FALSE,4);
       gtk_box_pack_start(GTK_BOX(box),pulse_row,FALSE,FALSE,4);
 
       GtkWidget *daily = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
@@ -1304,7 +1304,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          const guint pulse_ms=timed ?
             (guint)CLAMP(round(gtk_spin_button_get_value(
                GTK_SPIN_BUTTON(pulse_length))*1000.),1.,1209600000.) : 0u;
-         if (total >= 100. && total <= 1209600000. && solar_ok && pair_ok &&
+         if ((which >= 3 || (total >= 100. && total <= 1209600000.)) && solar_ok && pair_ok &&
              rr_logic_timer_pulse_width(b->id,pulse_ms) &&
              rr_logic_timer_configure(b->id, which, (guint)total, seconds)) {
             changed();
