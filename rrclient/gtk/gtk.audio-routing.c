@@ -776,28 +776,30 @@ static void routing_compound_open_action(GtkMenuItem *item,gpointer unused) {
 }
 static gboolean routing_trunk_pin_hit(double x, double y, char id[64], char pin[16]) {
    routing_trunks_ensure();
-   if (!routing_trunk_graph) {
-      return FALSE;
-   }
+   if (!routing_trunk_graph) return FALSE;
+   /* Use the same zoom-aware logical radius as the graph's typed sockets.
+    * Pick the closest pin rather than the first overlapping hit, while
+    * preserving frontmost-block precedence on ties. */
+   double nearest = routing_pin_radius();
+   gboolean found = FALSE;
    for (size_t i = rrs_patch_node_count(routing_trunk_graph); i > 0; i--) {
       const rrs_patch_node_t *node = rrs_patch_node_at(routing_trunk_graph, i - 1);
-      if (!node || node->page_id != rr_logic_canvas_get_page() || !rrs_patch_trunk_peer(routing_trunk_graph, node->id)) {
-         continue;
-      }
+      if (!node || node->page_id != rr_logic_canvas_get_page() ||
+          !rrs_patch_trunk_peer(routing_trunk_graph, node->id)) continue;
       rrui_trunk_block_t shape;
-      if (!rrui_trunk_block(routing_trunk_graph, node->id, &shape)) {
-         continue;
-      }
+      if (!rrui_trunk_block(routing_trunk_graph, node->id, &shape)) continue;
       for (size_t j = 0; j < shape.count; j++) {
          const rrui_trunk_pin_t *p = &shape.pins[j];
-         if (hypot(x - shape.x - p->x, y - shape.y - p->y) <= 15.) {
-            g_strlcpy(id, node->id, 64);
-            g_strlcpy(pin, p->id, 16);
-            return TRUE;
-         }
+         const double distance = hypot(x - shape.x - p->x,
+                                       y - shape.y - p->y);
+         if (distance > nearest || (found && distance >= nearest)) continue;
+         nearest = distance;
+         g_strlcpy(id, node->id, 64);
+         g_strlcpy(pin, p->id, 16);
+         found = TRUE;
       }
    }
-   return FALSE;
+   return found;
 }
 static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
    if (!w || !routing_trunk_wires || !routing_trunk_graph || !routing_trunk_wire_exists(w)) {
@@ -11604,6 +11606,23 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       for (guint i=0;i<shown;i++) {
          rr_gtk_graph_edge_t no_links={0};
          rr_gtk_graph_draw_foreground(cr,&all[g->node_count+i],1,&no_links,0);
+         /* Type-neutral, unassigned paired-trunk sockets can negotiate
+          * a signal on first attach. Mark ONLY these sockets orange; a
+          * bound pin keeps its negotiated PCM/CV/Boolean/serial color.
+          * Reuse exactly the model pin coordinates used for hit testing. */
+         for (size_t j=0;j<shapes[i].count;j++) {
+            const rrui_trunk_pin_t *pin=&shapes[i].pins[j];
+            if (!pin->spare || pin->type) continue;
+            const double x=shapes[i].x+pin->x, y=shapes[i].y+pin->y;
+            cairo_save(cr);
+            cairo_set_source_rgb(cr,1.,.56,.12);
+            cairo_arc(cr,x,y,6.5,0.,2.*G_PI);
+            cairo_fill_preserve(cr);
+            cairo_set_line_width(cr,1.2);
+            cairo_set_source_rgb(cr,.16,.09,.025);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+         }
       }
    }
    if (routing_schematic_requested || routing_schematic_window || routing_schematic_inline) {
