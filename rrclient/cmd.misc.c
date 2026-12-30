@@ -327,7 +327,7 @@ static gboolean qrz_local_credentials(void) {
    gchar *user=rrclient_api_key_get("qrz.xml.username");
    gchar *pass=rrclient_api_key_get("qrz.xml.password");
    gboolean ready=user && *user && pass && *pass &&
-      !strpbrk(user,"\\r\\n") && !strpbrk(pass,"\\r\\n");
+      !strpbrk(user,"\r\n") && !strpbrk(pass,"\r\n");
    g_free(user);g_free(pass);
    if(ready)return TRUE;
    const char *configured=cfg_get("callsign-lookup:use-qrz");
@@ -414,7 +414,7 @@ bool cmd_qrz(int argc, char **args) {
    gchar *user=rrclient_api_key_get("qrz.xml.username");
    gchar *pass=rrclient_api_key_get("qrz.xml.password");
    gboolean private_key=user && *user && pass && *pass &&
-      !strpbrk(user,"\\r\\n") && !strpbrk(pass,"\\r\\n");
+      !strpbrk(user,"\r\n") && !strpbrk(pass,"\r\n");
    gboolean local=private_key || qrz_local_credentials();
    const char *config=lookup_config_path();
    gchar *temporary=NULL;
@@ -631,10 +631,65 @@ bool cmd_grid(int argc, char **args) {
    return false;
 }
 
+/* Receive-side lookup cache. Populated only by completed local/helper or
+ * rrserver /call responses; map hovers never execute helpers or perform I/O.
+ * A single /call stream is line-oriented, so a 200 OK starts a new entry. */
+static GHashTable *lookup_hover_cache;
+static gchar *lookup_hover_current;
+static guint lookup_hover_count;
+static void lookup_hover_ingest(const char *line) {
+   if(g_str_has_prefix(line,"200 OK ")) {
+      const char *call=line+7;
+      gsize n=strcspn(call," \t\r\n");
+      g_clear_pointer(&lookup_hover_current,g_free);
+      if(n<3 || n>24)return;
+      lookup_hover_current=g_ascii_strup(call,n);
+      for(gsize i=0;i<n;i++)
+         if(!g_ascii_isalnum(lookup_hover_current[i]) &&
+            lookup_hover_current[i]!='/' &&
+            lookup_hover_current[i]!='-') {
+            g_clear_pointer(&lookup_hover_current,g_free);
+            return;
+         }
+      if(!lookup_hover_cache)
+         lookup_hover_cache=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+      if(g_hash_table_size(lookup_hover_cache)>1024)
+         g_hash_table_remove_all(lookup_hover_cache);
+      g_hash_table_replace(lookup_hover_cache,g_strdup(lookup_hover_current),
+                           g_strdup(""));
+      lookup_hover_count=0;
+      return;
+   }
+   if(g_str_has_prefix(line,"404 NOT FOUND ")) {
+      g_clear_pointer(&lookup_hover_current,g_free);
+      return;
+   }
+   if(!lookup_hover_current || !lookup_hover_cache || lookup_hover_count>=16)
+      return;
+   const char *colon=strchr(line,':');
+   if(!colon || colon==line || colon-line>40)return;
+   gsize len=strlen(line);
+   if(len>180 || strchr(line,'\r') || strchr(line,'\n'))return;
+   gchar *previous=g_hash_table_lookup(lookup_hover_cache,lookup_hover_current);
+   if(!previous || strlen(previous)+len+2>1300)return;
+   gchar *updated=g_strdup_printf("%s%s%s",previous,*previous?"\n":"",line);
+   g_hash_table_replace(lookup_hover_cache,g_strdup(lookup_hover_current),updated);
+   lookup_hover_count++;
+}
+gchar *rrclient_callsign_cached_details(const char *call) {
+   if(!call || !*call || !lookup_hover_cache)return NULL;
+   gchar *upper=g_ascii_strup(call,-1);
+   const gchar *value=g_hash_table_lookup(lookup_hover_cache,upper);
+   gchar *result=value && *value?g_strdup(value):NULL;
+   g_free(upper);
+   return result;
+}
+
 void rrclient_print_callsign_line(const char *line) {
    if (!line || !*line) {
       return;
    }
+   lookup_hover_ingest(line);
 
    /* One toolkit-independent event per rendered line. This is shared by
     * server and local helper replies, so scripts do not scrape chat text
