@@ -5325,10 +5325,14 @@ static gboolean map_eonet_refresh(gpointer user) {
    (void)user;
    MapView *v=&map_view;
    gint64 now=(gint64)time(NULL);
+   guint interval=G_MAXUINT;
+   for(guint id=MAP_EONET;id<=MAP_EONET_LANDSLIDES;id++)
+      if(v->layer_visible[id])
+         interval=MIN(interval,MAX(15u,v->layer_refresh_min[id])*60u);
    if(v->eonet_stopping||v->eonet_fetching||
       !map_eonet_any_visible(v->layer_visible)||
       (v->eonet_valid_until && now<v->eonet_valid_until)||
-      (v->eonet_attempt && now-v->eonet_attempt<900)||
+      (v->eonet_attempt && now-v->eonet_attempt<interval)||
       !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
    gchar *header=map_eonet_cache_file(".headers");
    gchar *directory=g_path_get_dirname(header);
@@ -9582,6 +9586,18 @@ static void map_layers_load(MapView *v) {
                }
             }
             order[count++]=id;
+         }
+         /* An older combined-EONET preference covered every category.
+          * Expand that one checkbox on upgrade; all newly created
+          * installations still default each NASA category to off. */
+         if(seen[MAP_EONET] && vis[MAP_EONET]) {
+            gboolean old_format=TRUE;
+            for(guint id=MAP_EONET_FIRES;id<=MAP_EONET_LANDSLIDES;id++)
+               if(seen[id])old_format=FALSE;
+            if(old_format) {
+               for(guint id=MAP_EONET_FIRES;id<=MAP_EONET_LANDSLIDES;id++)
+                  v->layer_visible[id]=TRUE;
+            }
          }
          for(unsigned i=0;i<MAP_LAYER_COUNT;i++) {
             guint id=order[i];
