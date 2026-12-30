@@ -20489,9 +20489,13 @@ static gchar *routing_trunk_hover_details(const char *id) {
                           shape.is_a?shape.peer_page_id:shape.page_id);
    g_string_append(text,"Pin  Type       A endpoint  /  Z endpoint\n");
    unsigned populated=0;
+   gboolean has_negotiable_spare=FALSE;
    for (size_t pin=0;pin<shape.count;pin++) {
       const rrui_trunk_pin_t *port=&shape.pins[pin];
-      if (port->spare) continue;
+      if (port->spare) {
+         if (!port->type) has_negotiable_spare=TRUE;
+         continue;
+      }
       const char *a=NULL,*z=NULL,*a_pin=NULL,*z_pin=NULL;
       unsigned type=port->type;
       for (guint j=0;routing_trunk_wires && j<routing_trunk_wires->len;j++) {
@@ -20514,6 +20518,10 @@ static gchar *routing_trunk_hover_details(const char *id) {
       populated++;
    }
    if (!populated) g_string_append(text,"No assigned circuits\n");
+   if (has_negotiable_spare)
+      g_string_append(text,
+         "Orange spare: accepts a supported signal type on attachment; "
+         "the paired circuit then uses that one type, not a mixed feed.\n");
    return g_string_free(text,FALSE);
 }
 /* Describe the exact registered socket, rather than the parent block's
