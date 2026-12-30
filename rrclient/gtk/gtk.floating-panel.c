@@ -5808,10 +5808,14 @@ void rr_floating_panel_set_floating_only(RRFloatPanel *p) {
 }
 
 void rr_floating_panel_set_all_views(RRFloatPanel *p, gboolean all_views) {
-   if (p) {
-      p->all_views = all_views;
-      panel_temporary_visibility(p);
-   }
+   if (!p) return;
+   /* Panel constructors may request a default, but persisted visibility
+    * preferences must win when a user has explicitly edited the checklist. */
+   char *key=panel_visibility_mode_key(p->id);
+   char *mode=rrclient_database_setting_get(key);
+   p->all_views=mode ? !strcmp(mode,"all") : all_views;
+   g_free(mode);g_free(key);
+   panel_temporary_visibility(p);
 }
 
 void rr_floating_panel_set_resizable(RRFloatPanel *p, gboolean resizable) {
