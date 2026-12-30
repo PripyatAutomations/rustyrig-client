@@ -49,3 +49,12 @@ assert "RR_UI_NOTIFY_URGENCY_NORMAL" in notify_h
 assert "NOTIFY_URGENCY_NORMAL" not in decoders
 assert "RR_UI_NOTIFY_URGENCY_NORMAL" in decoders
 assert "#include <libnotify/notify.h>" not in notify_h
+
+# All libnotify API usage stays in the one optional backend translation unit.
+notify_c=(root/"gtk/gtk.notify.c").read_text()
+for forbidden in ("notify_init(", "notify_uninit(", "notify_notification_", "NOTIFY_URGENCY_"):
+    assert forbidden not in decoders
+    assert forbidden not in core
+assert "#ifdef RR_GTK_HAS_LIBNOTIFY" in notify_c
+assert notify_c.index("#ifdef RR_GTK_HAS_LIBNOTIFY") < notify_c.index("notify_init(")
+assert "#else" in notify_c and "bool ui_notify_message(" in notify_c
