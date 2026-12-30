@@ -27,7 +27,7 @@ ifeq ($(filter pkg.rustyrig.no-gtk,$(DEB_BUILD_PROFILES)),)
 deb debs: release-fonts-deb
 endif
 deb debs:
-	${FAKEROOT} dpkg-buildpackage -us -uc -b -j$(DEB_JOBS)
+	${FAKEROOT} dpkg-buildpackage $(if $(filter 1,$(RRPK_INCREMENTAL_PACKAGE)),-nc,) -us -uc -b -j$(DEB_JOBS)
 	sh debian/clean-generated.sh
 
 rpm rpms:
