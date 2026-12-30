@@ -4794,8 +4794,9 @@ void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible) {
       return;
    }
    RRFloatPanel *panel = script_panel_by_id(id);
-   if(panel && panel->all_views && !visible) {
-      /* A view-specific override of All tabs materializes an allowlist.
+   if(panel && !visible && !panel_visibility_custom(id)) {
+      /* A view-specific hide under the implicit/all default materializes an
+       * allowlist, so the All checkbox cannot disagree with visible tabs.
        * Unknown future tabs are no longer automatically selected. */
       panel_visibility_set_known(panel,TRUE);
       panel_visibility_mode(panel,FALSE);
