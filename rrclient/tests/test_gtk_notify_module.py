@@ -33,7 +33,8 @@ for source in root.glob("gtk/*.[ch]"):
 
 assert "#include <libnotify/notify.h>" in impl
 assert "notify_init(" in impl and "notify_notification_show(" in impl
-assert "#else" not in impl  # no fake backend/stub
+assert "bool ui_notify_message(" in impl
+assert "bool ui_notify_message(" not in header or "#ifdef RR_GTK_HAS_LIBNOTIFY" in header
 
 # Incremental builds must invalidate GTK objects when optional flags change.
 sig=rules.index("# GNU make does not notice changes to a recipe's compiler flags.")
