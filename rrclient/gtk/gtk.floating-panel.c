@@ -313,6 +313,7 @@ static void panel_dock_glow(RRChatDocks *d, gboolean dragging, gint target);
 static gint panel_dock_hit(RRChatDocks *d, gint x_root, gint y_root);
 static void panel_resize_targets_visibility(RRFloatPanel *p);
 static void panel_chrome(RRFloatPanel *p);
+static void panel_on_top_changed(GtkToggleButton *button, gpointer data);
 static void panel_view_snapshot(RRFloatPanel *p,const char *view);
 static void panel_dock_size_save(RRFloatPanel *p);
 static void panel_dock_coords_save(RRFloatPanel *p);
@@ -1689,7 +1690,16 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
    char *dock_key=g_strdup_printf("%s.dock",key);
    char *dock=rrclient_database_setting_get(dock_key);
    g_free(dock_key);g_free(key);
-   if(!found) {g_free(dock);return;}
+   if(!found) {
+      /* A new tab inherits current layout as its template, but it must not
+       * inherit an explicit Close/Minimize from a different tab. Visibility
+       * is decided by that tab's own checklist. */
+      p->explicitly_hidden=FALSE;
+      p->minimized=FALSE;
+      gtk_widget_set_no_show_all(p->frame,FALSE);
+      g_free(dock);
+      return;
+   }
    p->restoring_state=TRUE;
    const gint old_zoom=p->zoom;
    p->zoom=CLAMP(state.zoom,-100,100);
@@ -1703,7 +1713,17 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
       rr_scale_container_set_zoom(p->panel_scale_wrapper,
          MAX(.10,1.+p->zoom/100.));
    p->rolled=state.rolled;
+   p->minimized=state.minimized;
+   p->explicitly_hidden=state.hidden;
+   gtk_widget_set_no_show_all(p->frame,p->explicitly_hidden || p->minimized);
    p->pinned=state.pinned;
+   if(p->menu_on_top) {
+      g_signal_handlers_block_by_func(p->menu_on_top,
+         G_CALLBACK(panel_on_top_changed),p);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(p->menu_on_top),p->pinned);
+      g_signal_handlers_unblock_by_func(p->menu_on_top,
+         G_CALLBACK(panel_on_top_changed),p);
+   }
    p->saved_width=CLAMP(state.width,0,8192);
    p->saved_height=CLAMP(state.height,0,8192);
    p->property_mask=state.flag_mask&RR_WINDOW_FLAG_ALL;
@@ -1713,9 +1733,12 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
       edge>=-1 && edge<RR_DOCK_COUNT && !p->floating_only) {
       p->dock_x=MAX(0,dx);p->dock_y=MAX(0,dy);
       p->dock_width=dw;p->dock_height=dh;
-      if(edge>=0 && active_chat_docks)
+      if(edge>=0 && active_chat_docks) {
          panel_dock_attach(p,active_chat_docks,edge);
-      else if(edge<0 && p->dock_edge>=0)
+         GtkWidget *parent=gtk_widget_get_parent(p->frame);
+         if(GTK_IS_FIXED(parent))
+            gtk_fixed_move(GTK_FIXED(parent),p->frame,p->dock_x,p->dock_y);
+      } else if(edge<0 && p->dock_edge>=0)
          panel_dock_detach(p,-1,-1);
    }
    g_free(dock);
