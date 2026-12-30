@@ -14,6 +14,17 @@ grep -Fq '!routing_modem_source_compatible(routing_modem_active_engine(slot), ac
 grep -Fq 'routing_offline_pin_target(x, y, origin' "$src"
 grep -Fq 'graph_drag_modem_source_pin = (unsigned)src_pin;' "$src"
 grep -Fq 'if (!has_pcm_input && *count < ROUTING_PLUGIN_PORTS_PER_NODE)' "$src"
+# Fast-path drops use the exact typed socket center; cursor coords are
+# only a hit-test, not the final cable endpoint. Covers both drag directions.
+grep -Fq 'const rr_gtk_graph_port_t *peer_port=NULL;' "$src"
+grep -Fq 'if(peer_ports[k].output==input)continue;' "$src"
+grep -Fq '*snap_x = routing_node_x(peer_node)+peer_port->x;' "$src"
+grep -Fq '*snap_y = routing_node_y(peer_node)+peer_port->y;' "$src"
+# The input switch and its consumers must expose inactive dashed-red
+# clock-mismatch wires instead of executing an implicit FIR conversion.
+grep -Fq 'strchr("FGSLVCYlbhWDZJ",info_b.kind)' "$src"
+grep -Fq 'strchr("FGSLVCYlbhWDZJ",info_a.kind)' "$src"
+grep -Fq 'const unsigned from=outlet_rate ? outlet_rate :' "$src"
 echo 'PASS: modem patch validation uses authoritative core state and PCM socket identity'
 
 # All real producer nodes must precede modem RX edge construction.
