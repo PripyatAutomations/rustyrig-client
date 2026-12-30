@@ -3590,6 +3590,53 @@ static void map_sat_visible_choose(GtkButton *button,gpointer user) {
    g_object_unref(ui.store);
 }
 
+/* Track a complete orbit phase as one continuous unwrapped polyline.
+ * Do not recenter EACH point at the map seam: that used to split paths
+ * into dangling segments. Draw translated world copies and clip them at
+ * the actual viewport, so the track reaches the left/right edges. */
+static void map_sgp4_track_phase(MapView *v,cairo_t *cr,
+     const MapOmmElement *sat,double now,int w,int h,
+     double start_min,double end_min,gboolean upcoming) {
+   const double world=(double)w*v->zoom;
+   if(world<=0. || end_min<=start_min)return;
+   cairo_save(cr);
+   cairo_rectangle(cr,0.,0.,(double)w,(double)h);
+   cairo_clip(cr);
+   cairo_set_line_width(cr,MAX(1.5,v->spot_line_width));
+   /* Same amber family for the same bird: upcoming is dimmer and dashed. */
+   cairo_set_source_rgba(cr,upcoming?.96:.99,
+                         upcoming?.75:.72,upcoming?.41:.28,
+                         upcoming?.62:.91);
+   const double dashes[]={8.,6.};
+   if(upcoming)cairo_set_dash(cr,dashes,G_N_ELEMENTS(dashes),0.);
+   /* Fine enough near polar turns; dynamically bounded for slow orbits. */
+   const double step=CLAMP((end_min-start_min)/240.,1.,3.);
+   for(int copy=-2;copy<=2;copy++) {
+      gboolean started=FALSE;
+      double last_x=0.;
+      cairo_new_path(cr);
+      for(double minutes=start_min;minutes<end_min+step*.5;minutes+=step) {
+         double track_lat,track_lon,x,y;
+         if(!map_sgp4_position(sat,now+MIN(minutes,end_min)*60.,
+                              &track_lat,&track_lon,NULL)) {
+            if(started){cairo_stroke(cr);cairo_new_path(cr);started=FALSE;}
+            continue;
+         }
+         project(v,track_lon,track_lat,w,h,&x,&y);
+         if(!started)
+            x+=round(((double)w*.5-x)/world)*world;
+         else
+            x+=round((last_x-x)/world)*world;
+         last_x=x;
+         x+=copy*world;
+         if(!started){cairo_move_to(cr,x,y);started=TRUE;}
+         else cairo_line_to(cr,x,y);
+      }
+      if(started)cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+}
+
 static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    const MapOmmElement *selected=map_sgp4_find(v,v->satellite_selected);
    const double now=(double)time(NULL);
@@ -3602,32 +3649,27 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    }
    cairo_save(cr);
    const double period=w*v->zoom;
-   /* Selected satellite ground track: previous 30 min to next 90 min. */
-   gboolean started=FALSE;
-   double last_x=0.;
-   cairo_set_source_rgba(cr,.95,.72,.28,.78);
-   cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
-   for(int step=-30;step<=90;step+=2) {
-      double track_lat,track_lon;
-      if(!map_sgp4_position(selected,now+step*60.,&track_lat,&track_lon,NULL)) {
-         if(started){cairo_stroke(cr);started=FALSE;}
-         continue;
-      }
-      double x,y;
-      project(v,track_lon,track_lat,w,h,&x,&y);
-      if(period>0.)x+=round((w*.5-x)/period)*period;
-      if(!started || fabs(x-last_x)>period*.5) {
-         if(started)cairo_stroke(cr);
-         cairo_new_path(cr);cairo_move_to(cr,x,y);started=TRUE;
-      } else cairo_line_to(cr,x,y);
-      last_x=x;
+   /* Anchor style changes to the satellite's actual orbital period.
+    * A nearby future orbit is dashed amber, not a second spacecraft.
+    * Geosynchronous satellites lack meaningful nearby repeated passes. */
+   const double orbit_min=selected->mean_motion>0. ?
+                          1440./selected->mean_motion : 0.;
+   if(orbit_min>0. && orbit_min<360.) {
+      map_sgp4_track_phase(v,cr,selected,now,w,h,
+                           -2.5*orbit_min,.5*orbit_min,FALSE);
+      map_sgp4_track_phase(v,cr,selected,now,w,h,
+                           .5*orbit_min,3.5*orbit_min,TRUE);
+   } else {
+      map_sgp4_track_phase(v,cr,selected,now,w,h,-90.,90.,FALSE);
    }
-   if(started)cairo_stroke(cr);
    /* Geometric line-of-sight horizon at zero-degree elevation, sea level.
     * This is NOT a satellite RF coverage model or link budget. */
    const double r=acos(6371.0088/(6371.0088+alt));
    const double lat0=lat*M_PI/180.,lon0=lon*M_PI/180.;
-   started=FALSE;
+   gboolean started=FALSE;
+   double last_x=0.;
+   cairo_set_source_rgba(cr,.99,.72,.28,.78);
+   cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
    for(int i=0;i<=180;i++) {
       double theta=2.*M_PI*i/180.;
       double plat=asin(sin(lat0)*cos(r)+cos(lat0)*sin(r)*cos(theta));
