@@ -4931,6 +4931,12 @@ static gboolean map_eonet_refresh(gpointer user) {
       (v->eonet_attempt && now-v->eonet_attempt<900)||
       !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
    gchar *header=map_eonet_cache_file(".headers");
+   gchar *directory=g_path_get_dirname(header);
+   if(g_mkdir_with_parents(directory,0700)!=0) {
+      g_free(directory);g_free(header);
+      return G_SOURCE_CONTINUE;
+   }
+   g_free(directory);
    const char *const args[]={"curl","--fail","--silent","--show-error",
       "--location","--proto","=https","--proto-redir","=https",
       "--max-time","25","--max-filesize","4194304",
@@ -4958,7 +4964,7 @@ static void map_eonet_load_cache(MapView *v) {
       v->eonet_points=map_eonet_parse(body);
       if(v->eonet_points)v->eonet_updated=st.st_mtime;
    }
-   g_free(body);g_free(path);
+   g_free(body);body=NULL;g_free(path);
    path=map_eonet_cache_file(".expiry");
    if(g_file_get_contents(path,&body,NULL,NULL)) {
       char *end=NULL;
@@ -9043,7 +9049,8 @@ static void map_layers_load(MapView *v) {
             /* Newly introduced temperature fields go behind decoder/SDR
              * markers even for existing saved stacks. Preserve every
              * operator-defined relative order among older layers. */
-            if(id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS ||
+            if(id==MAP_EONET ||
+               id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS ||
                id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
                id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS) {
                guint where=0;
@@ -9077,7 +9084,7 @@ static void map_layers_load(MapView *v) {
       guint layer_ids[MAP_LAYER_COUNT];
       guint n=0;
       const guint backgrounds[]={MAP_NWS_ALERTS,MAP_METAR_OBS,
-                                  MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR,
+                                  MAP_EONET,MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR,
                                   MAP_SEA_TEMP_GRADIENT,MAP_LAND_TEMP,MAP_WEATHER_ICONS,
                                   MAP_METAR_WIND,MAP_METAR_TEMP_LABELS};
       for(guint i=0;i<MAP_LAYER_COUNT;i++) {
