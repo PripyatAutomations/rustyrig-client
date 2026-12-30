@@ -234,6 +234,34 @@ static char *panel_view_name(GtkWidget *page) {
    }
    return g_strdup("main");
 }
+/* An explicit visibility selection turns the legacy implicit-all rule into
+ * an allowlist. The 'all' choice is a template for tabs created later. */
+static char *panel_view_pref_named(const char *id,const char *view) {
+   char *identity=g_strdup_printf("%s/%s",view?view:"main",id?id:"");
+   char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,identity,-1);
+   char *key=g_strdup_printf("ui.panel.view-visible.%s",hash);
+   g_free(hash);g_free(identity);
+   return key;
+}
+static char *panel_visibility_mode_key(const char *id) {
+   return g_strdup_printf("ui.panel.visibility-mode.%s",id?id:"");
+}
+static gboolean panel_visibility_custom(const char *id) {
+   char *key=panel_visibility_mode_key(id);
+   char *value=rrclient_database_setting_get(key);
+   gboolean custom=value && !strcmp(value,"custom");
+   g_free(value);g_free(key);
+   return custom;
+}
+static gboolean panel_view_allowed(const RRFloatPanel *p,const char *view) {
+   if(!p || p->all_views)return TRUE;
+   char *key=panel_view_pref_named(p->id,view);
+   char *value=rrclient_database_setting_get(key);
+   const gboolean visible=value ? !strcmp(value,"true") :
+      !panel_visibility_custom(p->id);
+   g_free(value);g_free(key);
+   return visible;
+}
 static char *panel_view_pref(const char *id) {
    char *identity = g_strdup_printf("%s/%s", panel_active_view ? panel_active_view : "main", id ? id : "");
    char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
@@ -246,17 +274,16 @@ gboolean rr_floating_panel_visible_in_view(const char *id) {
    if (!id || !*id) {
       return TRUE;
    }
-   for (GList *it = floating_panels; it; it = it->next) {
-      const RRFloatPanel *p = it->data;
-      if (p->all_views && !g_strcmp0(p->id, id)) {
-         return TRUE;
-      }
+   for (GList *it=floating_panels;it;it=it->next) {
+      const RRFloatPanel *p=it->data;
+      if(!g_strcmp0(p->id,id))
+         return panel_view_allowed(p,panel_active_view);
    }
-   char *key = panel_view_pref(id);
-   char *saved = rrclient_database_setting_get(key);
-   gboolean visible = !saved || strcmp(saved, "false") != 0;
-   g_free(saved);
-   g_free(key);
+   char *key=panel_view_pref(id);
+   char *saved=rrclient_database_setting_get(key);
+   gboolean visible=saved ? !strcmp(saved,"true") :
+      !panel_visibility_custom(id);
+   g_free(saved);g_free(key);
    return visible;
 }
 
