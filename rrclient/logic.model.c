@@ -629,7 +629,7 @@ static void logic_solar_emit(gate_view_t *b,guint edge) {
       b->timer_pulse_ms ? b->timer_pulse_ms : 1000u,
       FALSE,logic_solar_pulse_end,event,g_free);
    if(!b->timer_solar_pulse_source[edge]) {
-      g_free(event); /* schedule failure does not retain ownership */
+      /* Scheduler owns the callback data and destroy notifier. */
       logic_timer_source_set(pin,true,false);
    }
 }
