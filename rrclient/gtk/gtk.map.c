@@ -9967,6 +9967,64 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
          return TRUE;
       }
    }
+   if((v->layer_visible[MAP_METAR_OBS] ||
+       v->layer_visible[MAP_METAR_WIND] ||
+       v->layer_visible[MAP_LAND_TEMP]) &&
+       v->metar_snapshot &&
+       (gint64)time(NULL)-v->metar_updated<=10800) {
+      double nearest=12.*12.;
+      const rr_map_metar_station_t *best=NULL;
+      for(guint i=0;i<v->metar_snapshot->stations->len;i++) {
+         const rr_map_metar_station_t *p=&g_array_index(
+             v->metar_snapshot->stations,rr_map_metar_station_t,i);
+         if(p->observed_at<=0 || (gint64)time(NULL)-p->observed_at>10800)
+            continue;
+         double x,y;
+         project(v,p->longitude,p->latitude,w,h,&x,&y);
+         const double dx=period>0.?remainder(x-px,period):x-px;
+         const double dist=dx*dx+(y-py)*(y-py);
+         if(dist<nearest){nearest=dist;best=p;}
+      }
+      if(best) {
+         char *temperature=best->has_temperature?
+            g_strdup_printf("%.1f°C",best->temperature_c):
+            g_strdup("Unavailable");
+         char *wind=best->has_wind?
+            g_strdup_printf("%.0f kt",best->wind_knots):
+            g_strdup("Unavailable");
+         char *summary=g_strdup_printf(
+            "METAR %s\nTemperature: %s\nWind: %s",
+            best->icao,temperature,wind);
+         gtk_tooltip_set_text(tip,summary);
+         g_free(temperature);g_free(wind);g_free(summary);
+         return TRUE;
+      }
+   }
+   if(v->layer_visible[MAP_POTA] && v->pota_snapshot &&
+      (gint64)time(NULL)-v->pota_updated<=900) {
+      double nearest=14.*14.;
+      const rr_map_pota_spot_t *best=NULL;
+      for(guint i=0;i<v->pota_snapshot->spots->len;i++) {
+         const rr_map_pota_spot_t *p=&g_array_index(
+            v->pota_snapshot->spots,rr_map_pota_spot_t,i);
+         if((gint64)time(NULL)>p->expires_at ||
+            (gint64)time(NULL)-p->observed_at>3600)continue;
+         double x,y;
+         project(v,p->longitude,p->latitude,w,h,&x,&y);
+         const double dx=period>0.?remainder(x-px,period):x-px;
+         const double dist=dx*dx+(y-py)*(y-py);
+         if(dist<nearest){nearest=dist;best=p;}
+      }
+      if(best) {
+         char *summary=g_strdup_printf(
+            "POTA %s · %s\n%s\n%.3f MHz · %s",
+            best->call,best->park,best->name,
+            best->frequency_khz/1000.,best->mode);
+         gtk_tooltip_set_text(tip,summary);
+         g_free(summary);
+         return TRUE;
+      }
+   }
    if(!v->store.spots)return FALSE;
    sqlite3_stmt *q=NULL;
    if(sqlite3_prepare_v2(v->store.spots,
