@@ -523,26 +523,60 @@ static void logic_timer_signal(const char *id, bool level) {
       timer_notify(timer_notify_user);
    }
 }
+/* One fire is an addressed notification, never an artificial 100ms
+ * CV pulse. Consumers may subscribe to this event independently of a
+ * timer's CV state. */
+#define RR_LOGIC_TIMER_FIRED "client.logic.timer.fired"
+typedef struct {
+   char timer_id[RR_CONTROL_NAME_LEN];
+   char pin[RR_CONTROL_NAME_LEN];
+} rr_logic_timer_event_t;
+static void logic_timer_event(const char *id,const char *pin) {
+   rr_logic_timer_event_t payload={0};
+   g_strlcpy(payload.timer_id,id,sizeof(payload.timer_id));
+   g_strlcpy(payload.pin,pin,sizeof(payload.pin));
+   event_emit_message(&(rr_event_message_t){
+      .name=RR_LOGIC_TIMER_FIRED,.payload=&payload,.length=sizeof(payload)});
+}
+static guint logic_timer_deadline_chunk(gint64 deadline) {
+   const gint64 remaining=deadline-g_get_monotonic_time();
+   if(remaining<=0)return 1u;
+   /* Recheck once per day for arbitrarily long timed CV pulses,
+    * avoiding the guint timeout limit or signed millisecond overflow. */
+   return (guint)MIN((gint64)86400000,
+      (remaining+999)/1000);
+}
 static gboolean logic_timer_pulse_end(gpointer user) {
-   const char *id = user;
-   gate_view_t *block = rr_logic_find(id);
-   if (block && block->timer) {
-      block->timer_pulse_source = 0;
-      logic_timer_signal(id, false);
+   const char *id=user;
+   gate_view_t *b=rr_logic_find(id);
+   if(!b || !b->timer)return G_SOURCE_REMOVE;
+   b->timer_pulse_source=0;
+   if(b->timer_output_mode==1 &&
+      b->timer_pulse_deadline_us>g_get_monotonic_time()) {
+      b->timer_pulse_source=rrscript_timer_schedule(
+         logic_timer_deadline_chunk(b->timer_pulse_deadline_us),
+         FALSE,logic_timer_pulse_end,g_strdup(id),g_free);
+      if(b->timer_pulse_source)return G_SOURCE_REMOVE;
    }
+   b->timer_pulse_deadline_us=0;
+   logic_timer_signal(id,false);
    return G_SOURCE_REMOVE;
 }
-static void logic_timer_emit(gate_view_t *block) {
-   logic_timer_signal(block->id, true);
-   if (block->timer_pulse_source) {
-      g_source_remove(block->timer_pulse_source);
+static void logic_timer_emit(gate_view_t *b) {
+   logic_timer_event(b->id,b->id);
+   if(b->timer_output_mode==0)return;
+   if(b->timer_pulse_source) {
+      g_source_remove(b->timer_pulse_source);
+      b->timer_pulse_source=0;
    }
-   block->timer_pulse_source = rrscript_timer_schedule(
-      block->timer_pulse_ms ? block->timer_pulse_ms : 100u,
-      FALSE, logic_timer_pulse_end, g_strdup(block->id), g_free);
-   if (!block->timer_pulse_source) {
-      logic_timer_signal(block->id, false);
-   }
+   logic_timer_signal(b->id,true);
+   if(b->timer_output_mode==2)return; /* latched, no expiry */
+   b->timer_pulse_deadline_us=g_get_monotonic_time()+
+      (gint64)b->timer_pulse_ms*1000;
+   b->timer_pulse_source=rrscript_timer_schedule(
+      logic_timer_deadline_chunk(b->timer_pulse_deadline_us),
+      FALSE,logic_timer_pulse_end,g_strdup(b->id),g_free);
+   if(!b->timer_pulse_source)logic_timer_signal(b->id,false);
 }
 /* OUT is a maintained dusk-to-dawn state. DUSK and DAWN are event
  * outputs with independent optional timed expirations. Starting or
@@ -605,31 +639,48 @@ typedef struct {
 static gboolean logic_solar_pulse_end(gpointer user) {
    const logic_solar_pulse_t *pulse=user;
    gate_view_t *b=rr_logic_find(pulse->id);
-   if(b && b->timer && pulse->edge<2) {
-      b->timer_solar_pulse_source[pulse->edge]=0;
-      char pin[RR_CONTROL_NAME_LEN];
-      g_snprintf(pin,sizeof(pin),"%s.%s",b->id,
-         pulse->edge==0 ? "dusk" : "dawn");
-      logic_timer_source_set(pin,true,false);
-      if(timer_notify)timer_notify(timer_notify_user);
+   if(!b || !b->timer || pulse->edge>=2)return G_SOURCE_REMOVE;
+   const guint edge=pulse->edge;
+   b->timer_solar_pulse_source[edge]=0;
+   if(b->timer_output_mode==1 &&
+      b->timer_solar_deadline_us[edge]>g_get_monotonic_time()) {
+      logic_solar_pulse_t *next=g_new0(logic_solar_pulse_t,1);
+      *next=*pulse;
+      b->timer_solar_pulse_source[edge]=rrscript_timer_schedule(
+         logic_timer_deadline_chunk(b->timer_solar_deadline_us[edge]),
+         FALSE,logic_solar_pulse_end,next,g_free);
+      if(b->timer_solar_pulse_source[edge])return G_SOURCE_REMOVE;
    }
+   b->timer_solar_deadline_us[edge]=0;
+   char pin[RR_CONTROL_NAME_LEN];
+   g_snprintf(pin,sizeof(pin),"%s.%s",b->id,
+      edge==0 ? "dusk" : "dawn");
+   logic_timer_source_set(pin,true,false);
+   if(timer_notify)timer_notify(timer_notify_user);
    return G_SOURCE_REMOVE;
 }
 static void logic_solar_emit(gate_view_t *b,guint edge) {
    if(edge>=2)return;
    char pin[RR_CONTROL_NAME_LEN];
    g_snprintf(pin,sizeof(pin),"%s.%s",b->id,edge==0 ? "dusk" : "dawn");
-   logic_timer_source_set(pin,true,true);
-   if(b->timer_solar_pulse_source[edge])
+   logic_timer_event(b->id,pin);
+   if(b->timer_output_mode==0)return;
+   if(b->timer_solar_pulse_source[edge]) {
       g_source_remove(b->timer_solar_pulse_source[edge]);
+      b->timer_solar_pulse_source[edge]=0;
+   }
+   logic_timer_source_set(pin,true,true);
+   if(b->timer_output_mode==2)return;
+   b->timer_solar_deadline_us[edge]=g_get_monotonic_time()+
+      (gint64)b->timer_pulse_ms*1000;
    logic_solar_pulse_t *event=g_new0(logic_solar_pulse_t,1);
    g_strlcpy(event->id,b->id,sizeof(event->id));
    event->edge=edge;
    b->timer_solar_pulse_source[edge]=rrscript_timer_schedule(
-      b->timer_pulse_ms ? b->timer_pulse_ms : 1000u,
+      logic_timer_deadline_chunk(b->timer_solar_deadline_us[edge]),
       FALSE,logic_solar_pulse_end,event,g_free);
    if(!b->timer_solar_pulse_source[edge]) {
-      /* Scheduler owns the callback data and destroy notifier. */
+      b->timer_solar_deadline_us[edge]=0;
       logic_timer_source_set(pin,true,false);
    }
 }
@@ -747,8 +798,17 @@ gboolean rr_logic_timer_output_configure(const char *id, guint mode,
       (mode==1 && (!pulse_ms || pulse_ms>(guint64)G_MAXINT64/2000u)))
       return FALSE;
    if(b->timer_output_mode==mode && b->timer_pulse_ms==pulse_ms)return TRUE;
-   logic_timer_cancel_sources(b); /* Pulse mode changes invalidate old expiries. */
-   /* Only cancel output pulses; do not stop the repeating timer scheduler. */
+   /* Cancel only pulse expirations; preserve the interval scheduler. */
+   if(b->timer_pulse_source) {
+      g_source_remove(b->timer_pulse_source);
+      b->timer_pulse_source=0;
+   }
+   for(unsigned edge=0;edge<2;edge++) {
+      if(b->timer_solar_pulse_source[edge]) {
+         g_source_remove(b->timer_solar_pulse_source[edge]);
+         b->timer_solar_pulse_source[edge]=0;
+      }
+   }
    b->timer_output_mode=mode;
    b->timer_pulse_ms=pulse_ms;
    b->timer_pulse_deadline_us=0;
@@ -771,6 +831,13 @@ gboolean rr_logic_timer_reset(const char *id) {
       b->timer_pulse_source=0;
    }
    b->timer_pulse_deadline_us=0;
+   for(unsigned edge=0;edge<2;edge++) {
+      b->timer_solar_deadline_us[edge]=0;
+      char pin[RR_CONTROL_NAME_LEN];
+      g_snprintf(pin,sizeof(pin),"%s.%s",id,
+         edge==0 ? "dusk" : "dawn");
+      if(b->timer_mode>=4)logic_timer_source_set(pin,true,false);
+   }
    if(b->timer_mode!=0)logic_timer_signal(id,false);
    return TRUE;
 }
