@@ -6856,8 +6856,24 @@ static gboolean onair_source_position(const char *source, double *x, double *y) 
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
          if (!strcmp(n->id, source) && !graph_missing_since[i]) {
-            *x = routing_node_x(n) + (info.kind == 'F' ? RR_GTK_GRAPH_NODE_W : RR_GTK_GRAPH_NODE_W * .91);
-            *y = routing_node_y(n) + (info.kind == 'F' ? 110. : 108.);
+            if (info.kind == 'Y' || info.kind == 'V') {
+               /* Persisted logic wires must end at the same published
+                * Boolean socket used by drag hit testing. Detector
+                * layouts are dynamic, not fixed at y=108. */
+               guint count=0;
+               const rr_gtk_graph_port_t *ports=
+                  routing_utility_ports(info.kind,slot,&count);
+               for (guint p=0;ports && p<count;p++) {
+                  if (!ports[p].output ||
+                      ports[p].signal!=RR_GTK_GRAPH_SIGNAL_BOOLEAN)continue;
+                  *x=routing_node_x(n)+ports[p].x;
+                  *y=routing_node_y(n)+ports[p].y;
+                  return TRUE;
+               }
+               return FALSE;
+            }
+            *x = routing_node_x(n) + RR_GTK_GRAPH_NODE_W;
+            *y = routing_node_y(n) + 110.;
             return TRUE;
          }
       }
