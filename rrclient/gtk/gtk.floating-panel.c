@@ -254,11 +254,13 @@ static gboolean panel_visibility_custom(const char *id) {
    return custom;
 }
 static gboolean panel_view_allowed(const RRFloatPanel *p,const char *view) {
-   if(!p || p->all_views)return TRUE;
+   if(!p)return TRUE;
+   /* Explicit tab overrides take precedence over All tabs; new tabs still
+    * inherit that default until individually unchecked. */
    char *key=panel_view_pref_named(p->id,view);
    char *value=rrclient_database_setting_get(key);
    const gboolean visible=value ? !strcmp(value,"true") :
-      !panel_visibility_custom(p->id);
+      (p->all_views || !panel_visibility_custom(p->id));
    g_free(value);g_free(key);
    return visible;
 }
@@ -1685,8 +1687,7 @@ static void panel_view_snapshot(RRFloatPanel *p,const char *view) {
 }
 static void panel_view_set_face_visible(RRFloatPanel *p,const char *view) {
    if(!p || !p->frame)return;
-   const guint mask=p->all_views?
-      panel_hide_reasons & ~RR_FLOATING_HIDE_TAB : panel_hide_reasons;
+   const guint mask=panel_hide_reasons & ~RR_FLOATING_HIDE_TAB;
    const gboolean allowed=panel_view_allowed(p,view) &&
       !p->room_hidden && !p->explicitly_hidden && !p->minimized &&
       (!mask || p->rooted_workspace);
@@ -1704,13 +1705,13 @@ static void panel_view_restore(RRFloatPanel *p,const char *view) {
    char *dock=rrclient_database_setting_get(dock_key);
    g_free(dock_key);g_free(key);
    if(!found) {
-      /* A new tab inherits current layout as its template, but it must not
-       * inherit an explicit Close/Minimize from a different tab. Visibility
-       * is decided by that tab's own checklist. */
-      p->explicitly_hidden=FALSE;
-      p->minimized=FALSE;
-      gtk_widget_set_no_show_all(p->frame,FALSE);
-      panel_view_set_face_visible(p,view);
+      /* A new tab inherits current geometry but must not create a new
+       * presentation event. An unopened Volume panel stays unopened; a
+       * manually hidden panel cannot reappear solely from tab switching. */
+      gtk_widget_set_no_show_all(p->frame,
+         p->explicitly_hidden || p->minimized || !p->ever_shown);
+      if(!p->ever_shown)gtk_widget_hide(p->frame);
+      else panel_view_set_face_visible(p,view);
       g_free(dock);
       return;
    }
@@ -3421,7 +3422,7 @@ static void panel_visibility_set_known(RRFloatPanel *p,gboolean selected) {
 }
 static void panel_visibility_all_toggled(GtkCheckMenuItem *item,gpointer data) {
    RRFloatPanel *p=data;
-   gboolean all=gtk_check_menu_item_get_active(item);
+   const gboolean all=gtk_check_menu_item_get_active(item);
    if(!all && !panel_visibility_custom(p->id))
       panel_visibility_set_known(p,TRUE);
    panel_visibility_mode(p,all);
@@ -3430,10 +3431,8 @@ static void panel_visibility_all_toggled(GtkCheckMenuItem *item,gpointer data) {
 static void panel_visibility_tab_toggled(GtkCheckMenuItem *item,gpointer data) {
    PanelViewChoice *choice=data;
    RRFloatPanel *p=choice->p;
-   if(!panel_visibility_custom(p->id)) {
-      panel_visibility_set_known(p,TRUE);
-      panel_visibility_mode(p,FALSE);
-   }
+   /* Do not turn off All tabs when overriding just this tab. The override
+    * wins locally, while never-before-seen tabs inherit the template. */
    char *key=panel_view_pref_named(p->id,choice->view);
    rrclient_database_setting_set(key,
       gtk_check_menu_item_get_active(item)?"true":"false");
@@ -3476,7 +3475,7 @@ static void panel_visibility_menu_show(GtkWidget *menu,gpointer data) {
       GtkWidget *entry=gtk_check_menu_item_new_with_label(
          title&&*title?title:view);
       gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(entry),
-         all||panel_view_allowed(p,view));
+         panel_view_allowed(p,view));
       PanelViewChoice *choice=g_new0(PanelViewChoice,1);
       choice->p=p;choice->view=view;
       g_object_set_data_full(G_OBJECT(entry),"rr-panel-view-choice",
@@ -4794,13 +4793,8 @@ void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible) {
       return;
    }
    RRFloatPanel *panel = script_panel_by_id(id);
-   if(panel && !visible && !panel_visibility_custom(id)) {
-      /* A view-specific hide under the implicit/all default materializes an
-       * allowlist, so the All checkbox cannot disagree with visible tabs.
-       * Unknown future tabs are no longer automatically selected. */
-      panel_visibility_set_known(panel,TRUE);
-      panel_visibility_mode(panel,FALSE);
-   }
+   /* This-view visibility is always an explicit override. Leave the
+    * All tabs default alone, so future views inherit the user's template. */
    char *key = panel_view_pref(id);
    rrclient_database_setting_set(key, visible ? "true" : "false");
    g_free(key);
