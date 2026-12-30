@@ -312,6 +312,7 @@ static void panel_dock_detach(RRFloatPanel *p, gint root_x, gint root_y);
 static void panel_dock_glow(RRChatDocks *d, gboolean dragging, gint target);
 static gint panel_dock_hit(RRChatDocks *d, gint x_root, gint y_root);
 static void panel_resize_targets_visibility(RRFloatPanel *p);
+static void panel_chrome(RRFloatPanel *p);
 static void panel_dock_size_save(RRFloatPanel *p);
 static void panel_dock_coords_save(RRFloatPanel *p);
 static void panel_dock_save(RRFloatPanel *p) {
@@ -1647,12 +1648,95 @@ static void panel_temporary_visibility(RRFloatPanel *p) {
    }
 }
 
+/* Per-view presentation snapshots never duplicate the underlying GTK panel.
+ * No snapshot means the existing global layout is its initial template. */
+static char *panel_view_layout_key(const RRFloatPanel *p,const char *view) {
+   char *identity=g_strdup_printf("%s/%s",view?view:"main",p->id);
+   char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,identity,-1);
+   char *key=g_strdup_printf("%s@view.%s",p->id,hash);
+   g_free(hash);g_free(identity);
+   return key;
+}
+static void panel_view_snapshot(RRFloatPanel *p,const char *view) {
+   if(!p || p->modal || !p->frame || p->restoring_state ||
+      !p->ever_shown || !view)return;
+   rrclient_window_state_t state={
+      .x=p->dock_edge>=0?p->float_x:gtk_widget_get_margin_start(p->frame),
+      .y=p->dock_edge>=0?p->float_y:gtk_widget_get_margin_top(p->frame),
+      .width=p->saved_width,.height=p->saved_height,
+      .zoom=p->zoom,.opacity=p->opacity,.rolled=p->rolled,
+      .minimized=p->minimized,.pinned=p->pinned,
+      .hidden=p->explicitly_hidden,
+      .flag_mask=p->property_mask,.flag_values=p->property_values
+   };
+   char *key=panel_view_layout_key(p,view);
+   (void)rrclient_database_window_save(key,&state);
+   char *dock_key=g_strdup_printf("%s.dock",key);
+   char *dock=g_strdup_printf("%d,%d,%d,%d,%d",p->dock_edge,
+      p->dock_x,p->dock_y,p->dock_width,p->dock_height);
+   rrclient_database_setting_set(dock_key,dock);
+   g_free(dock);g_free(dock_key);g_free(key);
+}
+static void panel_view_restore(RRFloatPanel *p,const char *view) {
+   if(!p || p->modal || !p->frame || !view || p->rooted_workspace)return;
+   char *key=panel_view_layout_key(p,view);
+   rrclient_window_state_t state={0};
+   const gboolean found=rrclient_database_window_load(key,&state);
+   char *dock_key=g_strdup_printf("%s.dock",key);
+   char *dock=rrclient_database_setting_get(dock_key);
+   g_free(dock_key);g_free(key);
+   if(!found) {g_free(dock);return;}
+   p->restoring_state=TRUE;
+   const gint old_zoom=p->zoom;
+   p->zoom=CLAMP(state.zoom,-100,100);
+   p->opacity=CLAMP(state.opacity,30,100);
+   gtk_widget_set_opacity(p->frame,p->opacity/100.);
+   if(p->script_zoom_scale)
+      gtk_range_set_value(GTK_RANGE(p->script_zoom_scale),p->zoom);
+   if(p->script_opacity_scale)
+      gtk_range_set_value(GTK_RANGE(p->script_opacity_scale),p->opacity);
+   if(p->panel_scale_wrapper && p->zoom!=old_zoom)
+      rr_scale_container_set_zoom(p->panel_scale_wrapper,
+         MAX(.10,1.+p->zoom/100.));
+   p->rolled=state.rolled;
+   p->pinned=state.pinned;
+   p->saved_width=CLAMP(state.width,0,8192);
+   p->saved_height=CLAMP(state.height,0,8192);
+   p->property_mask=state.flag_mask&RR_WINDOW_FLAG_ALL;
+   p->property_values=state.flag_values&RR_WINDOW_FLAG_ALL;
+   gint edge=-1,dx=0,dy=0,dw=-1,dh=-1;
+   if(dock && sscanf(dock,"%d,%d,%d,%d,%d",&edge,&dx,&dy,&dw,&dh)==5 &&
+      edge>=-1 && edge<RR_DOCK_COUNT && !p->floating_only) {
+      p->dock_x=MAX(0,dx);p->dock_y=MAX(0,dy);
+      p->dock_width=dw;p->dock_height=dh;
+      if(edge>=0 && active_chat_docks)
+         panel_dock_attach(p,active_chat_docks,edge);
+      else if(edge<0 && p->dock_edge>=0)
+         panel_dock_detach(p,-1,-1);
+   }
+   g_free(dock);
+   p->float_x=MAX(0,state.x);p->float_y=MAX(0,state.y);
+   if(p->dock_edge<0) {
+      gtk_widget_set_margin_start(p->frame,p->float_x);
+      gtk_widget_set_margin_top(p->frame,p->float_y);
+      if(!p->content_sized)
+         gtk_widget_set_size_request(p->frame,
+             p->saved_width>1?p->saved_width:-1,
+             p->rolled?-1:(p->saved_height>1?p->saved_height:-1));
+   }
+   panel_chrome(p);
+   gtk_widget_queue_resize(p->frame);
+   p->last_saved_valid=FALSE;
+   p->restoring_state=FALSE;
+}
 void rr_floating_panels_view_changed(GtkWidget *page) {
    char *name = panel_view_name(page);
    if (!g_strcmp0(name, panel_active_view)) {
       g_free(name);
       return;
    }
+   for(GList *it=floating_panels;it;it=it->next)
+      panel_view_snapshot(it->data,panel_active_view);
    g_free(panel_active_view);
    panel_active_view = name;
    for (GList *it = floating_panels; it; it = it->next) {
@@ -1663,6 +1747,7 @@ void rr_floating_panels_view_changed(GtkWidget *page) {
       /* Explicit presentation on another view should not leak through
        * its tab-wide visibility mask after switching views. */
       panel->temporary_override = FALSE;
+      panel_view_restore(panel,panel_active_view);
       panel_temporary_visibility(panel);
       panel_room_visibility(panel);
    }
