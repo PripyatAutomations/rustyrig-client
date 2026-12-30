@@ -997,6 +997,10 @@ static void rr_resource_meter_show(void) {
       rr_resource_meter_overlay && rr_resource_meter_tabs)
       rr_resource_meter_create(rr_resource_meter_overlay,rr_resource_meter_tabs);
    if(rr_resource_meter.panel) {
+      /* The old eager construction relied on main-window startup to clear
+       * this flag. In lazy mode the very first explicit show must do it. */
+      gtk_widget_set_no_show_all(
+         rr_floating_panel_widget(rr_resource_meter.panel),FALSE);
       rr_floating_panel_present(rr_resource_meter.panel);
       rr_resource_meter_sync_sampling();
    }
