@@ -3483,6 +3483,8 @@ static void panel_visibility_set_known(RRFloatPanel *p,gboolean selected) {
  * panel chrome use this same popover. */
 static void panel_visibility_sync(GtkWidget *popover,RRFloatPanel *p);
 static void panel_visibility_all_toggled(GtkToggleButton *item,gpointer data) {
+   if(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item),"rr-visibility-sync")))
+      return;
    RRFloatPanel *p=data;
    const gboolean all=gtk_toggle_button_get_active(item);
    if(all) {
@@ -3514,6 +3516,8 @@ static void panel_visibility_all_toggled(GtkToggleButton *item,gpointer data) {
    panel_visibility_sync(gtk_widget_get_ancestor(GTK_WIDGET(item),GTK_TYPE_POPOVER),p);
 }
 static void panel_visibility_tab_toggled(GtkToggleButton *item,gpointer data) {
+   if(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item),"rr-visibility-sync")))
+      return;
    PanelViewChoice *choice=data;
    RRFloatPanel *p=choice->p;
    /* A per-view override is allowed even under an All tabs template. */
@@ -3558,11 +3562,12 @@ static void panel_visibility_sync(GtkWidget *popover,RRFloatPanel *p) {
       gboolean selected=choice?panel_view_allowed(p,choice->view):
          !panel_visibility_custom(p->id);
       gpointer context=choice?(gpointer)choice:(gpointer)p;
-      GCallback callback=choice?G_CALLBACK(panel_visibility_tab_toggled):
-                                G_CALLBACK(panel_visibility_all_toggled);
-      g_signal_handlers_block_by_func(widget,callback,context);
+      /* Avoid GLib's by-function API here: its gpointer callback parameter
+       * triggers ISO C function-pointer/object-pointer diagnostics under
+       * -Wpedantic. The callbacks use this per-widget sync guard instead. */
+      g_object_set_data(G_OBJECT(widget),"rr-visibility-sync",GINT_TO_POINTER(1));
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),selected);
-      g_signal_handlers_unblock_by_func(widget,callback,context);
+      g_object_set_data(G_OBJECT(widget),"rr-visibility-sync",NULL);
    }
    g_list_free(children);
 }
