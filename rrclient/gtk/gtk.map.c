@@ -58,7 +58,9 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_WSPR, MAP_PSKREPORTER, MAP_REPEATERS, MAP_SATELLITES,
        MAP_PLACE_LABELS, MAP_LOCAL_PATHS, MAP_DISTANCE_RINGS, MAP_ANTIPODE,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
-       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_EONET, MAP_LAYER_COUNT };
+       MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_EONET, MAP_EONET_FIRES, MAP_EONET_VOLCANOES,
+       MAP_EONET_STORMS, MAP_EONET_FLOODS, MAP_EONET_LANDSLIDES,
+       MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
@@ -72,8 +74,27 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "Sea surface temperature (NOAA CoastWatch)", "Sea temperature stations (NOAA NDBC)",
    "Land air temperature (GFS field + METAR stations)", "Weather condition icons (METAR)",
    "METAR wind directions", "METAR station temperatures",
-   "POTA activators (Parks on the Air)", "Weather Underground PWS", "NASA natural events (EONET)"
+   "POTA activators (Parks on the Air)", "Weather Underground PWS",
+   "NASA events — Other", "NASA wildfires", "NASA volcanoes",
+   "NASA severe storms", "NASA floods", "NASA landslides"
 };
+/* All EONET categories use one feed and cache, with separate visibility. */
+static gboolean map_eonet_layer(guint id) {
+   return id>=MAP_EONET && id<=MAP_EONET_LANDSLIDES;
+}
+static guint map_eonet_category_layer(const char *category) {
+   if(!g_strcmp0(category,"wildfires"))return MAP_EONET_FIRES;
+   if(!g_strcmp0(category,"volcanoes"))return MAP_EONET_VOLCANOES;
+   if(!g_strcmp0(category,"severeStorms"))return MAP_EONET_STORMS;
+   if(!g_strcmp0(category,"floods"))return MAP_EONET_FLOODS;
+   if(!g_strcmp0(category,"landslides"))return MAP_EONET_LANDSLIDES;
+   return MAP_EONET;
+}
+static gboolean map_eonet_any_visible(const gboolean *visible) {
+   for(guint id=MAP_EONET;id<=MAP_EONET_LANDSLIDES;id++)
+      if(visible[id])return TRUE;
+   return FALSE;
+}
 /* Missing data-source integrations are never presented as working overlays. */
 
 /* Provider API tokens live exclusively in rrclient/api.keys's private
@@ -108,7 +129,8 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
-          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER || id==MAP_EONET; /* WU awaits validated fetch adapter */
+          id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER ||
+          map_eonet_layer(id); /* WU awaits validated fetch adapter */
 }
 static guint map_layer_refresh_default(guint id) {
    switch(id) {
@@ -129,7 +151,9 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_REPEATERS: return 1440;
    case MAP_POTA: return 5;
    case MAP_WUNDERGROUND: return 10;
-   case MAP_EONET: return 60;
+   case MAP_EONET: case MAP_EONET_FIRES: case MAP_EONET_VOLCANOES:
+   case MAP_EONET_STORMS: case MAP_EONET_FLOODS:
+   case MAP_EONET_LANDSLIDES: return 60;
    case MAP_SATELLITES: return 1; /* live ISS position; not TLE polling */
    default: return 0; /* computed locally or event-driven */
    }
@@ -149,7 +173,9 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_REPEATERS: return 60;
    case MAP_POTA: return 5;
    case MAP_WUNDERGROUND: return 10;
-   case MAP_EONET: return 60;
+   case MAP_EONET: case MAP_EONET_FIRES: case MAP_EONET_VOLCANOES:
+   case MAP_EONET_STORMS: case MAP_EONET_FLOODS:
+   case MAP_EONET_LANDSLIDES: return 60;
    case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
@@ -5289,7 +5315,8 @@ static gboolean map_eonet_refresh(gpointer user) {
    (void)user;
    MapView *v=&map_view;
    gint64 now=(gint64)time(NULL);
-   if(v->eonet_stopping||v->eonet_fetching||!v->layer_visible[MAP_EONET]||
+   if(v->eonet_stopping||v->eonet_fetching||
+      !map_eonet_any_visible(v->layer_visible)||
       (v->eonet_valid_until && now<v->eonet_valid_until)||
       (v->eonet_attempt && now-v->eonet_attempt<900)||
       !g_find_program_in_path("curl"))return G_SOURCE_CONTINUE;
@@ -5337,7 +5364,7 @@ static void map_eonet_load_cache(MapView *v) {
    }
    g_free(body);g_free(path);
 }
-static void map_eonet_draw(MapView *v,cairo_t *cr,int w,int h) {
+static void map_eonet_draw(MapView *v,cairo_t *cr,int w,int h,guint layer) {
    if(!v->eonet_points || (gint64)time(NULL)-v->eonet_updated>=172800)return;
    const gint spacing=v->zoom<2.?60:v->zoom<5.?36:20;
    GHashTable *occupied=g_hash_table_new(g_direct_hash,g_direct_equal);
@@ -5384,7 +5411,7 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
    (void)unused;
    MapView *v=&map_view;
    if(event->button!=GDK_BUTTON_SECONDARY ||
-      !v->layer_visible[MAP_EONET] || !v->eonet_points)return FALSE;
+      !map_eonet_any_visible(v->layer_visible) || !v->eonet_points)return FALSE;
    const int w=gtk_widget_get_allocated_width(widget),h=gtk_widget_get_allocated_height(widget);
    MapEonetPoint *closest=NULL;
    double distance=225.;
@@ -5641,7 +5668,8 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_SEA_TEMP_POINTS) map_sea_points_draw(v,cr,w,h);
    if (v->active_layer == MAP_LAND_TEMP) map_land_temperature_draw(v,cr,w,h);
    if (v->active_layer == MAP_USGS_QUAKES) map_quakes_draw(v,cr,w,h);
-   if (v->active_layer == MAP_EONET) map_eonet_draw(v,cr,w,h);
+   if (map_eonet_layer(v->active_layer))
+      map_eonet_draw(v,cr,w,h,v->active_layer);
    if (v->active_layer == MAP_POTA) map_pota_draw(v,cr,w,h);
    if (v->active_layer == MAP_PSKREPORTER) map_psk_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
@@ -9459,7 +9487,7 @@ static void map_layers_load(MapView *v) {
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
           i!=MAP_SOLAR_HOUR_LINES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
-         i!=MAP_EONET &&
+         !map_eonet_layer(i) &&
          i!=MAP_SEA_TEMP_GRADIENT && i!=MAP_SEA_TEMP_POINTS &&
          i!=MAP_LAND_TEMP && i!=MAP_WEATHER_ICONS &&
          i!=MAP_ANTIPODE && i!=MAP_POTA && map_layer_ready(i);
@@ -9513,7 +9541,7 @@ static void map_layers_load(MapView *v) {
             /* Newly introduced temperature fields go behind decoder/SDR
              * markers even for existing saved stacks. Preserve every
              * operator-defined relative order among older layers. */
-            if(id==MAP_EONET ||
+            if(map_eonet_layer(id) ||
                id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS ||
                id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
                id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS) {
@@ -9548,7 +9576,10 @@ static void map_layers_load(MapView *v) {
       guint layer_ids[MAP_LAYER_COUNT];
       guint n=0;
       const guint backgrounds[]={MAP_NWS_ALERTS,MAP_METAR_OBS,
-                                  MAP_EONET,MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR,
+                                  MAP_EONET,MAP_EONET_FIRES,MAP_EONET_VOLCANOES,
+                                  MAP_EONET_STORMS,MAP_EONET_FLOODS,
+                                  MAP_EONET_LANDSLIDES,
+                                  MAP_NEXRAD,MAP_GOES_IR,MAP_GLOBAL_IR,
                                   MAP_SEA_TEMP_GRADIENT,MAP_LAND_TEMP,MAP_WEATHER_ICONS,
                                   MAP_METAR_WIND,MAP_METAR_TEMP_LABELS};
       for(guint i=0;i<MAP_LAYER_COUNT;i++) {
@@ -9655,7 +9686,7 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_sea_points_refresh(NULL);
    if(id==MAP_USGS_QUAKES && !previous && map_view.layer_visible[id])
       (void)map_quakes_refresh(NULL);
-   if(id==MAP_EONET && !previous && map_view.layer_visible[id])
+   if(map_eonet_layer(id) && !previous && map_view.layer_visible[id])
       (void)map_eonet_refresh(NULL);
    if(id==MAP_POTA && !previous && map_view.layer_visible[id])
       (void)map_pota_refresh(NULL);
@@ -9899,7 +9930,9 @@ static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
          }
       }
       break;
-   case MAP_EONET:
+   case MAP_EONET: case MAP_EONET_FIRES: case MAP_EONET_VOLCANOES:
+   case MAP_EONET_STORMS: case MAP_EONET_FLOODS:
+   case MAP_EONET_LANDSLIDES:
       m->source="NASA EONET · natural events";
       m->url="https://eonet.gsfc.nasa.gov/api/v3/events";
       m->retrieved_at=v->eonet_updated;
