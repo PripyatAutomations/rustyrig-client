@@ -9986,6 +9986,9 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       for(guint i=0;i<v->quakes_snapshot->events->len;i++) {
          const rr_map_quake_t *q=&g_array_index(
             v->quakes_snapshot->events,rr_map_quake_t,i);
+         const gint64 current=(gint64)time(NULL);
+         if(q->origin_utc>current+300 || q->origin_utc<current-86400)
+            continue;
          double x,y;
          project(v,q->longitude,q->latitude,w,h,&x,&y);
          const double dx=period>0.?remainder(x-px,period):x-px;
@@ -10000,6 +10003,7 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
    }
    if((v->layer_visible[MAP_METAR_OBS] ||
        v->layer_visible[MAP_METAR_WIND] ||
+       v->layer_visible[MAP_METAR_TEMP_LABELS] ||
        v->layer_visible[MAP_LAND_TEMP]) &&
        v->metar_snapshot &&
        (gint64)time(NULL)-v->metar_updated<=10800) {
