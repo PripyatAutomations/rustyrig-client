@@ -268,8 +268,11 @@ gtk_module_objs += gtk/gtk.supervision.o # Independent supervision dialogs
 # The global USE_LIBNOTIFY config macro alone is not authoritative: if it
 # remains defined when the optional object is omitted, dlopen would fail
 # with an unresolved ui_notify_message symbol.
+# Always link the GTK notification provider. It builds a no-op stub when
+# libnotify is disabled, so optional configuration can never leave the GTK
+# core with an unresolved ui_notify_message symbol.
+gtk_module_objs += gtk/gtk.notify.o	# libnotify provider or stub
 ifeq (${USE_LIBNOTIFY},true)
-gtk_module_objs += gtk/gtk.notify.o	# Support for libnotify
 notify_cflags := $(shell pkg-config --cflags libnotify)
 notify_ldflags := $(shell pkg-config --libs libnotify)
 endif
