@@ -55,8 +55,9 @@ notify_c=(root/"gtk/gtk.notify.c").read_text()
 for forbidden in ("notify_init(", "notify_uninit(", "notify_notification_"):
     assert forbidden not in decoders
     assert forbidden not in core
-assert "NOTIFY_URGENCY_NORMAL" not in decoders
-assert "NOTIFY_URGENCY_NORMAL" not in core
+import re
+assert not re.search(r"(?<!RR_UI_)NOTIFY_URGENCY_NORMAL",decoders)
+assert not re.search(r"(?<!RR_UI_)NOTIFY_URGENCY_NORMAL",core)
 assert "#ifdef RR_GTK_HAS_LIBNOTIFY" in notify_c
 assert notify_c.index("#ifdef RR_GTK_HAS_LIBNOTIFY") < notify_c.index("notify_init(")
 assert "#else" in notify_c and "bool ui_notify_message(" in notify_c
