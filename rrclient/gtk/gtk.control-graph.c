@@ -1119,8 +1119,9 @@ skip_preview:;
             logic_status_light(cr, output_x(b) - 13., y, v, h);
          }
       } else {
-         cairo_move_to(cr, output_x(b) - 41., b->y + 43.);
-         cairo_show_text(cr, "OUT");
+         /* The shared graph port draws its own name. In EVENT mode
+          * that name is EVENT, not OUT; a second hard-coded OUT label
+          * misidentifies the socket and overlaps at high DPI. */
          logic_status_light(cr, output_x(b) - 13., b->y + 56., valid, high);
       }
    }
