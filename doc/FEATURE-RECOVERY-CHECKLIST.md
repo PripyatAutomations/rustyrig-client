@@ -18,6 +18,12 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 Server Picker one-row height regression (implemented / verify)
+
+- `rrclient/gtk/gtk.serverpick.c` `1508f1c4`: floating Server Picker's scrolled server table now has a **280 GTK logical-pixel minimum list viewport** (previously 110), while not propagating an arbitrarily large natural tree height. The existing floating-panel viewport cap and scrolling continue to adapt on small screens/HiDPI. The single-line Admin server selection combo remains unchanged.
+- `rrclient/tests/server_picker.c` `8f47a486` asserts a multi-row minimum height and disabled natural-height propagation in the real picker fixture.
+- **VERIFY:** New/open/reopen Server Picker, large and small catalogs, narrow Admin/tab layouts, fractional scaling, and previously saved rolled-up window state. **No builds/tests/CI run; main unchanged.**
+
 ## December 30 selected satellite track styling and viewport clipping (implemented / verify)
 
 - `rrclient/gtk/gtk.map.c` `9ea13ec2`: selected satellite's orbital period determines a current/nearby pass drawn in **solid amber** and the later upcoming track drawn in **lighter, dashed amber** (same bird). The geometric horizon footprint remains solid.
