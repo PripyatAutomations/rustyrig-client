@@ -3112,7 +3112,7 @@ static void map_satnogs_received(GObject *obj,GAsyncResult *result,gpointer user
             if(last) {
                char *end=NULL;
                guint64 age=g_ascii_strtoull(last,&end,10);
-               if(end!=last && age>=3600 && age<ttl)ttl=(guint)age;
+               if(end!=last && age<ttl)ttl=(guint)age;
             }
          }
          g_free(headers);g_free(path);
@@ -5110,7 +5110,7 @@ static void map_eonet_receive(GObject *object,GAsyncResult *result,gpointer user
             if(found) {
                char *end=NULL;
                guint64 seconds=g_ascii_strtoull(found,&end,10);
-               if(end!=found && seconds>=900 && seconds<=86400)ttl=(guint)seconds;
+               if(end!=found && seconds<=86400)ttl=(guint)seconds;
             }
          }
          g_free(headers);g_free(headers_path);
