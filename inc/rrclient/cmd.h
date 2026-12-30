@@ -122,6 +122,8 @@ extern bool cmd_raw(int argc, char **args);
 extern bool cmd_syslog(int argc, char **args);
 extern bool cmd_quota(int argc, char **args);
 extern bool cmd_qrz(int argc, char **args);
+/* True when local QRZ helper+credentials or an rrserver lookup path exists. */
+extern bool rrclient_qrz_lookup_available(void);
 extern bool cmd_grid(int argc, char **args);
 extern bool cmd_prefix(int argc, char **args);
 extern bool rrclient_prefix_report(const char *query,char *out,size_t capacity);
