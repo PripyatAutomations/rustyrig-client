@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <ctype.h>
 #include <time.h>
 #ifndef _WIN32
@@ -325,7 +326,8 @@ static bool run_local_lookup(const char *program, const char *config, const char
 static gboolean qrz_local_credentials(void) {
    gchar *user=rrclient_api_key_get("qrz.xml.username");
    gchar *pass=rrclient_api_key_get("qrz.xml.password");
-   gboolean ready=user && *user && pass && *pass;
+   gboolean ready=user && *user && pass && *pass &&
+      !strpbrk(user,"\\r\\n") && !strpbrk(pass,"\\r\\n");
    g_free(user);g_free(pass);
    if(ready)return TRUE;
    const char *configured=cfg_get("callsign-lookup:use-qrz");
@@ -411,7 +413,8 @@ bool cmd_qrz(int argc, char **args) {
    char *program=cfg_get_path("callsign-lookup:path");
    gchar *user=rrclient_api_key_get("qrz.xml.username");
    gchar *pass=rrclient_api_key_get("qrz.xml.password");
-   gboolean private_key=user && *user && pass && *pass;
+   gboolean private_key=user && *user && pass && *pass &&
+      !strpbrk(user,"\\r\\n") && !strpbrk(pass,"\\r\\n");
    gboolean local=private_key || qrz_local_credentials();
    const char *config=lookup_config_path();
    gchar *temporary=NULL;
