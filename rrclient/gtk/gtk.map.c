@@ -159,6 +159,7 @@ static guint map_layer_refresh_floor(guint id) {
 }
 typedef struct {
    char id[64], title[160], category[40], url[256];
+   char report_url[256], report_source[80];
    double lat,lon;
 } MapEonetPoint;
 typedef struct {
@@ -5052,6 +5053,13 @@ static GArray *map_eonet_parse(const char *body) {
       const char *url=dict_get(d,key,"");
       if(g_str_has_prefix(url,"https://eonet.gsfc.nasa.gov/"))
          g_strlcpy(point.url,url,sizeof(point.url));
+      g_snprintf(key,sizeof(key),"events[%u].sources[0].url",i);
+      url=dict_get(d,key,"");
+      if(g_str_has_prefix(url,"https://"))
+         g_strlcpy(point.report_url,url,sizeof(point.report_url));
+      g_snprintf(key,sizeof(key),"events[%u].sources[0].id",i);
+      g_strlcpy(point.report_source,dict_get(d,key,"Source report"),
+                sizeof(point.report_source));
       gboolean located=FALSE;
       for(guint j=0;j<32;j++) {
          g_snprintf(key,sizeof(key),"events[%u].geometry[%u].type",i,j);
@@ -5209,7 +5217,7 @@ static void map_eonet_draw(MapView *v,cairo_t *cr,int w,int h) {
 static void map_eonet_open(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const gchar *url=g_object_get_data(G_OBJECT(item),"eonet-url");
-   if(url && g_str_has_prefix(url,"https://eonet.gsfc.nasa.gov/"))
+   if(url && g_str_has_prefix(url,"https://"))
       (void)g_app_info_launch_default_for_uri(url,NULL,NULL);
 }
 static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpointer unused) {
@@ -5240,6 +5248,15 @@ static gboolean map_eonet_context(GtkWidget *widget,GdkEventButton *event,gpoint
       item=gtk_menu_item_new_with_label("Open NASA event details");
       g_object_set_data_full(G_OBJECT(item),"eonet-url",
                              g_strdup(closest->url),g_free);
+      g_signal_connect(item,"activate",G_CALLBACK(map_eonet_open),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   }
+   if(closest->report_url[0]) {
+      gchar *caption=g_strdup_printf("Read %s report",closest->report_source);
+      item=gtk_menu_item_new_with_label(caption);
+      g_free(caption);
+      g_object_set_data_full(G_OBJECT(item),"eonet-url",
+                             g_strdup(closest->report_url),g_free);
       g_signal_connect(item,"activate",G_CALLBACK(map_eonet_open),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
    }
