@@ -704,6 +704,15 @@ static gchar *decode_format_line(const rr_local_modem_decode_t *d, char **plain)
       g_date_time_unref(utc);
    }
 
+   /* RF tuning is distinct from the modem's audio offset. */
+   if (d->frequency_hz) {
+      const char *band = rr_modem_callsign_band(d->frequency_hz);
+      gchar *rf = g_strdup_printf("%s[RF %.6f MHz%s%s]  ", prefix,
+                                  (double)d->frequency_hz / 1000000.0,
+                                  band ? " " : "", band ? band : "");
+      g_free(prefix);
+      prefix = rf;
+   }
    return prefix;
 }
 
