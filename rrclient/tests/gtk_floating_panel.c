@@ -255,6 +255,34 @@ int main(int argc, char **argv) {
    first->snap_disabled = FALSE;
    first->snapped_x = FALSE;
 
+   /* Channel Memories regression: a scrolled content panel must map its
+    * original contents after roll-up, tab switches and roll-down. Raising
+    * is deferred to avoid reordering the GTK overlay during click dispatch. */
+   GtkWidget *memory_view=gtk_tree_view_new();
+   GtkListStore *memory_store=gtk_list_store_new(1,G_TYPE_STRING);
+   GtkTreeIter memory_row;
+   gtk_list_store_append(memory_store,&memory_row);
+   gtk_list_store_set(memory_store,&memory_row,0,"Saved channel",-1);
+   gtk_tree_view_set_model(GTK_TREE_VIEW(memory_view),GTK_TREE_MODEL(memory_store));
+   g_object_unref(memory_store);
+   gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(first)),
+                      memory_view,TRUE,TRUE,0);
+   gtk_widget_show_all(rr_floating_panel_body(first));
+   drain_events();
+   panel_roll(NULL,first);
+   g_assert_true(first->rolled);
+   g_assert_false(gtk_widget_get_visible(first->content_scroller));
+   rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB,TRUE);
+   rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB,FALSE);
+   panel_roll(NULL,first);
+   drain_events();
+   g_assert_false(first->rolled);
+   g_assert_true(gtk_widget_get_visible(first->content_scroller));
+   g_assert_true(gtk_widget_get_mapped(memory_view));
+   g_assert_cmpint(gtk_tree_model_iter_n_children(
+      gtk_tree_view_get_model(GTK_TREE_VIEW(memory_view)),NULL),==,1);
+   g_assert_cmpint(gtk_widget_get_allocated_height(first->content_scroller),>,1);
+
    /* Transient hiding is not minimizing: preserve the set of panels that were visible, even when manual and tab reasons overlap. */
    rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB, TRUE);
    g_assert_false(gtk_widget_get_visible(first_frame));
