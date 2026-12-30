@@ -38,6 +38,7 @@ static void ptt_record_own_tx(bool active) {
    if (active) ptt_last_own_tx_us = g_get_monotonic_time();
 }
 gint64 ptt_button_last_own_tx_us(void) {
+   if (ptt_active) ptt_record_own_tx(true);
    return ptt_last_own_tx_us;
 }
 
