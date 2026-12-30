@@ -264,12 +264,8 @@ gtk_module_objs += gtk/gtk.screensaver.o # Idle screensaver and gmatrix launcher
 gtk_module_objs += gtk/gtk.serial.o
 gtk_module_objs += gtk/gtk.spectrum.o
 gtk_module_objs += gtk/gtk.supervision.o # Independent supervision dialogs
-# Match the C guard to the objects actually linked into this GTK module.
-# The global USE_LIBNOTIFY config macro alone is not authoritative: if it
-# remains defined when the optional object is omitted, dlopen would fail
-# with an unresolved ui_notify_message symbol.
-# Compile the notification provider only when the optional backend is
-# selected. Call sites are guarded by RR_GTK_HAS_LIBNOTIFY as well.
+# Build the notification provider only when requested. Its API declarations
+# and every call site use the same RR_GTK_HAS_LIBNOTIFY feature guard.
 ifeq (${USE_LIBNOTIFY},true)
 ifeq ($(shell pkg-config --exists libnotify && echo yes),)
 $(error USE_LIBNOTIFY=true but libnotify development files are unavailable (pkg-config libnotify))
