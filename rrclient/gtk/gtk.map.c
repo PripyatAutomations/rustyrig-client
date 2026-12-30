@@ -4913,6 +4913,12 @@ static void map_pota_draw(MapView *v,cairo_t *cr,int width,int height) {
 }
 
 
+static void map_qrz_call_lookup(const char *call);
+static void map_pota_qrz_action(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *call=g_object_get_data(G_OBJECT(item),"pota-call");
+   if(call)map_qrz_call_lookup(call);
+}
 /* Right-click POTA reports show park identity and spot age. Park coordinates
  * are approximate reference points, never a claimed activator GPS fix. */
 static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
@@ -4959,6 +4965,12 @@ static gboolean map_pota_context(GtkWidget *widget,GdkEventButton *event,
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
       g_free(lines[i]);
    }
+   GtkWidget *lookup=gtk_menu_item_new_with_label("Lookup on QRZ");
+   g_object_set_data_full(G_OBJECT(lookup),"pota-call",
+                          g_strdup(best->call),g_free);
+   gtk_widget_set_sensitive(lookup,best->call[0] && rrclient_qrz_lookup_available());
+   g_signal_connect(lookup,"activate",G_CALLBACK(map_pota_qrz_action),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),lookup);
    g_signal_connect_swapped(menu,"selection-done",
                             G_CALLBACK(gtk_widget_destroy),menu);
    gtk_widget_show_all(menu);
