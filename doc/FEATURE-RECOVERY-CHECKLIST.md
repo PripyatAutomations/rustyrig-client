@@ -18,6 +18,26 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - Known missing host-side proof: execution and authorization of graph plans, independent runtime per instance, remote message/PCM transport and persistence of all external bindings. These require file-by-file audit before code changes.
 - Nothing checked complete on this source-only audit: acceptance requires user smoke-test results.
 
+## December 30 graph-aware module instance lifecycle (implemented / verify)
+
+- Optional `librustyrig-patchbay/v1.2.1-pre` graph adapter
+  (`4e36c6ac`) now stages a real single-PCM DSP instance before
+  atomically registering its pin inventory and validates both old/new
+  module socket contracts against graph-owned socket IDs before invoking
+  existing PTT-aware DSP state migration. No unsafe graph or wire mutation
+  occurs during the handoff. Host owns the quiescence barrier and full
+  participating module set.
+- Opt-in real module integration test `tests/graph_adapter.c`
+  (`f7298cbc`, `ff3bd989`) checks stage/create failure rollback,
+  schema mismatch refusal, identity and type-preserving detector wire,
+  and no-op reload. Documentation `c8e24501`.
+- **OPEN:** Bind this optional adapter to real Local/Remote host instance
+  creation and reload at the authoritative graph-owner boundary;
+  do not bolt it into a UI renderer or assume the client currently
+  publishes its utility instances through `rr_audio_graph_t`.
+  Multiport/generator/control/timer need their specialized lifecycle
+  adapters. No build or CI executed; development branch only.
+
 ## December 30 blank initially rolled-up panels (implemented / verify)
 
 - **Reported regression (Channel Memories, luldangs):** Opening a saved rolled-up
