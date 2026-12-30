@@ -10241,6 +10241,9 @@ static gboolean map_layer_is_geographic(guint id) {
 /* Explicit grip-only GTK DnD prevents opacity sliders, buttons and
  * checkboxes from becoming accidental drag sources. Stable IDs, not
  * visible row indices, are transferred within this application. */
+static void map_layer_hidden_save(MapView *v);
+#define MAP_LAYER_DROP_SHOW MAP_LAYER_COUNT
+#define MAP_LAYER_DROP_HIDE (MAP_LAYER_COUNT+1)
 static gchar map_layer_target_mime[]="application/x-rustyrig-map-layer";
 static GtkTargetEntry map_layer_drag_targets[]={
    {map_layer_target_mime,GTK_TARGET_SAME_APP,0}
@@ -10268,25 +10271,42 @@ static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
       gtk_selection_data_get_format(data)==8) {
       guint source=MAP_LAYER_COUNT,target=GPOINTER_TO_UINT(user);
       memcpy(&source,gtk_selection_data_get_data(data),sizeof(source));
-      if(source<MAP_LAYER_COUNT && target<MAP_LAYER_COUNT &&
-         source!=target && map_layer_is_geographic(source) &&
-         map_layer_is_geographic(target)) {
-         guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
-         for(guint i=0;i<MAP_LAYER_COUNT;i++) {
-            if(map_view.layer_order[i]==source)from=i;
-            if(map_view.layer_order[i]==target)to=i;
+      if(source<MAP_LAYER_COUNT && map_layer_is_geographic(source) &&
+         (target==MAP_LAYER_DROP_SHOW || target==MAP_LAYER_DROP_HIDE ||
+          (target<MAP_LAYER_COUNT && map_layer_is_geographic(target)))) {
+         gboolean hide=target==MAP_LAYER_DROP_HIDE ||
+            (target<MAP_LAYER_COUNT && map_view.layer_hidden[target]);
+         gboolean changed=map_view.layer_hidden[source]!=hide;
+         /* Changing sections changes visibility. Moving within one section
+          * only changes ordering and retains the checkbox state. */
+         if(changed) {
+            map_view.layer_hidden[source]=hide;
+            map_view.layer_visible[source]=!hide && map_layer_ready(source) &&
+               map_layer_has_key(source) &&
+               (source!=MAP_WUNDERGROUND || map_wu_has_station());
+            map_layer_hidden_save(&map_view);
+            success=TRUE;
          }
-         if(from<MAP_LAYER_COUNT && to<MAP_LAYER_COUNT) {
-            if(from<to)
-               memmove(&map_view.layer_order[from],&map_view.layer_order[from+1],
-                       (to-from)*sizeof(guint));
-            else
-               memmove(&map_view.layer_order[to+1],&map_view.layer_order[to],
-                       (from-to)*sizeof(guint));
-            map_view.layer_order[to]=source;
+         if(target<MAP_LAYER_COUNT && source!=target) {
+            guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
+            for(guint i=0;i<MAP_LAYER_COUNT;i++) {
+               if(map_view.layer_order[i]==source)from=i;
+               if(map_view.layer_order[i]==target)to=i;
+            }
+            if(from<MAP_LAYER_COUNT && to<MAP_LAYER_COUNT) {
+               if(from<to)
+                  memmove(&map_view.layer_order[from],&map_view.layer_order[from+1],
+                          (to-from)*sizeof(guint));
+               else
+                  memmove(&map_view.layer_order[to+1],&map_view.layer_order[to],
+                          (from-to)*sizeof(guint));
+               map_view.layer_order[to]=source;
+               success=TRUE;
+            }
+         }
+         if(success) {
             map_layers_apply(&map_view);
             g_idle_add(map_layer_rebuild_idle,NULL);
-            success=TRUE;
          }
       }
    }
@@ -10518,7 +10538,9 @@ static void map_layer_hide_activate(GtkMenuItem *item,gpointer user) {
    guint id=GPOINTER_TO_UINT(user);
    if(id>=MAP_LAYER_COUNT)return;
    map_view.layer_hidden[id]=!map_view.layer_hidden[id];
-   if(map_view.layer_hidden[id])map_view.layer_visible[id]=FALSE;
+   map_view.layer_visible[id]=!map_view.layer_hidden[id] &&
+      map_layer_ready(id) && map_layer_has_key(id) &&
+      (id!=MAP_WUNDERGROUND || map_wu_has_station());
    map_layer_hidden_save(&map_view);
    map_layers_apply(&map_view);
    map_layers_rebuild(&map_view);
@@ -10564,8 +10586,23 @@ static void map_layers_rebuild(MapView *v) {
    g_list_free(children);
    const char *find=v->layer_find?gtk_entry_get_text(GTK_ENTRY(v->layer_find)):"";
    gchar *needle=g_utf8_casefold(find,-1);
-   gboolean hidden_header=FALSE;
    for(guint pass=0;pass<2;pass++) {
+      /* Both headers are drop targets, even when a section is empty. */
+      GtkWidget *section=gtk_event_box_new();
+      GtkWidget *heading=gtk_label_new(pass?"— Hidden Layers —":"— Layers —");
+      gtk_label_set_xalign(GTK_LABEL(heading),0.);
+      gtk_style_context_add_class(gtk_widget_get_style_context(heading),"dim-label");
+      gtk_container_add(GTK_CONTAINER(section),heading);
+      gtk_drag_dest_set(section,GTK_DEST_DEFAULT_ALL,
+         map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),GDK_ACTION_MOVE);
+      g_signal_connect(section,"drag-data-received",
+         G_CALLBACK(map_layer_drag_received),
+         GUINT_TO_POINTER(pass?MAP_LAYER_DROP_HIDE:MAP_LAYER_DROP_SHOW));
+      gtk_box_pack_start(GTK_BOX(v->layer_list),section,FALSE,FALSE,5);
+      if(pass) {
+         GtkWidget *divider=gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+         gtk_box_pack_start(GTK_BOX(v->layer_list),divider,FALSE,FALSE,5);
+      }
    for(guint position=0;position<MAP_LAYER_COUNT;position++) {
       const guint id=v->layer_order[position];
       if(id==MAP_KP || id==MAP_XRAY || v->layer_hidden[id]!=(pass==1))continue;
@@ -10573,15 +10610,6 @@ static void map_layers_rebuild(MapView *v) {
       gboolean found=!needle || !*needle || strstr(folded,needle)!=NULL;
       g_free(folded);
       if(!found)continue;
-      if(pass==1 && !hidden_header) {
-         GtkWidget *divider=gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-         gtk_box_pack_start(GTK_BOX(v->layer_list),divider,FALSE,FALSE,8);
-         GtkWidget *heading=gtk_label_new("— Hidden Layers —");
-         gtk_label_set_xalign(GTK_LABEL(heading),0.);
-         gtk_style_context_add_class(gtk_widget_get_style_context(heading),"dim-label");
-         gtk_box_pack_start(GTK_BOX(v->layer_list),heading,FALSE,FALSE,3);
-         hidden_header=TRUE;
-      }
       GtkWidget *group=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
       gtk_widget_add_events(group,GDK_BUTTON_PRESS_MASK);
       g_signal_connect(group,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
@@ -10626,7 +10654,7 @@ static void map_layers_rebuild(MapView *v) {
       }
       GtkWidget *grip=gtk_event_box_new();
       GtkWidget *drag_label=gtk_label_new("⠿");
-      gtk_widget_set_tooltip_text(grip,"Drag this handle to reorder map layers");
+      gtk_widget_set_tooltip_text(grip,"Drag to reorder, or across the Hidden Layers divider to turn off/on");
       gtk_container_add(GTK_CONTAINER(grip),drag_label);
       gtk_drag_source_set(grip,GDK_BUTTON1_MASK,
          map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
