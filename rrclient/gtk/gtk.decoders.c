@@ -942,8 +942,10 @@ static void sstv_clear_clicked(GtkButton *button,gpointer user) {
    GList *children=gtk_container_get_children(GTK_CONTAINER(tab->sstv_gallery));
    for(GList *it=children;it;it=it->next) {
       GtkWidget *image=g_object_get_data(G_OBJECT(it->data),"sstv-image");
-      if(image==tab->sstv_image)tab->sstv_image=NULL;
-      gtk_widget_destroy(GTK_WIDGET(it->data));
+      /* The active SSTV scan must keep completing even when the gallery
+       * is cleared; remove completed tiles only. */
+      if(image!=tab->sstv_image)
+         gtk_widget_destroy(GTK_WIDGET(it->data));
    }
    g_list_free(children);
 }
@@ -1461,6 +1463,13 @@ static void decode_received(const rr_event_message_t *message, void *unused) {
           * stalled frames are kept in visual scrollback, not Downloads. */
          if (!tab->sstv_failed && tab->sstv_full && tab->sstv_height && tab->sstv_rows * 10 >= tab->sstv_height * 9) {
             decoder_archive_image("SSTV", tab->sstv_full, &tab->sstv_origin);
+         }
+         if(tab->sstv_image && tab->sstv_full) {
+            /* Keep pristine decoded pixels on completed tiles: resizing
+             * and later deskew never rewrite the archived PNG. */
+            g_object_set_data_full(G_OBJECT(tab->sstv_image),"sstv-raw",
+                g_object_ref(tab->sstv_full),(GDestroyNotify)g_object_unref);
+            sstv_tile_render(tab->sstv_image,sstv_tile_width(tab));
          }
          tab->sstv_image = NULL;
          g_clear_object(&tab->sstv_pix);
