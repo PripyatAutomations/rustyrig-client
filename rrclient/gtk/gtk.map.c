@@ -10641,6 +10641,10 @@ static void map_layers_rebuild(MapView *v) {
             "Enter the PWS Station ID for your Weather Underground subscription.");
       else if(!map_layer_ready(id))gtk_widget_set_tooltip_text(check,
             "Source adapter pending. Saving a key does not enable unsupported data.");
+      /* Checkboxes only toggle the layer; they never move it between
+       * sections. Explicit Hide/Show or cross-divider DnD does that. */
+      g_signal_connect(check,"button-press-event",
+         G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       g_signal_connect(check,"toggled",
          G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
@@ -11463,7 +11467,7 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    GtkWidget *find=gtk_search_entry_new();
    v->layer_find=find;
    gtk_entry_set_placeholder_text(GTK_ENTRY(find),"Find layers…");
-   gtk_widget_set_tooltip_text(find,"Search visible and hidden layers by name");
+   gtk_widget_set_tooltip_text(find,"Find layers in both sections; checkboxes toggle in place, drag across the divider to hide or restore");
    g_signal_connect(find,"changed",G_CALLBACK(map_layer_find_changed),v);
    gtk_box_pack_start(GTK_BOX(panel),find,FALSE,FALSE,0);
    GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
