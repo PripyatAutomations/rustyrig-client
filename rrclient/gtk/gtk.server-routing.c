@@ -311,7 +311,7 @@ static gboolean server_selector_online(const char *profile);
  * from saved wiring or an untrusted resource catalog. */
 typedef struct {
    guint8 led; /* 1 connected, 2 connecting, 3 disconnected, 4 unwired */
-   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch */
+   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch, 5 peer PCM unwired */
    gint64 observed_us;
 } audio_remote_trunk_state_t;
 static GHashTable *audio_remote_trunk_states;
@@ -351,7 +351,8 @@ static gboolean audio_remote_trunk_status_observe(const char *batch) {
       state->audio=comma?(!strcmp(comma,"off")?1u:
           !strcmp(comma,"pending")?2u:
           !strcmp(comma,"compatible")?3u:
-          !strcmp(comma,"mismatch")?4u:0u):0u;
+          !strcmp(comma,"mismatch")?4u:
+          !strcmp(comma,"unwired")?5u:0u):0u;
       state->observed_us=g_get_monotonic_time();
       g_hash_table_replace(audio_remote_trunk_states,g_strdup(entries[i]),state);
       any=TRUE;
@@ -5207,8 +5208,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
             " · INVALID AUDIO PROFILE":!media_selected?
             " · media off":!peer_state?
             " · audio unverified":peer_state->audio==4?
-            " · CODEC MISMATCH":peer_state->audio==3?
-            " · codec agreed; media inactive":
+            " · CODEC MISMATCH":peer_state->audio==5?
+            " · PCM peer lane unwired":peer_state->audio==3?
+            " · codec and wiring agreed; media inactive":
             " · audio negotiation pending";
          /* Requested media caps are not proof of active PCM. The nominal
           * raw PCM bandwidth has fractional kbit/s at 44.1 kHz. */
