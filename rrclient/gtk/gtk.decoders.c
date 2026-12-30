@@ -915,19 +915,60 @@ static void sstv_tile_render(GtkWidget *image,guint width) {
    if(!raw)return;
    gint w=gdk_pixbuf_get_width(raw),h=gdk_pixbuf_get_height(raw);
    if(w<=0 || h<=0)return;
+   const double *slope=g_object_get_data(G_OBJECT(image),"sstv-slant");
+   GdkPixbuf *corrected=NULL;
+   if(slope && fabs(*slope)>0.00001) {
+      corrected=gdk_pixbuf_new(GDK_COLORSPACE_RGB,FALSE,8,w,h);
+      if(corrected) {
+         gdk_pixbuf_fill(corrected,0x000000ff);
+         const guchar *source=gdk_pixbuf_get_pixels(raw);
+         guchar *dest=gdk_pixbuf_get_pixels(corrected);
+         const gint src_stride=gdk_pixbuf_get_rowstride(raw);
+         const gint dest_stride=gdk_pixbuf_get_rowstride(corrected);
+         const guint channels=gdk_pixbuf_get_n_channels(raw);
+         for(gint row=0;row<h;row++) {
+            const gint shift=(gint)round((row-h/2.)*(*slope));
+            for(gint x=0;x<w;x++) {
+               gint source_x=x+shift;
+               if(source_x>=0 && source_x<w)
+                  memcpy(dest+(size_t)row*dest_stride+x*3,
+                         source+(size_t)row*src_stride+source_x*channels,3);
+            }
+         }
+      }
+   }
+   GdkPixbuf *view=corrected ? corrected : raw;
    gint scaled_w=MIN((gint)width,w*4);
    gint scaled_h=MAX(1,(gint)round((double)scaled_w*h/w));
-   GdkPixbuf *scaled=gdk_pixbuf_scale_simple(raw,scaled_w,scaled_h,
+   GdkPixbuf *scaled=gdk_pixbuf_scale_simple(view,scaled_w,scaled_h,
                                               GDK_INTERP_BILINEAR);
    if(scaled) {
       gtk_image_set_from_pixbuf(GTK_IMAGE(image),scaled);
       g_object_unref(scaled);
    }
+   if(corrected)g_object_unref(corrected);
+}
+static void sstv_slant_changed(GtkRange *range,gpointer image_ptr) {
+   GtkWidget *image=image_ptr;
+   double *slope=g_object_get_data(G_OBJECT(image),"sstv-slant");
+   if(!slope)return;
+   *slope=gtk_range_get_value(range);
+   GtkWidget *tile=gtk_widget_get_ancestor(image,GTK_TYPE_FLOW_BOX_CHILD);
+   GtkWidget *gallery=tile ? gtk_widget_get_parent(tile) : NULL;
+   guint width=240;
+   if(gallery) {
+      gpointer value=g_object_get_data(G_OBJECT(gallery),"sstv-width");
+      width=GPOINTER_TO_UINT(value);
+      if(!width)width=240;
+   }
+   sstv_tile_render(image,width);
 }
 static void sstv_zoom_changed(GtkRange *range,gpointer user) {
    decode_tab_t *tab=user;
    if(!tab->sstv_gallery)return;
    tab->sstv_thumbnail_width=(guint)gtk_range_get_value(range);
+   g_object_set_data(G_OBJECT(tab->sstv_gallery),"sstv-width",
+                     GUINT_TO_POINTER(tab->sstv_thumbnail_width));
    GList *children=gtk_container_get_children(GTK_CONTAINER(tab->sstv_gallery));
    for(GList *it=children;it;it=it->next) {
       GtkWidget *image=g_object_get_data(G_OBJECT(it->data),"sstv-image");
@@ -960,6 +1001,19 @@ static GtkWidget *sstv_gallery_image(decode_tab_t *tab,GdkPixbuf *pix,
    GtkWidget *image=gtk_image_new_from_pixbuf(pix);
    g_object_set_data(G_OBJECT(tile),"sstv-image",image);
    gtk_box_pack_start(GTK_BOX(column),image,FALSE,FALSE,0);
+   GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
+   gtk_box_pack_start(GTK_BOX(row),gtk_label_new("Slant"),FALSE,FALSE,0);
+   GtkWidget *slant=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,
+                                             -.5,.5,.005);
+   gtk_scale_set_digits(GTK_SCALE(slant),3);
+   gtk_widget_set_tooltip_text(slant,
+      "Horizontal shift in raw pixels per decoded line; 0 preserves original");
+   gtk_widget_set_hexpand(slant,TRUE);
+   double *slope=g_new0(double,1);
+   g_object_set_data_full(G_OBJECT(image),"sstv-slant",slope,g_free);
+   g_signal_connect(slant,"value-changed",G_CALLBACK(sstv_slant_changed),image);
+   gtk_box_pack_start(GTK_BOX(row),slant,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(column),row,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(column),label,FALSE,FALSE,0);
    gtk_container_add(GTK_CONTAINER(tile),column);
    gtk_flow_box_insert(GTK_FLOW_BOX(tab->sstv_gallery),tile,-1);
