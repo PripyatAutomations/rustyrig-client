@@ -9,7 +9,9 @@
 #define __rrclient_gtk_notify_h
 
 #include <stdbool.h>
+#ifdef RR_GTK_HAS_LIBNOTIFY
 #include <libnotify/notify.h>
+#endif
 
 extern bool ui_notify_init(void);
 extern void ui_notify_fini(void);
