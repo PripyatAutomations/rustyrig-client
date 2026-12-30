@@ -115,6 +115,11 @@ gboolean rr_floating_panel_set_visible_named(const char *id, gboolean visible);
 void rr_floating_panels_view_changed(GtkWidget *page);
 gboolean rr_floating_panel_visible_in_view(const char *id);
 void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible);
+/* Bulk placement of already-instantiated panels in the active notebook view.
+ * only_here clears their visibility in all other remembered and open views,
+ * including future tabs. Unselected panels are never changed. */
+void rr_floating_panels_show_in_current_view(const char *const *ids,
+                                              gsize count, gboolean only_here);
 
 /* Transient, GTK-thread-only visibility masks. These never persist panel state, change minimization, or restore panels which were already hidden. */
 #define RR_FLOATING_HIDE_MANUAL (1u << 0)
