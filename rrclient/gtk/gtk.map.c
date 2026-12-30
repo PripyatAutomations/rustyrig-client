@@ -8881,7 +8881,8 @@ static void map_decodes_refresh(MapView *v) {
          gtk_text_buffer_get_tag_table(buffer),tag_name);
       if(!tag)
          tag=gtk_text_buffer_create_tag(buffer,tag_name,
-            "foreground",mark->rank==2?"#e4c134":"#ef874c",
+            "foreground","#241e08",
+            "background",mark->rank==2?"#ffe073":"#ffb34d",
             "weight",PANGO_WEIGHT_BOLD,NULL);
       GtkTextIter from,to;
       gtk_text_buffer_get_iter_at_offset(buffer,&from,mark->start);
