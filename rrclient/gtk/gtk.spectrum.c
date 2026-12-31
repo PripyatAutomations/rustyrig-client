@@ -1510,7 +1510,9 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                      &p->dimension,p->dimension_setting_key,
                      p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
-   if(p->dimension==1) {
+   /* Keep 3D settings discoverable even in 2D mode. The parent items
+    * remain visible but insensitive until perspective rendering is selected. */
+   {
       GtkWidget *angle_item=gtk_menu_item_new_with_label("3D viewing angle");
       const char *const angles[]={"Shallow","Standard","Deep"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle_item),
@@ -1518,6 +1520,7 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                         &p->perspective_angle,p->perspective_angle_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle_item);
+      gtk_widget_set_sensitive(angle_item,p->dimension==1);
       GtkWidget *height_item=gtk_menu_item_new_with_label("3D peak height");
       const char *const heights[]={"Low","Normal","High"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(height_item),
@@ -1525,6 +1528,7 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                         &p->perspective_height,p->perspective_height_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),height_item);
+      gtk_widget_set_sensitive(height_item,p->dimension==1);
       GtkWidget *history=gtk_menu_item_new_with_label("3D history depth");
       const char *const depths[]={"Short","Medium","Long"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(history),
@@ -1532,6 +1536,7 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                         &p->perspective_depth,p->perspective_depth_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
+      gtk_widget_set_sensitive(history,p->dimension==1);
       GtkWidget *quality=gtk_menu_item_new_with_label("3D complexity");
       const char *const qualities[]={"Potato (fastest)","Low","Balanced","High detail","Auto (adaptive)"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(quality),
@@ -1539,7 +1544,8 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                         &p->perspective_quality,p->perspective_quality_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
-      if(p->perspective_quality==WATERFALL_3D_AUTO) {
+      gtk_widget_set_sensitive(quality,p->dimension==1);
+      if(p->dimension==1 && p->perspective_quality==WATERFALL_3D_AUTO) {
          const char *const levels[]={"Potato","Low","Balanced","High detail"};
          char *label=g_strdup_printf("Auto currently: %s",
             levels[waterfall_3d_quality(p->perspective_quality,&p->auto_quality)]);
@@ -3287,7 +3293,9 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                      &p->dimension,p->dimension_setting_key,
                      p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
-   if(p->dimension==1) {
+   /* Keep 3D settings discoverable even in 2D mode. The parent items
+    * remain visible but insensitive until perspective rendering is selected. */
+   {
       GtkWidget *angle=gtk_menu_item_new_with_label("3D viewing angle");
       const char *const angles[]={"Shallow","Standard","Deep"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle),
@@ -3295,6 +3303,7 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                         &p->perspective_angle,p->perspective_angle_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle);
+      gtk_widget_set_sensitive(angle,p->dimension==1);
       GtkWidget *height=gtk_menu_item_new_with_label("3D peak height");
       const char *const heights[]={"Low","Normal","High"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(height),
@@ -3302,6 +3311,7 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                         &p->perspective_height,p->perspective_height_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),height);
+      gtk_widget_set_sensitive(height,p->dimension==1);
       GtkWidget *history=gtk_menu_item_new_with_label("3D history depth");
       const char *const depths[]={"Short","Medium","Long"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(history),
@@ -3309,6 +3319,7 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                         &p->perspective_depth,p->perspective_depth_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
+      gtk_widget_set_sensitive(history,p->dimension==1);
       GtkWidget *quality=gtk_menu_item_new_with_label("3D complexity");
       const char *const qualities[]={"Potato (fastest)","Low","Balanced","High detail","Auto (adaptive)"};
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(quality),
@@ -3316,7 +3327,8 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                         &p->perspective_quality,p->perspective_quality_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
-      if(p->perspective_quality==WATERFALL_3D_AUTO) {
+      gtk_widget_set_sensitive(quality,p->dimension==1);
+      if(p->dimension==1 && p->perspective_quality==WATERFALL_3D_AUTO) {
          const char *const levels[]={"Potato","Low","Balanced","High detail"};
          char *label=g_strdup_printf("Auto currently: %s",
             levels[waterfall_3d_quality(p->perspective_quality,&p->auto_quality)]);
