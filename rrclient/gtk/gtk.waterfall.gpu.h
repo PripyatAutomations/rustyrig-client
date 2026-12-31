@@ -22,6 +22,7 @@ typedef struct {
    rr_wf_gl_boundary_t boundary;
    unsigned rows,row_step,columns,palette,angle,peak_height;
    double plot_height,row_pitch_px;
+   gboolean horizontal,reverse_time;
 } rr_wf_gl_scene_t;
 static void rr_wf_gl_state_free(gpointer data) { g_free(data); }
 static GLuint rr_wf_gl_shader(GLenum type,const char *source) {
@@ -107,6 +108,20 @@ static rr_wf_gl_vertex_t rr_wf_gl_vertex(double x,double y,
       .r=(GLfloat)r,.g=(GLfloat)g,.b=(GLfloat)b,.a=(GLfloat)a
    };
 }
+/* 3D is modeled in frequency/time coordinates. Reflect history inside
+ * the plot, then map logical axes onto physical OpenGL pixel positions;
+ * Cairo retains ownership of the upright frequency/hover overlays. */
+static rr_wf_gl_vertex_t rr_wf_gl_scene_vertex(const rr_wf_gl_scene_t *scene,
+        double x,double y,double r,double g,double b,double a,double w,double h) {
+   if(scene->reverse_time)y=scene->plot_height-y;
+   if(scene->horizontal) {
+      const double logical_width=h;
+      const double physical_x=w-y;
+      const double physical_y=logical_width-x;
+      return rr_wf_gl_vertex(physical_x,physical_y,r,g,b,a,w,h);
+   }
+   return rr_wf_gl_vertex(x,y,r,g,b,a,w,h);
+}
 static void rr_wf_gl_upload(rr_wf_gl_state_t *s,
                             const rr_wf_gl_vertex_t *v,unsigned count,
                             GLenum primitive) {
@@ -125,10 +140,12 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
    const double lean[]={.055,.12,.20};
    const double slopes[]={.40,.57,.70};
    const double peaks[]={.23,.36,.49};
-   const double side=MAX(5.,w*.012);
-   const double skew=w*lean[MIN(scene->angle,2)];
+   const double logical_w=scene->horizontal?h:w;
+   const double logical_h=scene->horizontal?w:h;
+   const double side=MAX(5.,logical_w*.012);
+   const double skew=logical_w*lean[MIN(scene->angle,2)];
    const double retreat=scene->plot_height*slopes[MIN(scene->angle,2)];
-   const double span_width=MAX(1.,w-skew-side*2.);
+   const double span_width=MAX(1.,logical_w-skew-side*2.);
    const double floor_y=scene->plot_height-5.;
    const double amplitude=scene->plot_height*peaks[MIN(scene->peak_height,2)];
    if(w<8. || h<8.)return TRUE;
@@ -153,13 +170,13 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
    unsigned grid_count=0;
    for(unsigned i=0;i<=6;i++) {
       const double d=i/6.,x=side+d*skew,y=floor_y-d*retreat;
-      grid[grid_count++]=rr_wf_gl_vertex(x,y,.42,.62,.75,.20,w,h);
-      grid[grid_count++]=rr_wf_gl_vertex(x+span_width,y,.42,.62,.75,.20,w,h);
+      grid[grid_count++]=rr_wf_gl_scene_vertex(scene,x,y,.42,.62,.75,.20,w,h);
+      grid[grid_count++]=rr_wf_gl_scene_vertex(scene,x+span_width,y,.42,.62,.75,.20,w,h);
    }
    for(unsigned i=0;i<=8;i++) {
       const double x=side+span_width*i/8.;
-      grid[grid_count++]=rr_wf_gl_vertex(x,floor_y,.42,.62,.75,.20,w,h);
-      grid[grid_count++]=rr_wf_gl_vertex(x+skew,floor_y-retreat,.42,.62,.75,.20,w,h);
+      grid[grid_count++]=rr_wf_gl_scene_vertex(scene,x,floor_y,.42,.62,.75,.20,w,h);
+      grid[grid_count++]=rr_wf_gl_scene_vertex(scene,x+skew,floor_y-retreat,.42,.62,.75,.20,w,h);
    }
    rr_wf_gl_upload(state,grid,grid_count,GL_LINES);
    for(int row=(int)scene->rows-1;row>=0;row--) {
@@ -183,10 +200,10 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
          const double g=CLAMP(((pixel>>8)&255)/255.*light,0.,1.);
          const double b=CLAMP((pixel&255)/255.*light,0.,1.);
          const double x=x0+span_width*i/columns;
-         vertices[2*i]=rr_wf_gl_vertex(x,base,r,g,b,.27+.48*(1.-d),w,h);
-         vertices[2*i+1]=rr_wf_gl_vertex(x,base-v*amplitude_now,
+         vertices[2*i]=rr_wf_gl_scene_vertex(scene,x,base,r,g,b,.27+.48*(1.-d),w,h);
+         vertices[2*i+1]=rr_wf_gl_scene_vertex(scene,x,base-v*amplitude_now,
                                         r,g,b,.27+.48*(1.-d),w,h);
-         ridge[i]=rr_wf_gl_vertex(x,base-v*amplitude_now,
+         ridge[i]=rr_wf_gl_scene_vertex(scene,x,base-v*amplitude_now,
               age==0?.95:.76,age==0?.98:.92,1.,age==0?1.:.24+.58*(1.-d),w,h);
       }
       rr_wf_gl_upload(state,vertices,2*(columns+1),GL_TRIANGLE_STRIP);
@@ -195,8 +212,8 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
       rr_wf_gl_upload(state,ridge,columns+1,GL_LINE_STRIP);
       if(scene->boundary && scene->boundary(scene->source,(unsigned)age)) {
          rr_wf_gl_vertex_t marker[2]={
-            rr_wf_gl_vertex(x0,base+1.,1.,.7,.25,.9,w,h),
-            rr_wf_gl_vertex(x0+span_width,base+1.,1.,.7,.25,.9,w,h)
+            rr_wf_gl_scene_vertex(scene,x0,base+1.,1.,.7,.25,.9,w,h),
+            rr_wf_gl_scene_vertex(scene,x0+span_width,base+1.,1.,.7,.25,.9,w,h)
          };
          rr_wf_gl_upload(state,marker,2,GL_LINES);
       }
