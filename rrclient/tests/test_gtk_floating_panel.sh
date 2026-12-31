@@ -17,6 +17,13 @@ ${CC:-cc} -DUSE_GTK=1 -Wno-deprecated-declarations -I. -Iinc -Ibuild/${PROFILE:-
 chrome=rrclient/gtk/gtk.floating-panel.c
 grep -Fq 'gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);' "$chrome"
 grep -Fq 'gtk_widget_set_no_show_all(p->roll, TRUE);' "$chrome"
+# Theme changes update panel chrome without per-panel CSS providers.
+grep -Fq 'rr-floating-panel-titlebar' "$chrome"
+grep -Fq 'background-color:shade(@theme_bg_color,0.94)' "$chrome"
+grep -Fq 'g_once_init_enter(&title_css_installed)' "$chrome"
+window_chrome=rrclient/gtk/gtk.window.c
+grep -Fq 'background-color:@theme_bg_color;' "$window_chrome"
+grep -Fq 'color:@theme_fg_color;' "$window_chrome"
 grep -Fq 'gtk_button_set_label(GTK_BUTTON(roll_action),' "$chrome"
 # Visibility is a persistent popover instead of GtkMenuShell activation.
 # The active-tab hide is applied only when its edit session closes.
