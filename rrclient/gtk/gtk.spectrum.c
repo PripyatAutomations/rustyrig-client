@@ -573,10 +573,9 @@ static void waterfall_option_activate(GtkCheckMenuItem *item, gpointer user) {
    waterfall_option_t *opt = user;
    *opt->value = opt->index;
    waterfall_save(opt->key, opt->index);
-   gtk_widget_queue_draw(opt->drawing);
-   if (opt->fullscreen && *opt->fullscreen) {
-      gtk_widget_queue_draw(*opt->fullscreen);
-   }
+   waterfall_gpu_queue(opt->drawing);
+   if (opt->fullscreen && *opt->fullscreen)
+      waterfall_gpu_queue(*opt->fullscreen);
 }
 
 static void waterfall_option_free(gpointer data, GClosure *closure) {
