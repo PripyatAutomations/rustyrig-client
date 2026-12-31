@@ -676,3 +676,5 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   renderer regression `1cbd376a` checks both branch departure and arrival.
   **No builds/tests/CI run.** Verify local.sdr.A after client/server restart,
   reconnection to the same source identity, and branches from/to L/R splice dots.
+
+  Follow-up `librustyaxe` `ca99cf62`: explicit splice/fanout/fanin branches now force orthogonal routing even when the user's general wire style is Curved; ordinary non-splice cables retain the selected style.
