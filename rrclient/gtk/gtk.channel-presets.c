@@ -709,6 +709,9 @@ static GtkWidget *action(GtkWidget *row, const char *name, GCallback callback, P
 void gtk_channel_presets_show(void) {
    if (active) {
       refresh_servers(active);
+      /* Refresh live DB rows on reopen; initial construction may precede
+       * completion of the default channel-template import. */
+      refresh(active);
       rr_floating_panel_present(active->panel);
       /* An explicit launcher click requests a floating editor, not a dock. */
       rr_floating_panel_move_named("channel-memories", "T", -1, -1);
