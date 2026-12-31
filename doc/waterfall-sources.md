@@ -75,8 +75,18 @@ history are unchanged.
 | --- | ---: | ---: |
 | Potato (fastest) | 48 | 4 |
 | Low | 96 | 2 |
-| Balanced (default) | 160 | 1 |
+| Balanced | 160 | 1 |
 | High detail | 256 | 1 |
+| Auto (default) | Starts at Balanced; adjusts between Potato and High detail | Adaptive |
+
+**Auto** observes rendering cost separately in each waterfall. It reduces
+complexity after repeated expensive draws (over 18 ms), and only increases it
+after sustained inexpensive draws (under 6.5 ms), with a two-second holdoff
+between changes. The OpenGL path samples a completed frame approximately once
+per twelve renders to avoid stalling the GPU every frame; the Cairo path
+measures its full draw callback. These thresholds are heuristics, not a
+guaranteed target FPS. The context menu shows the currently selected automatic
+level. Explicit manual presets never adjust themselves.
 
 The independent **3D history depth** control continues to select how many
 existing FFT rows are eligible for display (AF 16/32/48, RF 8/16/32).
