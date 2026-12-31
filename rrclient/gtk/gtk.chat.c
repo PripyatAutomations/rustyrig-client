@@ -3659,6 +3659,17 @@ static void gtk_chat_tab_add(const char *room, bool is_query, bool select) {
       return;
    }
 
+   /* The directory initiates asynchronous local SDR connect/disconnect
+    * operations. Creating/reannouncing &local-sdr is not an operator request
+    * to leave that workspace, so never let room lifecycle steal its tab. */
+   if (select && !strcmp(room, "&local-sdr")) {
+      GtkNotebook *notebook=GTK_NOTEBOOK(main_notebook);
+      GtkWidget *current=gtk_notebook_get_nth_page(notebook,
+                                      gtk_notebook_get_current_page(notebook));
+      if(current && g_object_get_data(G_OBJECT(current),"rr-sdr-directory-page"))
+         select=false;
+   }
+
    if (!room_tabs) {
       room_tabs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
    }
