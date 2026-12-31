@@ -11913,6 +11913,13 @@ static void map_layers_sidebar_visible(MapView *v,gboolean visible) {
          gtk_widget_show(v->layers_window);
          v->layers_positioned=FALSE;
          if(v->layers_paned)gtk_widget_queue_resize(v->layers_paned);
+         /* Reopening is a fresh browse, not a continuation of the last
+          * long scroll down to the "planned" providers. */
+         if(GTK_IS_SCROLLED_WINDOW(v->layers_scroll)) {
+            GtkAdjustment *adjust=gtk_scrolled_window_get_vadjustment(
+               GTK_SCROLLED_WINDOW(v->layers_scroll));
+            gtk_adjustment_set_value(adjust,gtk_adjustment_get_lower(adjust));
+         }
       } else gtk_widget_hide(v->layers_window);
    }
    if(GTK_IS_TOGGLE_BUTTON(v->layers_toggle) &&
