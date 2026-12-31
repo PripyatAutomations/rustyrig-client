@@ -3425,8 +3425,18 @@ static void routing_action(rrui_form_t *f, const char *id, const char *action, v
    }
    if (!strcmp(action, "details")) {
       char value[180];
-      g_snprintf(value, sizeof(value), "%s: %u Hz, %u ch, route %c, L %.1f/R %.1f dB, queue %u ms", n->id, n->rate_hz, n->channels, n->route ? n->route : '-',
-                 n->input_gain_db[0], n->input_gain_db[1], n->queued_ms);
+      if (patch_graph_rx_source(n->id)) {
+         const unsigned mask=patch_rx_wire_mask(n->id,patch_rx_bus(n));
+         g_snprintf(value,sizeof(value),
+            "%s: %u Hz, PCM monitor %s, MUTE %s, L %.1f/R %.1f dB, queue %u ms",
+            n->id,n->rate_hz,
+            mask==3 ? "L+R" : mask==1 ? "L" : mask==2 ? "R" : "unwired",
+            n->route=='M' ? "active" : "off",
+            n->input_gain_db[0],n->input_gain_db[1],n->queued_ms);
+      } else {
+         g_snprintf(value, sizeof(value), "%s: %u Hz, %u ch, route %c, L %.1f/R %.1f dB, queue %u ms", n->id, n->rate_hz, n->channels, n->route ? n->route : '-',
+                    n->input_gain_db[0], n->input_gain_db[1], n->queued_ms);
+      }
       view_notice(f, value);
       return;
    }
