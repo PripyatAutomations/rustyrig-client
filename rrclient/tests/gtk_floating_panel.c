@@ -765,6 +765,37 @@ int main(int argc, char **argv) {
    g_assert_false(panel_view_allowed(shared,"tab:future-new-view"));
    rr_floating_panel_destroy(shared);
 
+   /* Double click on either ellipsis invokes the ordinary close/hide
+    * path; single click must remain available for the settings popover. */
+   RRFloatPanel *ellipsis=rr_floating_panel_new(GTK_OVERLAY(overlay),
+      GTK_NOTEBOOK(tabs),"fixture-ellipsis","Ellipsis");
+   g_assert_nonnull(ellipsis);
+   rr_floating_panel_show(ellipsis);
+   drain_events();
+   GdkEventButton click={0};
+   click.type=GDK_BUTTON_PRESS;
+   click.button=GDK_BUTTON_PRIMARY;
+   g_assert_false(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
+   g_assert_true(gtk_widget_get_visible(ellipsis->frame));
+   click.type=GDK_2BUTTON_PRESS;
+   g_assert_true(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
+   drain_events();
+   g_assert_false(gtk_widget_get_visible(ellipsis->frame));
+   rr_floating_panel_show(ellipsis);
+   drain_events();
+   GtkWidget *compact_ellipsis=gtk_event_box_new();
+   gtk_container_add(GTK_CONTAINER(compact_ellipsis),gtk_label_new("Compact"));
+   gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(ellipsis)),
+      compact_ellipsis,FALSE,FALSE,0);
+   rr_floating_panel_set_compact(ellipsis,compact_ellipsis);
+   drain_events();
+   g_assert_nonnull(ellipsis->compact_menu_button);
+   g_assert_true(panel_menu_double_press(ellipsis->compact_menu_button,
+      &click,ellipsis));
+   drain_events();
+   g_assert_false(gtk_widget_get_visible(ellipsis->frame));
+   rr_floating_panel_destroy(ellipsis);
+
    /* Regression: creating the Volume dialog does not present it.
     * Switching to another page must never present it implicitly. */
    RRFloatPanel *volume_fixture=rr_floating_panel_new(GTK_OVERLAY(overlay),
