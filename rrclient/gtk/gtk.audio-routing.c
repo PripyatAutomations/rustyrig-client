@@ -5509,7 +5509,8 @@ static void routing_layout_resolve_coincident_faces(void) {
          char vb[64];
          if(!strcmp(ida,routing_visual_id(b->id,vb)))continue;
          routing_position_t *q=routing_position(b->id);
-         if(!q || q==p || fabs(q->x-p->x)>24. || fabs(q->y-p->y)>24.)
+         if(!q || q==p || fabs(q->x-p->x)>48. ||
+            fabs(q->y-p->y)>MIN(72.,routing_pcm_height(a)*.35))
             continue;
          /* Keep the original node exactly where the user placed it.
           * Only a near-identical origin is unambiguously an accidental
