@@ -680,6 +680,23 @@ int main(int argc, char **argv) {
    // No URL configured: repeated opening/filtering causes zero fetches.
    event_emit("client.receiver-directory.show", NULL, NULL);
    assert(!receiver_directory_busy());
+   /* A hidden directory page must defer expensive tree work until selected.
+    * This prevents background catalog snapshots from blocking the active
+    * Routing tab and its real-time audio main loop. */
+   GtkWidget *other_page=gtk_label_new("Other");
+   gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook),other_page,
+                            gtk_label_new("Other"));
+   gtk_widget_show_all(other_page);
+   const gint other_index=gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook),other_page);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook),other_index);
+   assert(!gtk_widget_get_mapped(directory_tree));
+   directory_populate_pending=FALSE;
+   populate();
+   assert(directory_populate_pending);
+   const gint directory_index=gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook),directory_page);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook),directory_index);
+   assert(gtk_widget_get_mapped(directory_tree));
+   assert(!directory_populate_pending);
    gtk_receiver_directory_shutdown();
    assert(!directory_page);
    receiver_directory_shutdown();
