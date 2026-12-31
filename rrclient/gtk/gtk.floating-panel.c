@@ -5852,8 +5852,8 @@ void rr_floating_panel_set_compact(RRFloatPanel *p, GtkWidget *drag_handle) {
       gtk_widget_show(menu);
    }
    /* no_show_all is essential: other tabs call gtk_widget_show_all() on their parent overlay and must not resurrect compact chrome. */
-   gtk_widget_set_no_show_all(p->header, TRUE);
-   gtk_widget_hide(p->header);
+   gtk_widget_set_no_show_all(p->header, !p->rolled);
+   gtk_widget_set_visible(p->header, p->rolled);
    gtk_style_context_add_class(gtk_widget_get_style_context(p->frame), "rr-compact-panel");
    GtkCssProvider *css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(css, ".rr-floating-panel.rr-compact-panel { padding: 2px; border-radius: 3px; }", -1, NULL);
