@@ -69,6 +69,26 @@ scrolling, resize/fullscreen behavior and axis/marker alignment in both
 modes. Check `glxinfo -B` (where available) for the actual Mesa renderer;
 hardware presence in `lspci` alone does not prove hardware GL is active.
 
+### Runtime renderer reporting and GPU-only 3D
+
+The client reports backend selection in the normal RustyRig log subsystem
+`gtk.waterfall` (`LOG_INFO`): CPU/Cairo when the OpenGL backend was
+excluded at build time or disabled by `RR_WATERFALL_SOFTWARE=1`, or
+OpenGL requested while GPU/context probing is pending. After an OpenGL
+context becomes available, it reports the actual GPU renderer. Unsupported
+software rasterizers, shader initialization failures and GL context errors
+are reported as CPU/Cairo fallbacks (warnings). A compiled OpenGL backend
+is **not** proof that rendering was hardware accelerated.
+
+The AF and RF right-click menus both provide the shared preference
+**Disable 3D when GPU unavailable** (off by default). When enabled,
+an existing 3D choice is retained, but displayed as 2D whenever GPU
+perspective rendering is not active; if the hardware context becomes
+available, the selected 3D view resumes. The option is persisted as
+`ui.waterfall.3d-require-gpu` and repaints every open waterfall,
+including fullscreen views. A horizontal-flow perspective currently uses
+the Cairo path, so enabling hardware-only 3D makes that combination 2D.
+
 ### 3D complexity controls
 
 Both AF and RF perspective views expose **3D complexity** from the right-click
