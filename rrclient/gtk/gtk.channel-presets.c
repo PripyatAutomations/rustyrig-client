@@ -685,6 +685,23 @@ static void memory_row_activated(GtkTreeView *tree,GtkTreePath *path,
    else
       preset_status(ui,"Unable to tune active receiver; verify room and connection.");
 }
+/* Enter tunes the highlighted memory using exactly the same path as a
+ * double-click. Leave group headings and navigation keys to GtkTreeView. */
+static gboolean memory_tree_key_press(GtkWidget *widget,GdkEventKey *event,
+                                      gpointer user) {
+   if(event->keyval!=GDK_KEY_Return && event->keyval!=GDK_KEY_KP_Enter &&
+      event->keyval!=GDK_KEY_ISO_Enter)return FALSE;
+   GtkTreeView *tree=GTK_TREE_VIEW(widget);
+   GtkTreeModel *model=NULL;
+   GtkTreeIter row,parent;
+   if(!gtk_tree_selection_get_selected(gtk_tree_view_get_selection(tree),
+                                       &model,&row) ||
+      !gtk_tree_model_iter_parent(model,&parent,&row))return FALSE;
+   GtkTreePath *path=gtk_tree_model_get_path(model,&row);
+   memory_row_activated(tree,path,NULL,user);
+   gtk_tree_path_free(path);
+   return TRUE;
+}
 static void import_export(GtkButton *button, gpointer user) {
    PresetUI *ui = user;
    gboolean importing = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "import"));
@@ -822,6 +839,7 @@ void gtk_channel_presets_show(void) {
    gtk_box_pack_start(GTK_BOX(main), scroll, TRUE, TRUE, 0);
    g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(ui->tree)), "changed", G_CALLBACK(select_changed), ui);
    g_signal_connect(ui->tree,"row-activated",G_CALLBACK(memory_row_activated),ui);
+   g_signal_connect(ui->tree,"key-press-event",G_CALLBACK(memory_tree_key_press),ui);
    g_signal_connect(ui->tree, "button-press-event", G_CALLBACK(group_tree_context), ui);
    gtk_drag_source_set(ui->tree, GDK_BUTTON1_MASK,
                        memory_drag_targets, G_N_ELEMENTS(memory_drag_targets),
