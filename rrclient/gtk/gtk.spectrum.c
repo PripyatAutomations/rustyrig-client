@@ -151,7 +151,7 @@ static gboolean waterfall_3d_requires_gpu(void) {
 static gboolean waterfall_perspective_enabled(unsigned dimension,unsigned flow,
                                               GtkWidget *drawing) {
    return dimension==1 && (!waterfall_3d_requires_gpu() ||
-                          (flow==0 && waterfall_gpu_active(drawing)));
+                          waterfall_gpu_active(drawing));
 }
 static void waterfall_require_gpu_toggled(GtkCheckMenuItem *item,gpointer unused) {
    (void)unused;
@@ -1249,7 +1249,7 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
       return FALSE;
    }
    const gboolean gpu=waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),
-                      widget) && waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)==0 && waterfall_gpu_active(widget);
+                      widget) && waterfall_gpu_active(widget);
    if(!gpu) {
       cairo_set_source_rgb(cr, 0.05, 0.085, 0.13);
       cairo_paint(cr);
@@ -1265,8 +1265,15 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    int plot_height = g.plot_height;
    int trace_height = trace ? (waterfall ? MIN(plot_height, MAX(34, plot_height / 4)) : plot_height) : 0;
 
-   if(three_d && p->count && !gpu)
+   if(three_d && p->count && !gpu) {
+      cairo_save(cr);
+      if(waterfall_origin_reverse_3d(p->origin_3d)) {
+         cairo_translate(cr,0.,plot_height);
+         cairo_scale(cr,1.,-1.);
+      }
       af_draw_perspective(cr,p,width,plot_height);
+      cairo_restore(cr);
+   }
 
    if (trace && p->count) {
       cairo_save(cr);
@@ -1323,7 +1330,9 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
          const double pitch=waterfall_2d_pitch(p->history_scale,p->count,available,48);
          for(int y=0;y<available;y++) {
             uint32_t *scanline=(uint32_t *)(pixels+(size_t)y*stride);
-            const double age=(double)y/pitch;
+            const unsigned origin=waterfall_origin_active(p->dimension,p->origin_2d,p->origin_3d);
+            const double history_y=waterfall_origin_reverse_2d(origin)?available-1-y:y;
+            const double age=history_y/pitch;
             const unsigned current_age=(unsigned)age;
             const unsigned older_age=current_age+1;
             const double blend=age-current_age;
@@ -2866,15 +2875,24 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
    }
    if(!was_ready && drawing)
       gtk_widget_queue_draw(drawing);
-   const rr_waterfall_geometry geom=spectrum_geometry(GTK_WIDGET(area),0);
+   const unsigned origin=GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(area),"rr-wf-rf")) ?
+      waterfall_origin_active(((rf_strip_t *)owner)->dimension,
+         ((rf_strip_t *)owner)->origin_2d,((rf_strip_t *)owner)->origin_3d) :
+      waterfall_origin_active(((spectrum_panel_t *)owner)->dimension,
+         ((spectrum_panel_t *)owner)->origin_2d,((spectrum_panel_t *)owner)->origin_3d);
+   const rr_waterfall_geometry geom=spectrum_geometry(GTK_WIDGET(area),
+                                                      origin>=WF_ORIGIN_LEFT);
    waterfall_gpu_source_t source={0};
    rr_wf_gl_scene_t scene={0};
    scene.source=&source;
    scene.plot_height=geom.plot_height;
    scene.row_pitch_px=WATERFALL_3D_ROW_PX;
+   scene.horizontal=geom.horizontal;
+   scene.reverse_time=waterfall_origin_reverse_3d(origin);
    if(is_rf) {
       rf_strip_t *p=owner;
-      if(p->dimension!=1 || waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)!=0 || !p->rf_enabled ||
+      if(p->dimension!=1 || !p->rf_enabled ||
          !p->count || g_get_monotonic_time()-p->received_at>3000000)
          return TRUE; /* Software path covers inactive or rotated views. */
       const rr_bridge_spectrum_row *row=
@@ -2897,7 +2915,7 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       scene.peak_height=p->perspective_height;
    } else {
       spectrum_panel_t *p=owner;
-      if(p->dimension!=1 || waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)!=0 || !p->count)return TRUE;
+      if(p->dimension!=1 || !p->count)return TRUE;
       source.af=p;
       const unsigned quality=waterfall_3d_quality(p->perspective_quality,&p->auto_quality);
       const unsigned columns=waterfall_3d_columns(geom.width,quality);
@@ -2943,7 +2961,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    int w = g.width, h = g.height;
    const gboolean gpu=waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),
-                      widget) && waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)==0 && waterfall_gpu_active(widget);
+                      widget) && waterfall_gpu_active(widget);
    if(!gpu) {
       cairo_set_source_rgb(cr, .06, .08, .11);
       cairo_paint(cr);
@@ -2970,7 +2988,15 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    rf_view_bounds(p, latest, &view_low, &view_high);
    spectrum_geometry_begin(cr, &g);
    if(waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget)) {
-      if(!gpu)rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
+      if(!gpu) {
+         cairo_save(cr);
+         if(waterfall_origin_reverse_3d(p->origin_3d)) {
+            cairo_translate(cr,0.,plot_h);
+            cairo_scale(cr,1.,-1.);
+         }
+         rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
+         cairo_restore(cr);
+      }
    } else {
    /* Build one tightly packed ARGB32 image; avoid thousands of Cairo state changes/fills on the audio client's GTK main thread. */
    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, RR_BRIDGE_SPECTRUM_BINS, depth);
@@ -3005,6 +3031,10 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
    cairo_surface_mark_dirty(surface);
    cairo_save(cr);
+   if(waterfall_origin_reverse_2d(waterfall_origin_active(p->dimension,p->origin_2d,p->origin_3d))) {
+      cairo_translate(cr,0.,plot_h);
+      cairo_scale(cr,1.,-1.);
+   }
    cairo_scale(cr, (double)w / RR_BRIDGE_SPECTRUM_BINS,
                   row_pitch);
    cairo_set_source_surface(cr, surface, 0, 0);
