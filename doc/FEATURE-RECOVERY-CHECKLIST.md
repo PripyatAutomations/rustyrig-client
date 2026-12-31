@@ -499,7 +499,9 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   required. No builds/tests/CI executed.
 
 ## Batch C — real Remote Trunk PCM (15 small tasks)
-- [ ] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
+
+**C01 audit result (2026-12-30):** Profile/pin contracts and nonce-bound reciprocal admission exist, but there is no Remote Trunk media session or binding to the existing rig/VFO fwdsp workers. Existing inter-server client-media/roomvoice relay fragments binframes into base64 signed dictionary messages; do not reuse it as the trunk PCM data plane. Next: dedicated authenticated binary mesh media lane with session identity, independent LQ/HQ streams, bounded queues and generation-bound lifecycle. See server `doc/remote-trunk-pcm-admission.md`.
+- [x] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation (server audit: `rustyrig-rrserver` `5a9d4bf1`; detailed findings in `doc/remote-trunk-pcm-admission.md`).
 - [ ] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
 - [ ] C03 Display short peer hostname, connected/inactive/error status and useful tooltip.
 - [ ] C04 Establish graph PCM send/receive pins on both host types.
