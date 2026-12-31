@@ -4277,6 +4277,14 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
        (format->channels != 1 && format->channels != 2))
       return 0;
    unsigned count = 0;
+   /* A logical source can occasionally arrive through both its native
+    * stream and a compatibility-rate dispatch. The spectrum analyzer
+    * resets its FFT history when the clock changes, so feeding both
+    * rates in Auto can leave it permanently empty. Prefer the actual
+    * registered producer clock when known; fall back to the packet rate
+    * for unregistered sources and let rate changes propagate naturally.
+    * One lookup per dispatch, not once for every AF viewer. */
+   unsigned source_rate=0;
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       utility_t *u = &utilities[slot - 1];
       if (!u->info.active || u->info.kind != RR_UTILITY_AF_VIEW)
@@ -4284,7 +4292,12 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       const gboolean left = !strcmp(u->info.source_a, source);
       const gboolean right = !strcmp(u->info.source_b, source);
       if (!left && !right) continue;
-      if(!u->info.rate_auto && format->sample_rate_hz!=u->info.rate_hz)
+      if (u->info.rate_auto) {
+         if (!source_rate)
+            source_rate=audio_modem_capture_source_rate(source);
+         if (source_rate && format->sample_rate_hz!=source_rate)
+            continue; /* Ignore a compatibility copy of this PCM source. */
+      } else if (format->sample_rate_hz!=u->info.rate_hz)
          continue; /* Fixed-rate AF view must not imply upstream SRC. */
       char id[64];
       util_id(slot, id, sizeof(id));
