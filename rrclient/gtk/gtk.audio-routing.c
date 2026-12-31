@@ -11428,10 +11428,60 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             }
          }
       }
+      /* Name each circuit for the REAL block:pin at the other trunk
+       * face. The pair's physical link is implicit: this is a display
+       * lookup only and never creates another cable. */
+      const char *far_face=rrs_patch_trunk_peer(routing_trunk_graph,n->id);
+      for (size_t pi=0;far_face && pi<shapes[shown].count;pi++) {
+         rrui_trunk_pin_t *pin=&shapes[shown].pins[pi];
+         if (pin->spare) continue;
+         const routing_trunk_wire_t *far=NULL;
+         for (guint wi=0;routing_trunk_wires &&
+                         wi<routing_trunk_wires->len;wi++) {
+            const routing_trunk_wire_t *wire=
+               g_ptr_array_index(routing_trunk_wires,wi);
+            if (!strcmp(wire->trunk,far_face) &&
+                !strcmp(wire->pin,pin->id) &&
+                routing_trunk_wire_exists(wire)) {
+               far=wire;
+               break;
+            }
+         }
+         if (far) {
+            if (*far->terminal_pin)
+               g_snprintf(pin->label,sizeof(pin->label),"%s:%s",
+                          far->terminal,far->terminal_pin);
+            else
+               g_strlcpy(pin->label,far->terminal,sizeof(pin->label));
+         } else {
+            /* One face is not enough to complete a circuit. */
+            g_strlcpy(pin->label,"Unconnected peer",sizeof(pin->label));
+         }
+      }
       if (!rr_gtk_graph_trunk_node(&shapes[shown], &all[g->node_count + shown], &ports[shown * RRS_PATCH_MAX_PORTS], RRS_PATCH_MAX_PORTS)) {
          continue;
       }
       rr_gtk_graph_node_t *visual=&all[g->node_count + shown];
+      /* Color the trunk row by its remote pin, not by the label's
+       * leading block ID (which would make every PCM row look alike). */
+      for (guint pi=0;pi<shapes[shown].count;pi++) {
+         const rrui_trunk_pin_t *pin=&shapes[shown].pins[pi];
+         rr_gtk_graph_port_t *port=
+            &ports[shown * RRS_PATCH_MAX_PORTS + pi];
+         if (pin->spare || port->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO)
+            continue;
+         const char *socket=strrchr(pin->label,':');
+         socket=socket ? socket+1 : pin->label;
+         /* Port styling is semantic and independent of connector
+          * direction. R and right-labelled PCM lanes are violet. */
+         if (!g_ascii_strcasecmp(socket,"R") ||
+             !g_ascii_strcasecmp(socket,"R IN") ||
+             !g_ascii_strcasecmp(socket,"R OUT") ||
+             !g_ascii_strcasecmp(socket,"RIGHT"))
+            port->name="R";
+         /* The full peer endpoint remains visible in the row caption,
+          * while the color classification is performed on the socket. */
+      }
       if (shapes[shown].compound) {
          /* Printed schematics need the referenced page number, not a
           * click-only navigation hint. The label is presentation-only. */
