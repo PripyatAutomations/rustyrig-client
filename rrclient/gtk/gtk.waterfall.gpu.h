@@ -21,7 +21,7 @@ typedef struct {
    rr_wf_gl_sample_t sample;
    rr_wf_gl_boundary_t boundary;
    unsigned rows,row_step,columns,palette,angle,peak_height;
-   double plot_height;
+   double plot_height,row_pitch_px;
 } rr_wf_gl_scene_t;
 static void rr_wf_gl_state_free(gpointer data) { g_free(data); }
 static GLuint rr_wf_gl_shader(GLenum type,const char *source) {
@@ -159,7 +159,9 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
    rr_wf_gl_upload(state,grid,grid_count,GL_LINES);
    for(int row=(int)scene->rows-1;row>=0;row--) {
       const unsigned age=(unsigned)row*MAX(1u,scene->row_step);
-      const double d=(double)row/MAX(1,scene->rows-1);
+      /* One history sample has a fixed projected pitch; do not expand
+       * a handful of old frames to occupy an enlarged fullscreen view. */
+      const double d=MIN(1.,age*scene->row_pitch_px/MAX(1.,retreat));
       const double x0=side+d*skew,base=floor_y-d*retreat;
       const double amplitude_now=amplitude*(1.-d*.38);
       for(unsigned i=0;i<=columns;i++) {
