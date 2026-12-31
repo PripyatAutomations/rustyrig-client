@@ -30,7 +30,7 @@ struct GtkLogView {
    GtkListStore *store;
    GtkTreeModel *filtered;
    GtkAdjustment *vadj;
-   guint scroll_idle;
+   guint scroll_idle, refilter_idle;
    rr_event_token_t level_token, file_token;
    gboolean follow_end;
    void (*host_subscription)(gboolean enabled);
@@ -116,6 +116,9 @@ static void logview_destroy(GtkWidget *widget, gpointer data) {
    if (v->scroll_idle) {
       g_source_remove(v->scroll_idle);
    }
+   if (v->refilter_idle) {
+      g_source_remove(v->refilter_idle);
+   }
    if (v->level_token) {
       event_off_token(v->level_token);
    }
@@ -190,15 +193,26 @@ static void log_source_toggled(GtkToggleButton *button, gpointer data) {
    }
 }
 
+/* Applying a logger profile can emit many log entries immediately.
+ * Refiltering the entire retained model synchronously during the apply
+ * event blocks the dialog and compounds burst delivery. Collapse repeated
+ * requests into one low-priority UI pass after the current event returns. */
+static gboolean logview_refilter_idle(gpointer data) {
+   GtkLogView *v=data;
+   v->refilter_idle=0;
+   gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(v->filtered));
+   return G_SOURCE_REMOVE;
+}
 static void refresh(GtkWidget *widget, gpointer data) {
    (void)widget;
-   GtkLogView *v = data;
-   gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(v->filtered));
+   GtkLogView *v=data;
+   if(!v->refilter_idle)
+      v->refilter_idle=g_idle_add_full(G_PRIORITY_LOW,
+                       logview_refilter_idle,v,NULL);
 }
-
 static void log_levels_applied(const rr_event_message_t *message, void *data) {
    (void)message;
-   refresh(NULL, data);
+   refresh(NULL,data);
 }
 
 static void log_file_applied(const rr_event_message_t *message, void *user) {
