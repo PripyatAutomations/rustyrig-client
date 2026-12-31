@@ -58,4 +58,11 @@ notch = (root / "rrclient/audio.blocks.c").read_text()
 assert 'pcm_fault ? "audio.autonotch" : "profile.autonotch"' in notch
 assert threshold(normal, "profile.autonotch") == "warn"
 
+# SQL statement traces are opt-in, high volume, and must not flood INFO.
+# The config toggles remain under debug.db; the LOG subsystem is db.debug.
+database = (root / "rrclient/database.c").read_text()
+assert 'cfg_get_bool("debug.db.show-sql", false)' in database
+assert 'Log(LOG_DEBUG, "db.debug", "Client SQL: %s", sql);' in database
+assert 'Log(LOG_INFO, "debug.db", "Client SQL: %s", sql);' not in database
+
 print("PASS: one Normal profile, saved startup override, explicit file/DB recovery")
