@@ -1056,7 +1056,13 @@ static void main_panel_bulk_selection_changed(GtkToggleButton *button,
    }
 }
 static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
-   (void)item;(void)unused;
+   (void)unused;
+   /* Preserve the originating tab across deferred menu activation and
+    * the dialog's nested GTK event loop. */
+   GtkWidget *origin=g_object_get_data(G_OBJECT(item),"rr-panel-origin-page");
+   if(!GTK_IS_NOTEBOOK(main_notebook) || !GTK_IS_WIDGET(origin) ||
+      gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook),origin)<0)
+      return;
    GPtrArray *panels=g_ptr_array_new_with_free_func(main_panel_entry_free);
    rr_floating_panel_foreach(main_panel_collect,panels);
    g_ptr_array_sort(panels,main_panel_compare);
@@ -1141,9 +1147,9 @@ static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
                                                  "rr-panel-id"));
       }
       if(ids->len)
-         rr_floating_panels_show_in_current_view(
-             (const char *const *)ids->pdata,ids->len,
-             response==GTK_RESPONSE_APPLY);
+         rr_floating_panels_show_in_page(
+              (const char *const *)ids->pdata,ids->len,
+              response==GTK_RESPONSE_APPLY,origin);
       g_ptr_array_unref(ids);
    }
    gtk_widget_destroy(dialog);
@@ -1182,8 +1188,16 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    rr_floating_panel_foreach(main_panel_collect, panels);
    g_ptr_array_sort(panels, main_panel_compare);
    GtkWidget *menu = gtk_menu_new();
-   main_panel_action(menu,"Panel Visibility…",
+   GtkWidget *visibility_action=main_panel_action(menu,"Panel Visibility…",
                      main_panel_bulk_open,NULL,NULL);
+   /* Capture at the initiating Panels click, not when the dialog returns. */
+   if(GTK_IS_NOTEBOOK(main_notebook)) {
+      GtkNotebook *book=GTK_NOTEBOOK(main_notebook);
+      GtkWidget *page=gtk_notebook_get_nth_page(book,
+         gtk_notebook_get_current_page(book));
+      if(page)g_object_set_data_full(G_OBJECT(visibility_action),
+         "rr-panel-origin-page",g_object_ref(page),g_object_unref);
+   }
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
                          gtk_separator_menu_item_new());
    GtkWidget *sections[G_N_ELEMENTS(groups)];
