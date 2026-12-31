@@ -6357,24 +6357,19 @@ bool audio_set_rx_stream_route(const char *id, char output) {
          return audio_room_transport_set_route(r->uuid, output);
    }
    for (rx_route_t *r = rx_routes; r; r = r->next) {
-      if (!strcmp(r->identity, id)) {
-         audio_lv2_route_source(id, output);
-
-         if (r->output != output) {
-            /* Connection-private decoder gate, not a persisted room route.
-             * Its logical UUID transport has its own graph wire state. */
-            r->output = output;
-            r->diag_muted_warned = false;
-            rx_pcm_clear(r);
-
-            if (rx_engine) {
-               rr_audio_engine_route(rx_engine, r->identity, output);
-            }
-            event_emit("client.audio.route.changed", NULL, NULL);
-         }
-
-         return true;
+      if (strcmp(r->identity, id)) continue;
+      /* Connection-private decoder IDs must never be routable to a mixer
+       * outside the selected, graph-visible room UUID transport. */
+      if (output != 'M') {
+         Log(LOG_WARN, "audio.routing",
+             "Rejecting direct room decoder route %.64s; patch the room RX graph block instead",
+             id);
+         return false;
       }
+      r->output = 'M';
+      rr_audio_engine_t *private_owner = audio_stream_engine(id);
+      if (private_owner) rr_audio_engine_route(private_owner, id, 'M');
+      return true;
    }
 
    return false;
@@ -6389,7 +6384,12 @@ char audio_room_route(const char *server, const char *room) {
           !strcasecmp(room, r->room)) {
          /* UI room controls query the logical transport, never the
           * deliberately muted connection-private decoder input. */
-         return audio_room_transport_saved_route(r->uuid);
+         char logical[64];
+         audio_room_transport_id(r->uuid, false, logical);
+         rr_audio_engine_t *engine = audio_stream_engine(logical);
+         rr_audio_stream_status_t status = {0};
+         return engine && rr_audio_engine_stream_status(engine, logical, &status)
+                ? status.route : 'M';
       }
    }
 
