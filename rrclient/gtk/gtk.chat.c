@@ -3596,6 +3596,9 @@ bool gtk_chat_execute_command(const char *window, const char *command) {
    return parse_chat_input_real(command);
 }
 
+/* Explicit close and lifecycle removal are different operations for the
+ * persistent local SDR workspace. */
+static void gtk_chat_room_remove_internal(const char *room,gboolean explicit_close);
 /* Resolve this page's current server/room, then reuse common close semantics. */
 static void gtk_chat_tab_close(GtkWidget *page, gboolean force) {
    GtkRoomTab *tab = g_object_get_data(G_OBJECT(page), "rr-room-tab");
@@ -3610,7 +3613,7 @@ static void gtk_chat_tab_close(GtkWidget *page, gboolean force) {
       rrclient_local_bridge_disconnect();
       rrclient_media_room_parted(tab->room);
       rrclient_room_part(tab->room);
-      gtk_chat_room_remove(tab->room);
+      gtk_chat_room_remove_internal(tab->room,TRUE);
       return;
    }
 
@@ -3813,10 +3816,15 @@ void gtk_chat_show_status(void) {
    }
 }
 
-void gtk_chat_room_remove(const char *room) {
+static void gtk_chat_room_remove_internal(const char *room,gboolean explicit_close) {
    if (!room_tabs || !room) {
       return;
    }
+   /* Local bridge disconnect, network loss and cancelled connection attempts
+    * must not close the user's &local-sdr workspace. Only its tab-close
+    * action can remove it. */
+   if (!explicit_close && !g_ascii_strcasecmp(room,"&local-sdr"))
+      return;
    GtkRoomTab *tab = g_hash_table_lookup(room_tabs, gtk_chat_window_name(room));
 
    if (!tab) {
@@ -3847,6 +3855,9 @@ void gtk_chat_room_remove(const char *room) {
    g_hash_table_remove(room_tabs, gtk_chat_window_name(room));
    /* Removing the selected room does not necessarily emit a notebook switch signal; explicitly re-evaluate the shared floating VFO panel. */
    gtk_chat_room_vfos_changed(NULL);
+}
+void gtk_chat_room_remove(const char *room) {
+   gtk_chat_room_remove_internal(room,FALSE);
 }
 
 void gtk_chat_room_set_topic(const char *room, const char *topic) {
