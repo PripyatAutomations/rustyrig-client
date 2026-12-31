@@ -380,8 +380,8 @@ typedef struct {
    GtkWidget *hover_widget;
    double hover_x, hover_y;
    unsigned preferred_span_hz, palette_index, style, dimension;
-   unsigned perspective_angle, perspective_height;
-   char *perspective_angle_key, *perspective_height_key;
+   unsigned perspective_angle, perspective_height, perspective_depth;
+   char *perspective_angle_key, *perspective_height_key, *perspective_depth_key;
    char *dimension_setting_key;
    char *span_setting_key, *pan_setting_key;
    uint32_t max_hz, fft_rate_hz; /* useful band and actual FFT clock */
@@ -889,6 +889,8 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
 static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
                                 int width,int height) {
    const int columns=MIN(256,MAX(64,width/4));
+   const unsigned max_rows[]={16,32,HISTORY};
+   const unsigned visible=MIN(p->count,max_rows[MIN(p->perspective_depth,2)]);
    const double lean[]={.055,.12,.20};
    const double depth[]={.40,.57,.70};
    const double reliefs[]={.23,.36,.49};
@@ -923,9 +925,9 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
    }
    cairo_stroke(cr);
    /* Oldest first for painter-correct occlusion; newest ridge on top. */
-   for(int age=(int)p->count-1;age>=0;age--) {
+   for(int age=(int)visible-1;age>=0;age--) {
       const float *bins=p->rows[(p->head+HISTORY-1-age)%HISTORY];
-      const double d=(double)age/MAX(1,HISTORY-1);
+      const double d=(double)age/MAX(1,visible-1);
       const double x0=side+d*skew;
       const double baseline=floor_y-d*depth_y;
       const double scale=relief*(1.-d*.38);
@@ -951,7 +953,12 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
          cairo_line_to(cr,x2,baseline-v1*scale);
          cairo_line_to(cr,x2,baseline);
          cairo_close_path(cr);
-         cairo_set_source_rgba(cr,r,g,b,.24+.37*(1.-d));
+         /* Slope-dependent lighting gives the relief readable facets,
+          * while the palette continues to encode actual signal strength. */
+         const double light=CLAMP(.78-(v1-v0)*.72,.52,1.12);
+         cairo_set_source_rgba(cr,CLAMP(r*light,0.,1.),
+                                 CLAMP(g*light,0.,1.),
+                                 CLAMP(b*light,0.,1.),.27+.48*(1.-d));
          cairo_fill(cr);
       }
       /* Draw crisp ridge highlights separately from the filled walls. */
@@ -962,8 +969,16 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
          if(!i)cairo_move_to(cr,x,y);
          else cairo_line_to(cr,x,y);
       }
-      cairo_set_source_rgba(cr,.76,.92,1.,.30+.63*(1.-d));
-      cairo_set_line_width(cr,age==0?1.7:.8);
+      if(age==0) {
+         cairo_set_source_rgba(cr,0.,0.,0.,.85);
+         cairo_set_line_width(cr,3.6);
+         cairo_stroke_preserve(cr);
+         cairo_set_source_rgba(cr,.90,.97,1.,1.);
+         cairo_set_line_width(cr,1.8);
+      } else {
+         cairo_set_source_rgba(cr,.76,.92,1.,.24+.58*(1.-d));
+         cairo_set_line_width(cr,.75);
+      }
       cairo_stroke(cr);
    }
    cairo_restore(cr);
@@ -1295,6 +1310,7 @@ static void destroy_panel(gpointer data) {
    g_free(p->dimension_setting_key);
    g_free(p->perspective_angle_key);
    g_free(p->perspective_height_key);
+   g_free(p->perspective_depth_key);
    g_free(p->source_inventory);
 
    if (p->listening) {
@@ -1381,6 +1397,13 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                         &p->perspective_height,p->perspective_height_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),height_item);
+      GtkWidget *history=gtk_menu_item_new_with_label("3D history depth");
+      const char *const depths[]={"Short","Medium","Long"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(history),
+         waterfall_menu(depths,G_N_ELEMENTS(depths),p->perspective_depth,
+                        &p->perspective_depth,p->perspective_depth_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
    }
    GtkWidget *style_item = gtk_menu_item_new_with_label("Display style");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(style_item),
@@ -1677,6 +1700,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->perspective_height_key=waterfall_view_key(p->gain_setting_key,"af","3d-height");
    p->perspective_angle=waterfall_pref(p->perspective_angle_key,1,2);
    p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
+   p->perspective_depth_key=waterfall_view_key(p->gain_setting_key,"af","3d-depth");
+   p->perspective_depth=waterfall_pref(p->perspective_depth_key,2,2);
    af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
    waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "af");
@@ -1780,8 +1805,8 @@ typedef struct {
    double hover_x, hover_y;
    double display_gain_db;
    bool rf_enabled;
-   unsigned palette_index, style, dimension, perspective_angle, perspective_height;
-   char *dimension_setting_key, *perspective_angle_key, *perspective_height_key;
+   unsigned palette_index, style, dimension, perspective_angle, perspective_height, perspective_depth;
+   char *dimension_setting_key, *perspective_angle_key, *perspective_height_key, *perspective_depth_key;
    unsigned zoom;             /* Effective upstream native receiver zoom. */
    bool zoom_initialized;
    double zoom_fraction;      /* Local fractional display crop, < 1 octave. */
@@ -2318,7 +2343,9 @@ static void rf_view_bounds(const rf_strip_t *p, const rr_bridge_spectrum_row *ro
 static void rf_draw_perspective(cairo_t *cr,const rf_strip_t *p,
                                 double low,double high,int width,int height) {
    const unsigned columns=(unsigned)MIN(256,MAX(64,width/4));
-   const unsigned depth=MIN(p->count,G_N_ELEMENTS(p->rows));
+   const unsigned max_rows[]={8,16,32};
+   const unsigned depth=MIN(MIN(p->count,G_N_ELEMENTS(p->rows)),
+                            max_rows[MIN(p->perspective_depth,2)]);
    const double lean[]={.055,.12,.20};
    const double slopes[]={.40,.57,.70};
    const double peaks[]={.23,.36,.49};
@@ -2393,9 +2420,11 @@ static void rf_draw_perspective(cairo_t *cr,const rf_strip_t *p,
          cairo_line_to(cr,x2,baseline-values[i+1]*scale);
          cairo_line_to(cr,x2,baseline);
          cairo_close_path(cr);
-         cairo_set_source_rgba(cr,((rgb>>16)&255)/255.,
-                                 ((rgb>>8)&255)/255.,
-                                 (rgb&255)/255.,.24+.37*(1.-fraction));
+         const double light=CLAMP(.78-(values[i+1]-values[i])*.72,.52,1.12);
+         cairo_set_source_rgba(cr,
+            CLAMP(((rgb>>16)&255)/255.*light,0.,1.),
+            CLAMP(((rgb>>8)&255)/255.*light,0.,1.),
+            CLAMP((rgb&255)/255.*light,0.,1.),.27+.48*(1.-fraction));
          cairo_fill(cr);
       }
       cairo_new_path(cr);
@@ -2405,8 +2434,16 @@ static void rf_draw_perspective(cairo_t *cr,const rf_strip_t *p,
          if(i==0)cairo_move_to(cr,x,y);
          else cairo_line_to(cr,x,y);
       }
-      cairo_set_source_rgba(cr,.76,.92,1.,.30+.63*(1.-fraction));
-      cairo_set_line_width(cr,age==0?1.7:.8);
+      if(age==0) {
+         cairo_set_source_rgba(cr,0.,0.,0.,.85);
+         cairo_set_line_width(cr,3.6);
+         cairo_stroke_preserve(cr);
+         cairo_set_source_rgba(cr,.90,.97,1.,1.);
+         cairo_set_line_width(cr,1.8);
+      } else {
+         cairo_set_source_rgba(cr,.76,.92,1.,.24+.58*(1.-fraction));
+         cairo_set_line_width(cr,.75);
+      }
       cairo_stroke(cr);
       /* RF rows can span different VFOs. Preserve the existing boundary
        * marker as an explicit ridge break rather than blending spectra. */
@@ -2975,6 +3012,13 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                         &p->perspective_height,p->perspective_height_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),height);
+      GtkWidget *history=gtk_menu_item_new_with_label("3D history depth");
+      const char *const depths[]={"Short","Medium","Long"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(history),
+         waterfall_menu(depths,G_N_ELEMENTS(depths),p->perspective_depth,
+                        &p->perspective_depth,p->perspective_depth_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
    }
 
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
@@ -3164,6 +3208,7 @@ static void rf_destroy(gpointer data) {
    g_free(p->dimension_setting_key);
    g_free(p->perspective_angle_key);
    g_free(p->perspective_height_key);
+   g_free(p->perspective_depth_key);
    g_free(p->member);
    g_free(p);
 }
@@ -3237,6 +3282,8 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    p->dimension=waterfall_pref(p->dimension_setting_key,0,1);
    p->perspective_angle=waterfall_pref(p->perspective_angle_key,1,2);
    p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
+   p->perspective_depth_key=waterfall_view_key(p->gain_setting_key,"rf","3d-depth");
+   p->perspective_depth=waterfall_pref(p->perspective_depth_key,2,2);
    GtkWidget *overlay = gtk_overlay_new();
    GtkWidget *drawing = waterfall_drawing_new();
    p->drawing = drawing;
@@ -3378,12 +3425,15 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(af->dimension_setting_key);
       g_free(af->perspective_angle_key);
       g_free(af->perspective_height_key);
+      g_free(af->perspective_depth_key);
       af->dimension_setting_key=waterfall_view_key(af->gain_setting_key,"af","dimension");
       af->perspective_angle_key=waterfall_view_key(af->gain_setting_key,"af","3d-angle");
       af->perspective_height_key=waterfall_view_key(af->gain_setting_key,"af","3d-height");
       af->dimension=waterfall_pref(af->dimension_setting_key,0,1);
       af->perspective_angle=waterfall_pref(af->perspective_angle_key,1,2);
       af->perspective_height=waterfall_pref(af->perspective_height_key,1,2);
+      af->perspective_depth_key=waterfall_view_key(af->gain_setting_key,"af","3d-depth");
+      af->perspective_depth=waterfall_pref(af->perspective_depth_key,2,2);
       g_free(af->palette_setting_key);
       af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
       waterfall_flow_load(&af->flow_setting_key, &af->flow, af->gain_setting_key, "af");
@@ -3414,12 +3464,15 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(rf->dimension_setting_key);
       g_free(rf->perspective_angle_key);
       g_free(rf->perspective_height_key);
+      g_free(rf->perspective_depth_key);
       rf->dimension_setting_key=waterfall_view_key(rf->gain_setting_key,"rf","dimension");
       rf->perspective_angle_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-angle");
       rf->perspective_height_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-height");
       rf->dimension=waterfall_pref(rf->dimension_setting_key,0,1);
       rf->perspective_angle=waterfall_pref(rf->perspective_angle_key,1,2);
       rf->perspective_height=waterfall_pref(rf->perspective_height_key,1,2);
+      rf->perspective_depth_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-depth");
+      rf->perspective_depth=waterfall_pref(rf->perspective_depth_key,2,2);
       rf->display_gain_db = waterfall_gain_load(rf->gain_setting_key,
                                                 "ui.waterfall.rf.gain-db", -40.0, 40.0);
       gtk_range_set_value(GTK_RANGE(rf->gain), rf->display_gain_db);
