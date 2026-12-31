@@ -4083,7 +4083,7 @@ void rr_gtk_spectrum_bind_af_input(GtkWidget *view, const char *block) {
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(p->source), block, "Graph audio input");
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(p->source), block);
    gtk_widget_set_sensitive(p->source, FALSE);
-   gtk_widget_set_tooltip_text(p->source, "Connect a 16 kHz mono PCM source to the AF Waterfall block in Routing");
+   gtk_widget_set_tooltip_text(p->source, "Connect PCM L/R in Routing. Auto follows the actual input sample rate (16/44.1/48 kHz); fixed mode accepts only matching PCM.");
    p->source_refreshing = false;
 }
 void rr_gtk_spectrum_require_rf_owner(GtkWidget *view) {
