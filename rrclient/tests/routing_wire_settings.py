@@ -24,4 +24,10 @@ assert routing.index('gtk_box_pack_start(GTK_BOX(settings_box), autoplace') < ro
 assert routing.index('gtk_box_pack_start(GTK_BOX(settings_box), autoplumb') < routing.index('gtk_box_pack_start(GTK_BOX(settings_box), wire_button')
 assert server.index('gtk_box_pack_start(GTK_BOX(settings_body), autoplace') < server.index('gtk_box_pack_start(GTK_BOX(settings_body), wire_button')
 assert server.index('gtk_box_pack_start(GTK_BOX(settings_body), live_apply') < server.index('gtk_box_pack_start(GTK_BOX(settings_body), wire_button')
+# A/Z callouts are for endpoints outside the viewport; avoid covering
+# perfectly visible trunk and speaker sockets with redundant name plates.
+wire_labels = (root / "rrclient/gtk/gtk.wire-labels.h").read_text()
+assert "rr_wire_label_inside(f->viewport,ax,ay)" in wire_labels
+assert "rr_wire_label_inside(f->viewport,zx,zy)" in wire_labels
+assert "if (rr_wire_label_inside(f->viewport,ax,ay) &&" in wire_labels
 print("PASS: routing wire submenu and auto-toggle order")
