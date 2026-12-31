@@ -775,10 +775,14 @@ int main(int argc, char **argv) {
    GdkEventButton click={0};
    click.type=GDK_BUTTON_PRESS;
    click.button=GDK_BUTTON_PRIMARY;
-   g_assert_false(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
+   g_assert_true(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
    g_assert_true(gtk_widget_get_visible(ellipsis->frame));
+   g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(
+      G_OBJECT(ellipsis->menu_button),PANEL_MENU_CLICK_TIMER)),>,0);
    click.type=GDK_2BUTTON_PRESS;
    g_assert_true(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
+   g_assert_null(g_object_get_data(
+      G_OBJECT(ellipsis->menu_button),PANEL_MENU_CLICK_TIMER));
    drain_events();
    g_assert_false(gtk_widget_get_visible(ellipsis->frame));
    rr_floating_panel_show(ellipsis);
@@ -790,6 +794,12 @@ int main(int argc, char **argv) {
    rr_floating_panel_set_compact(ellipsis,compact_ellipsis);
    drain_events();
    g_assert_nonnull(ellipsis->compact_menu_button);
+   click.type=GDK_BUTTON_PRESS;
+   g_assert_true(panel_menu_double_press(ellipsis->compact_menu_button,
+      &click,ellipsis));
+   g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(
+      G_OBJECT(ellipsis->compact_menu_button),PANEL_MENU_CLICK_TIMER)),>,0);
+   click.type=GDK_2BUTTON_PRESS;
    g_assert_true(panel_menu_double_press(ellipsis->compact_menu_button,
       &click,ellipsis));
    drain_events();
