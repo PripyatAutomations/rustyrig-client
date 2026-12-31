@@ -13,4 +13,7 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member);
 void rr_gtk_spectrum_refresh_group(GtkWidget *view);
 void rr_gtk_spectrum_bind_af_input(GtkWidget *view, const char *block);
 void rr_gtk_spectrum_require_rf_owner(GtkWidget *view);
+/* Debug menu: report compiled/runtime GPU state or retry GL contexts. */
+void rr_gtk_waterfall_gl_stats(void);
+void rr_gtk_waterfall_gl_reinitialize(void);
 #endif
