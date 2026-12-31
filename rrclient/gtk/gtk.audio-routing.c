@@ -2745,7 +2745,7 @@ static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
          rrui_gtk_patch_page_delete_dialog(owner,&result)) :
       rrui_gtk_patch_page_edit_dialog(
          owner,FALSE,page.name,page.description,saved_color,
-         RR_PAGES_NAME_MAX-1,RR_PAGES_DESC_MAX-1,page.id != 1,&result);
+         RR_PAGES_NAME_MAX-1,RR_PAGES_DESC_MAX-1,FALSE,&result);
    g_free(saved_color);
    g_free(color_key);
    if (accepted) {
