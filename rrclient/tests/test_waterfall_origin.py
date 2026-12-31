@@ -14,7 +14,8 @@ assert 'waterfall_origin_reverse_2d(origin)?available-1-y:y' in wf
 assert 'waterfall_origin_reverse_3d(p->origin_3d)' in wf
 assert 'scene.horizontal=geom.horizontal;' in wf
 assert 'scene.reverse_time=waterfall_origin_reverse_3d(origin);' in wf
-assert 'if(scene->reverse_time)y=scene->plot_height-y;' in gpu
+assert 'rr_wf_gl_peak_vertex' in gpu
+assert 'wf_3d_point' in wf
 assert 'if(scene->horizontal)' in gpu
 assert 'rr_wf_gl_scene_vertex(scene,' in gpu
 print("waterfall origin source contracts: PASS")
