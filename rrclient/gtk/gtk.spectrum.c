@@ -379,7 +379,8 @@ typedef struct {
    GtkWidget *drawing, *mode, *gain, *source;
    GtkWidget *hover_widget;
    double hover_x, hover_y;
-   unsigned preferred_span_hz, palette_index, style;
+   unsigned preferred_span_hz, palette_index, style, dimension;
+   char *dimension_setting_key;
    char *span_setting_key, *pan_setting_key;
    uint32_t max_hz, fft_rate_hz; /* useful band and actual FFT clock */
    double pan_hz, drag_start_x, drag_start_pan;
@@ -614,6 +615,7 @@ static void af_view_settings_load(spectrum_panel_t *p) {
    const char *identity = p->gain_setting_key + strlen("ui.waterfall.af.gain.");
    g_free(p->span_setting_key);
    g_free(p->pan_setting_key);
+   g_free(p->dimension_setting_key);
    p->span_setting_key = g_strdup_printf("ui.waterfall.af.span-hz.%s", identity);
    p->pan_setting_key = g_strdup_printf("ui.waterfall.af.pan-hz.%s", identity);
    char *saved = rrclient_database_setting_get(p->span_setting_key);
@@ -879,6 +881,75 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
    return af_context_menu(widget, event, data);
 }
 
+/* Perspective waterfall: age recedes into the screen while the vertical
+ * relief comes from real FFT magnitude. Reuse the same ring buffer and
+ * fractional-bin mapping as 2D; this is presentation only. */
+static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
+                                int width,int height) {
+   const int ncolumns=MIN(192,MAX(48,width/3));
+   const double left=MAX(8.,width*.015);
+   const double front_width=MAX(1.,width-left-width*.13);
+   const double depth_x=width*.11;
+   const double depth_y=height*.57;
+   const double floor_y=height-6.;
+   const double relief=height*.34;
+   const double bin_half_span=fabs(af_fractional_bin(p,1.,ncolumns)-
+                                   af_fractional_bin(p,0.,ncolumns))*.5;
+   cairo_save(cr);
+   cairo_rectangle(cr,0,0,width,height);
+   cairo_clip(cr);
+   cairo_set_antialias(cr,CAIRO_ANTIALIAS_BEST);
+   /* Floor guides emphasize depth without obscuring weak signals. */
+   cairo_set_source_rgba(cr,.35,.62,.77,.17);
+   cairo_set_line_width(cr,1.);
+   for(int i=0;i<=4;i++) {
+      double age=i/4.;
+      double x=left+age*depth_x;
+      double y=floor_y-age*depth_y;
+      cairo_move_to(cr,x,y);
+      cairo_line_to(cr,x+front_width,y);
+   }
+   for(int i=0;i<=8;i++) {
+      double x=left+front_width*i/8.;
+      cairo_move_to(cr,x,floor_y);
+      cairo_line_to(cr,x+depth_x,floor_y-depth_y);
+   }
+   cairo_stroke(cr);
+   /* Back-to-front ridge painter gives newer signals visual priority. */
+   for(int age=(int)p->count-1;age>=0;age--) {
+      const float *bins=p->rows[(p->head+HISTORY-1-age)%HISTORY];
+      const double depth=(double)age/MAX(1,HISTORY-1);
+      const double xoffset=left+depth*depth_x;
+      const double base=floor_y-depth*depth_y;
+      const double height_scale=relief*(1.-depth*.35);
+      double max_level=0.;
+      cairo_new_path(cr);
+      cairo_move_to(cr,xoffset,base);
+      for(int col=0;col<ncolumns;col++) {
+         const double u=(double)col/(ncolumns-1);
+         const double bin=af_fractional_bin(p,u*(ncolumns-1),ncolumns);
+         const double v=level(af_pixel_db(bins,bin,bin_half_span),
+                              p->display_gain_db);
+         max_level=MAX(max_level,v);
+         cairo_line_to(cr,xoffset+u*front_width,base-v*height_scale);
+      }
+      cairo_line_to(cr,xoffset+front_width,base);
+      cairo_close_path(cr);
+      uint32_t pixel=palette_pixel(max_level,p->palette_index==AF_STEREO_PALETTE?
+                                    0:p->palette_index);
+      double red=((pixel>>16)&255)/255.;
+      double green=((pixel>>8)&255)/255.;
+      double blue=(pixel&255)/255.;
+      cairo_set_source_rgba(cr,red,green,blue,.16+.23*(1.-depth));
+      cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,MIN(1.,red*.8+.24),
+                           MIN(1.,green*.8+.24),
+                           MIN(1.,blue*.8+.24),.60+.35*(1.-depth));
+      cairo_set_line_width(cr,age==0?1.6:1.0);
+      cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+}
 static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
    spectrum_panel_t *p = data;
@@ -892,12 +963,16 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    cairo_paint(cr);
    spectrum_geometry_begin(cr, &g);
    int mode = (int)p->style;
-   bool bars = mode == 3 || mode == 4;
-   bool trace = mode == 0 || mode == 1 || bars;
-   bool waterfall = mode == 0 || mode == 2 || mode == 4;
+   const bool three_d=p->dimension==1;
+   bool bars = !three_d && (mode == 3 || mode == 4);
+   bool trace = !three_d && (mode == 0 || mode == 1 || bars);
+   bool waterfall = !three_d && (mode == 0 || mode == 2 || mode == 4);
 
    int plot_height = g.plot_height;
    int trace_height = trace ? (waterfall ? MIN(plot_height, MAX(34, plot_height / 4)) : plot_height) : 0;
+
+   if(three_d && p->count)
+      af_draw_perspective(cr,p,width,plot_height);
 
    if (trace && p->count) {
       cairo_save(cr);
@@ -1263,6 +1338,13 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
    gtk_tuning_group_menu_append(menu, p->member);
    GtkWidget *palette_item = gtk_menu_item_new_with_label("Color palette");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, p->palette_setting_key, p->drawing, &p->fullscreen_drawing, TRUE));
+   GtkWidget *dimension_item=gtk_menu_item_new_with_label("Waterfall view (2D / 3D)");
+   const char *const dimensions[]={"2D Waterfall","3D Perspective Waterfall"};
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(dimension_item),
+      waterfall_menu(dimensions,G_N_ELEMENTS(dimensions),p->dimension,
+                     &p->dimension,p->dimension_setting_key,
+                     p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
    GtkWidget *style_item = gtk_menu_item_new_with_label("Display style");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(style_item),
                              waterfall_menu(af_styles, G_N_ELEMENTS(af_styles), p->style, &p->style, "waterfall.af.style", p->drawing, &p->fullscreen_drawing));
@@ -1552,6 +1634,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->max_hz = RR_AF_MAX_HZ;
    p->style = waterfall_pref("waterfall.af.style", 0, G_N_ELEMENTS(af_styles) - 1);
    p->gain_setting_key = af_gain_key(p);
+   p->dimension_setting_key=waterfall_view_key(p->gain_setting_key,"af","dimension");
+   p->dimension=waterfall_pref(p->dimension_setting_key,0,1);
    af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
    waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "af");
