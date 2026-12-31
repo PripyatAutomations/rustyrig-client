@@ -754,12 +754,10 @@ static void wf_exaggeration_control_destroy(gpointer data) {
    g_free(control->key);
    g_free(control);
 }
-static void wf_exaggeration_menu_activate(GtkMenuItem *item,gpointer user) {
-   (void)item;
+static gboolean wf_exaggeration_dialog_idle(gpointer user) {
    wf_exaggeration_control_t *control=user;
-   /* GtkMenuShell owns pointer grabs: a GtkScale embedded directly inside
-    * GtkMenuItem looks correct, but cannot reliably receive drag events.
-    * Open a proper GTK dialog after the menu has released its grab. */
+   /* Wait until GtkMenuShell releases its mouse/keyboard grab. Otherwise
+    * the scale inside even a separate dialog may still refuse dragging. */
    GtkWidget *toplevel=gtk_widget_get_toplevel(control->drawing);
    GtkWindow *parent=GTK_IS_WINDOW(toplevel)?GTK_WINDOW(toplevel):NULL;
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Waterfall Exaggeration",
@@ -784,6 +782,18 @@ static void wf_exaggeration_menu_activate(GtkMenuItem *item,gpointer user) {
    gtk_widget_show_all(dialog);
    gtk_dialog_run(GTK_DIALOG(dialog));
    gtk_widget_destroy(dialog);
+   return G_SOURCE_REMOVE;
+}
+static void wf_exaggeration_menu_activate(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   wf_exaggeration_control_t *original=user;
+   /* The menu item may be destroyed when its menu is dismissed. The idle
+    * callback therefore owns its own copy of the preference binding. */
+   wf_exaggeration_control_t *control=g_new0(wf_exaggeration_control_t,1);
+   *control=*original;
+   control->key=g_strdup(original->key);
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,wf_exaggeration_dialog_idle,
+      control,wf_exaggeration_control_destroy);
 }
 static GtkWidget *waterfall_exaggeration_item(double *value,const char *key,
       GtkWidget *drawing,GtkWidget **fullscreen) {
