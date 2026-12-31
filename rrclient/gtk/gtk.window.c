@@ -870,49 +870,11 @@ static void main_panel_reveal(GtkMenuItem *item, gpointer unused) {
 }
 static void main_panel_view_visibility(GtkMenuItem *item, gpointer unused) {
    (void)unused;
-   const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
-   if (id) {
-      rr_floating_panel_set_visible_in_view(id, gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)));
-   }
-}
-/* The main Panels menu also contains a per-panel visibility check item.
- * GTK3 normally deactivates an entire native menu on check activation;
- * consume ONLY these visibility activations before GtkMenuShell's default
- * handler. Escape/outside clicks still use GTK's ordinary dismissal. */
-static gboolean main_panel_keep_visibility_release(GtkWidget *shell,
-                                                   GdkEventButton *event,
-                                                   gpointer unused) {
-   (void)unused;
-   if(event->button!=1 || event->type!=GDK_BUTTON_RELEASE)
-      return FALSE;
-   GtkWidget *selected=gtk_menu_shell_get_selected_item(GTK_MENU_SHELL(shell));
-   if(!selected || !g_object_get_data(G_OBJECT(selected),"rr-keep-visibility"))
-      return FALSE;
-   /* Do not reinterpret a click elsewhere in the menu as a checkbox
-    * activation merely because that checkbox was previously selected. */
-   GdkWindow *window=gtk_widget_get_window(selected);
-   if(!window)return FALSE;
-   gint origin_x=0,origin_y=0;
-   gdk_window_get_origin(window,&origin_x,&origin_y);
-   GtkAllocation allocation={0};
-   gtk_widget_get_allocation(selected,&allocation);
-   double local_x=event->x_root-origin_x-allocation.x;
-   double local_y=event->y_root-origin_y-allocation.y;
-   if(local_x<0 || local_y<0 ||
-      local_x>=allocation.width || local_y>=allocation.height)
-      return FALSE;
-   gtk_menu_item_activate(GTK_MENU_ITEM(selected));
-   return TRUE;
-}
-static void main_panel_keep_visibility_keyboard(GtkMenuShell *shell,
-                                                gboolean force_hide,
-                                                gpointer unused) {
-   (void)force_hide;(void)unused;
-   GtkWidget *selected=gtk_menu_shell_get_selected_item(shell);
-   if(!selected || !g_object_get_data(G_OBJECT(selected),"rr-keep-visibility"))
-      return;
-   g_signal_stop_emission_by_name(shell,"activate-current");
-   gtk_menu_item_activate(GTK_MENU_ITEM(selected));
+   const char *id=g_object_get_data(G_OBJECT(item),"rr-panel-id");
+   GtkWidget *origin=g_object_get_data(G_OBJECT(item),"rr-panel-origin-page");
+   if(id && GTK_IS_WIDGET(origin))
+      rr_floating_panel_set_visible_in_page(id,
+         gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)),origin);
 }
 static void main_panel_stacking(GtkMenuItem *item,gpointer unused) {
    (void)unused;
@@ -1187,6 +1149,10 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    GPtrArray *panels = g_ptr_array_new_with_free_func(main_panel_entry_free);
    rr_floating_panel_foreach(main_panel_collect, panels);
    g_ptr_array_sort(panels, main_panel_compare);
+   GtkWidget *origin=NULL;
+   if(GTK_IS_NOTEBOOK(main_notebook))
+      origin=gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),
+         gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook)));
    GtkWidget *menu = gtk_menu_new();
    GtkWidget *visibility_action=main_panel_action(menu,"Panel Visibility…",
                      main_panel_bulk_open,NULL,NULL);
@@ -1225,13 +1191,14 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
       GtkWidget *this_view = gtk_check_menu_item_new_with_label("Visible in this view");
       g_object_set_data_full(G_OBJECT(this_view), "rr-panel-id", g_strdup(panel->id), g_free);
       gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(this_view), rr_floating_panel_visible_in_view(panel->id));
-      main_panel_bind_action(this_view, "toggled", main_panel_view_visibility);
-      g_object_set_data(G_OBJECT(this_view),"rr-keep-visibility",GINT_TO_POINTER(1));
-      g_signal_connect(submenu,"button-release-event",
-                       G_CALLBACK(main_panel_keep_visibility_release),NULL);
-      g_signal_connect(submenu,"activate-current",
-                       G_CALLBACK(main_panel_keep_visibility_keyboard),NULL);
-      gtk_menu_shell_append(GTK_MENU_SHELL(submenu), this_view);
+      /* GTK handles normal check-menu activation. Do not intercept the
+       * mouse release or keyboard activation: those swallowed real clicks.
+       * The callback runs after menu dismissal against the originating tab. */
+      if(origin)
+         g_object_set_data_full(G_OBJECT(this_view),"rr-panel-origin-page",
+            g_object_ref(origin),g_object_unref);
+      main_panel_bind_action(this_view,"toggled",main_panel_view_visibility);
+      gtk_menu_shell_append(GTK_MENU_SHELL(submenu),this_view);
       /* Avoid a fourth native menu level: GTK3's idle accessibility
        * focus tracker can abort while traversing deeply nested submenus.
        * All destinations and stacking commands are direct action rows. */
@@ -1245,8 +1212,8 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
          }
       }
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu), gtk_separator_menu_item_new());
-      static const char *stack_labels[] = {"Send to Back", "Bring to Front", "Raise", "Lower"};
-      static const char *stack_actions[] = {"back", "front", "raise", "lower"};
+      static const char *stack_labels[] = {"Send to Back", "Bring to Front"};
+      static const char *stack_actions[] = {"back", "front"};
       for (guint j = 0; j < G_N_ELEMENTS(stack_labels); j++) {
          GtkWidget *action_item = main_panel_action(submenu, stack_labels[j],
             main_panel_stacking, panel->id, NULL);
