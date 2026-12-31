@@ -8759,10 +8759,20 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
       return !routing_pcm_clock_supported(sink_clock) ||
              outlet_rate!=sink_clock;
    }
-   if(!beep_source && !beep_sink)return FALSE;
+   /* AF viewers are passive taps: unlike inline DSP they consume
+    * the producer's real PCM clock when Auto is selected. In fixed mode,
+    * a mismatch is an inactive cable, not an implicit resampling path. */
+   if(!beep_source && !beep_sink &&
+      !(sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
+        rr_audio_utility_get(slot_b,&info_b) &&
+        info_b.kind==RR_UTILITY_AF_VIEW))
+      return FALSE;
    const unsigned from=outlet_rate ? outlet_rate :
       beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
+   if(info_b.kind==RR_UTILITY_AF_VIEW)
+      return from<8000u || from>192000u ||
+         (!info_b.rate_auto && info_b.rate_hz!=from);
    /* Modem capture is an explicit sink adapter: legacy 16 kHz workers
     * accept native HQ PCM through their own negotiated capture bridge.
     * Check the worker's actual accepted source rates, not its internal
@@ -8819,7 +8829,7 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
               src->sample_format != RR_PCM_S16LE) {
       return FALSE;
    }
-   if (!routing_pcm_clock_supported(rate) ||
+   if ((rate < 8000u || rate > 192000u) ||
        routing_trunk_port_signal(src_index, src_pin, FALSE, NULL) != RR_SIGNAL_PCM) {
       return FALSE;
    }
@@ -8883,7 +8893,12 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
          rate : input.rate_hz;
       slot = dst_slot;
    }
-   if (!routing_pcm_clock_supported(target_rate) || (mic && rate != target_rate) ||
+   if ((effect && input.kind == RR_UTILITY_AF_VIEW ?
+           (target_rate < 8000u || target_rate > 192000u) :
+           !routing_pcm_clock_supported(target_rate)) ||
+       ((tx || rx || room || (effect && input.kind != RR_UTILITY_AF_VIEW)) &&
+        !routing_pcm_clock_supported(rate)) ||
+       (mic && rate != target_rate) ||
        (!effect && dst_pin > 2) || (room && dst_pin > 1)) {
       return FALSE;
    }
