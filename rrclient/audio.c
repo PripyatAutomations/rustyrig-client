@@ -9457,8 +9457,12 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_set_health(graph, source_id, RR_AG_HEALTHY);
       rr_audio_engine_t *owner = audio_stream_engine(stream->id);
       rr_audio_graph_set_pcm_rates(graph, source_id, 0, rr_audio_engine_sample_rate(owner));
+      /* SOURCE status reports its Boolean MUTE gate. Mixer lane
+       * subscriptions are separate graph edges, not a mute state. */
       rr_audio_graph_set_route(graph, source_id,
-           audio_local_sdr_source_id(source_id) ?
+          (audio_local_sdr_source_id(source_id) ||
+           (g_str_has_prefix(source_id,"room.audio.") &&
+            g_str_has_suffix(source_id,".rx"))) ?
               (audio_source_graph_muted(source_id) ? 'M' : 'S') :
               stream->output);
       if (is_room_rx) {
@@ -9541,7 +9545,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_set_health(graph, room->id,
             g_atomic_int_get(&room->active) ? RR_AG_HEALTHY : RR_AG_STOPPED);
          const char route = audio_room_transport_graph_route(room->token,48000);
-         rr_audio_graph_set_route(graph, room->id, route);
+         rr_audio_graph_set_route(graph, room->id,
+             audio_source_graph_muted(room->id) ? 'M' : 'S');
          const unsigned channels = route == 'L' ? RR_AG_CHANNEL_LEFT :
                                    route == 'R' ? RR_AG_CHANNEL_RIGHT :
                                    route == 'S' ? RR_AG_CHANNEL_STEREO : 0;
