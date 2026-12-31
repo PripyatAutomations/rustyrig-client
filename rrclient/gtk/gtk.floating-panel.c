@@ -3322,6 +3322,10 @@ static void panel_menu_action(GtkButton *button, gpointer data) {
 static void panel_menu_button_map(GtkWidget *button, gpointer data) {
    RRFloatPanel *p = data;
    if (p->menu && GTK_IS_WINDOW(gtk_widget_get_toplevel(button))) {
+      GtkWidget *roll_action = g_object_get_data(G_OBJECT(p->menu), "rr-roll-action");
+      if (GTK_IS_BUTTON(roll_action))
+         gtk_button_set_label(GTK_BUTTON(roll_action),
+                              p->rolled ? "Roll Down" : "Roll Up");
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), p->menu);
    }
 }
@@ -3689,6 +3693,12 @@ static void panel_chrome(RRFloatPanel *p) {
       rr_icon_set(roll_icon, p->rolled ? "rolldown" : "rollup");
    }
    gtk_widget_set_tooltip_text(p->roll, p->rolled ? "Roll down panel" : "Roll up panel");
+   if (p->menu) {
+      GtkWidget *roll_action = g_object_get_data(G_OBJECT(p->menu), "rr-roll-action");
+      if (GTK_IS_BUTTON(roll_action))
+         gtk_button_set_label(GTK_BUTTON(roll_action),
+                              p->rolled ? "Roll Down" : "Roll Up");
+   }
 }
 
 void rr_floating_panel_restore(RRFloatPanel *p) {
@@ -4800,8 +4810,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(handle, "motion-notify-event", G_CALLBACK(drag_move), p);
    g_signal_connect(handle, "button-release-event", G_CALLBACK(drag_release), p);
    gtk_widget_set_tooltip_text(handle, "Drag to move panel; hold Shift to disable snapping");
-   /* Keep roll-up in the header; Close and Minimize live in overflow
-    * so compact control panels do not grow wider for redundant chrome. */
+   /* Roll-up, Close and Minimize live in the overflow menu so
+    * small widget headers have room for their titles and controls. */
    p->roll = rr_icon_button("rollup");
    g_signal_connect(p->roll, "clicked", G_CALLBACK(panel_roll), p);
    gtk_widget_set_tooltip_text(p->roll, "Roll up panel");
@@ -4815,8 +4825,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_widget_set_tooltip_text(p->close_button, "Close panel");
    gtk_button_set_image(GTK_BUTTON(menu_button), rr_icon_new("menu"));
    gtk_button_set_relief(GTK_BUTTON(menu_button), GTK_RELIEF_NONE);
-   /* Compact chrome: only overflow and roll-up are visible in the header.
-    * Close and minimize remain actionable from the overflow popover. */
+   /* The overflow button is the only visible header control; all other
+    * window actions remain available in its menu. */
    GtkCssProvider *chrome_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(chrome_css, ".rr-panel-chrome-button { padding: 0 2px; min-height: 0; min-width: 0; }", -1, NULL);
    GtkWidget *chrome_buttons[] = {p->roll, menu_button, p->close_button};
@@ -4837,9 +4847,9 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_object_unref(chrome_css);
    gtk_widget_set_tooltip_text(menu_button,
       "Panel settings; double-click to close/hide");
-   /* pack_end is reverse visual order: roll  ... */
    gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);
-   gtk_box_pack_end(GTK_BOX(header), p->roll, FALSE, FALSE, 0);
+   /* Keep the legacy roll widget available internally, but never show it. */
+   gtk_widget_set_no_show_all(p->roll, TRUE);
    /* Keep settings alive across dock/undock; the map/unmap handlers
     * attach the popover to the button only within a valid toplevel. */
    p->menu = g_object_ref_sink(gtk_popover_new(NULL));
@@ -4907,7 +4917,11 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    }
    /* Keep Bring to Front under Stacking only; the separate button was
     * a duplicate of the same action in this panel menu. */
-   panel_menu_add_action(p, settings, "Roll up / expand", "roll");
+   panel_menu_add_action(p, settings, p->rolled ? "Roll Down" : "Roll Up", "roll");
+   GList *roll_controls = gtk_container_get_children(GTK_CONTAINER(settings));
+   g_object_set_data(G_OBJECT(p->menu), "rr-roll-action",
+                     g_list_last(roll_controls)->data);
+   g_list_free(roll_controls);
    /* Also available in right-click chrome; registered only for panels
     * with a genuine graph element, never for unrelated utility dialogs. */
    panel_menu_add_action(p, settings, "Show in graph", "show-graph");
