@@ -27,6 +27,15 @@ for name, token in required.items():
 assert spectrum.count("gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_gpu_policy_menu());") == 2
 assert spectrum.count("const gboolean gpu=waterfall_perspective_enabled(") == 2
 assert "glFinish();" in spectrum and "gpu_frames%12" in spectrum
+# GtkGLArea must initialize before an FFT result or 3D preference can
+# short-circuit the render callback. A disabled auto-render flag leaves
+# GPU-only 3D stuck at 2D until some unrelated event queues a GL frame.
+assert "gtk_gl_area_set_auto_render(GTK_GL_AREA(gpu),TRUE);" in spectrum
+assert "gtk_gl_area_set_auto_render(GTK_GL_AREA(gpu),FALSE);" not in spectrum
+gl_render = spectrum[spectrum.index("static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,\n"): ]
+gl_render = gl_render[gl_render.index("   if(gtk_gl_area_get_error(area))"):]
+assert gl_render.index("rr_wf_gl_init(area,state)") < gl_render.index("if(is_rf) {")
+assert "gtk_widget_queue_draw(drawing);" in gl_render
 
 for name, token in {
     "hardware renderer log": "GPU/OpenGL 3.2 active",
