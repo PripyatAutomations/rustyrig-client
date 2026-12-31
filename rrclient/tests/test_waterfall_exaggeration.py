@@ -6,6 +6,13 @@ code = (Path(__file__).resolve().parents[2] / "rrclient/gtk/gtk.spectrum.c").rea
 assert "waterfall_exaggerate(double v,double factor)" in code
 assert "CLAMP(factor,1.,5.)" in code
 assert "gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,1.,5.,.1)" in code
+# The GTK menu itself may not capture scale dragging. Open an independent
+# dialog only after its context-menu input grab is released.
+assert 'gtk_menu_item_new_with_label("Exaggeration…")' in code
+assert "wf_exaggeration_dialog_idle" in code
+assert "g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,wf_exaggeration_dialog_idle" in code
+assert 'g_signal_connect(scale,"value-changed"' in code
+assert "gtk_dialog_run(GTK_DIALOG(dialog))" in code
 assert code.count("waterfall_exaggeration_item(&p->exaggeration") == 2
 assert code.count("waterfall_exaggeration_load(p->exaggeration_key)") == 2
 assert code.count("g_free(p->exaggeration_key)") == 2
