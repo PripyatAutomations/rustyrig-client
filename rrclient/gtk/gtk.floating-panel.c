@@ -3863,6 +3863,34 @@ static void panel_close(GtkButton *button, gpointer data) {
       }
    }
 }
+/* Double-clicking the ellipsis is a shortcut for Close/Hide.
+ * Defer the action until GTK has finished dispatching the second press:
+ * an on_close callback may destroy the panel and its menu button. Hold
+ * the frame, and resolve its still-live owner rather than retaining p. */
+static gboolean panel_menu_double_close_idle(gpointer data) {
+   GtkWidget *frame=GTK_WIDGET(data);
+   if(!gtk_widget_in_destruction(frame)) {
+      for(GList *it=floating_panels;it;it=it->next) {
+         RRFloatPanel *p=it->data;
+         if(p && p->frame==frame) {
+            panel_close(NULL,p);
+            break;
+         }
+      }
+   }
+   return G_SOURCE_REMOVE;
+}
+static gboolean panel_menu_double_press(GtkWidget *widget,
+                                        GdkEventButton *event,gpointer data) {
+   RRFloatPanel *p=data;
+   (void)widget;
+   if(!p || !p->closable || event->button!=GDK_BUTTON_PRIMARY ||
+      event->type!=GDK_2BUTTON_PRESS)return FALSE;
+   if(p->menu)gtk_popover_popdown(GTK_POPOVER(p->menu));
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,panel_menu_double_close_idle,
+      g_object_ref(p->frame),(GDestroyNotify)g_object_unref);
+   return TRUE;
+}
 
 /* A dock is armed by intentionally pushing the panel's unbounded drag
  * position beyond the workspace's hard edge. Do not also require the
@@ -4711,6 +4739,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
     * during a GtkButton::clicked handler made this menu fail to open. */
    GtkWidget *menu_button = gtk_menu_button_new();
    p->menu_button = menu_button;
+   g_signal_connect(menu_button,"button-press-event",
+                    G_CALLBACK(panel_menu_double_press),p);
    p->close_button = rr_icon_button("close");
    g_signal_connect(p->close_button, "clicked", G_CALLBACK(panel_close), p);
    gtk_widget_set_tooltip_text(p->close_button, "Close panel");
@@ -4736,7 +4766,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    }
 
    g_object_unref(chrome_css);
-   gtk_widget_set_tooltip_text(menu_button, "Panel settings");
+   gtk_widget_set_tooltip_text(menu_button,
+      "Panel settings; double-click to close/hide");
    /* pack_end is reverse visual order: roll  ... */
    gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);
    gtk_box_pack_end(GTK_BOX(header), p->roll, FALSE, FALSE, 0);
