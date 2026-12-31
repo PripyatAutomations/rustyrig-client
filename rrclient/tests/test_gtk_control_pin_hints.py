@@ -42,7 +42,7 @@ drag = section(ui, "const gboolean adopt_range = !item->has_minimum", "g_snprint
 assert "routing_compact_adopt_utility_pin(item, &meta[m])" in drag
 assert "item->has_step = TRUE" not in drag
 
-restore = section(ui, "static void routing_compact_restore(void) {", "static gboolean routing_compact_migrate_property")
+restore = section(ui, "static void routing_compact_restore(void) {", "/* Display filters affect only what is painted and hit-tested")
 assert "routing_compact_parse_number(hmin, &item->hint_min)" in restore
 assert "routing_compact_parse_number(hmax, &item->hint_max)" in restore
 assert "routing_compact_parse_number(hstep, &item->hint_step)" in restore
