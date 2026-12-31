@@ -134,6 +134,7 @@ static help_line_t help_msg_after[] = {
    {UI_MODE_GTK, "\t\00309alt-c         \00308Focus chat input"},
    {UI_MODE_NONE, "\t\00309alt-# (1-0)   \00308Switch to window 1-10"},
    {UI_MODE_NONE, "\t\00309esc-# (1-0)   \00308Switch to window 1-10"},
+   {UI_MODE_GTK, "\t\00309esc-r/c/a/x   \00308Routing / Config / Admin / Resource Explorer"},
    {UI_MODE_NONE, "\t\00309alt-enter     \00308Toggle PTT"},
    {UI_MODE_NONE, "\t\00309ctrl-space    \00308Toggle PTT"},
    {UI_MODE_NONE, "\t\00309alt-left      \00308Switch to previous win"},
