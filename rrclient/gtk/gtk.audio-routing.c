@@ -15118,6 +15118,9 @@ static void routing_compact_migrate_property(routing_compact_control_t *control)
 static void routing_compact_sync(void);
 static double routing_compact_current(const routing_compact_control_t *control);
 static void routing_compact_apply_hints(routing_compact_control_t *control) {
+   const gboolean utility_target = g_str_has_prefix(control->id, "U|");
+   const gboolean hinted_range = isfinite(control->hint_min) &&
+      isfinite(control->hint_max) && control->hint_max > control->hint_min;
    if (!strcmp(control->kind, "toggle")) {
       control->minimum = 0.;
       control->maximum = 1.;
@@ -15127,34 +15130,41 @@ static void routing_compact_apply_hints(routing_compact_control_t *control) {
          g_strlcpy(control->label, "Boolean Switch", sizeof(control->label));
       return;
    }
-   /* Explicit overrides are retained; absent values use metadata supplied by the active binding. Mixer gain ports currently publish dB/-60/+12/1. Future LV2
-    * bindings can replace this hint provider without changing UI. */
+   /* Explicit user overrides win. Otherwise use the active pin/property
+    * metadata, including the numeric utility-pin contract (min/max/step).
+    * Hints are deliberately not marked as user overrides: reconnecting to a
+    * different pin can supply a different range or suggested increment. */
    if (!control->has_minimum) {
       control->minimum = !strcmp(control->kind, "cvselect") ? 0. :
-                         !strcmp(control->kind, "speech") ? 0. : control->effect_worker[0] ? control->hint_min : !control->id[0] ? 0. : GRAPH_GAIN_MIN;
+                         !strcmp(control->kind, "speech") ? 0. :
+                         (control->effect_worker[0] || (utility_target && hinted_range)) ? control->hint_min :
+                         !control->id[0] ? 0. : GRAPH_GAIN_MIN;
    }
 
    if (!control->has_maximum) {
       control->maximum = !strcmp(control->kind, "cvselect") ? 10. :
-                         !strcmp(control->kind, "speech") ? 1.
-                         : control->effect_worker[0]      ? control->hint_max
-                         : !control->id[0]                ? (!strcmp(control->kind, "selector") ? 7. : 100.)
-                                                          : GRAPH_GAIN_MAX;
+                         !strcmp(control->kind, "speech") ? 1. :
+                         (control->effect_worker[0] || (utility_target && hinted_range)) ? control->hint_max :
+                         !control->id[0] ? (!strcmp(control->kind, "selector") ? 7. : 100.) :
+                         GRAPH_GAIN_MAX;
    }
 
    if (!control->has_step) {
       control->step = !strcmp(control->kind, "cvselect") ? 1. :
-                      !strcmp(control->kind, "speech") ? .05 : control->effect_worker[0] ? control->hint_step : 1.;
+                      !strcmp(control->kind, "speech") ? .05 :
+                      ((control->effect_worker[0] || utility_target) &&
+                       isfinite(control->hint_step) && control->hint_step > 0.) ?
+                         control->hint_step : 1.;
    }
 
    if (!control->has_unit) {
-      g_strlcpy(control->unit, control->effect_worker[0] || !control->id[0] ? "" : "dB", sizeof(control->unit));
+      g_strlcpy(control->unit, control->effect_worker[0] || !control->id[0] || utility_target ? "" : "dB", sizeof(control->unit));
    }
 
    if (!control->has_label) {
       if (control->effect_worker[0]) {
          g_strlcpy(control->label, control->effect_property, sizeof(control->label));
-      } else if (!control->id[0]) {
+      } else if (!control->id[0] || utility_target) {
          g_strlcpy(control->label, "Value", sizeof(control->label));
       } else {
          g_snprintf(control->label, sizeof(control->label), "%s %c gain", control->port ? "Output" : "Input", control->channel ? 'R' : 'L');
@@ -15344,6 +15354,28 @@ static gboolean routing_compact_utility_target(const char *id, unsigned *slot, u
    char trailing;
    return id && sscanf(id, "U|%u|%u%c", slot, port, &trailing) == 2 && *slot && *port;
 }
+static void routing_compact_apply_widget(routing_compact_control_t *control);
+static void routing_compact_adopt_utility_pin(routing_compact_control_t *control,
+                                               const rr_audio_utility_port_t *meta) {
+   if (!control || !meta) return;
+   if (meta->has_range && isfinite(meta->minimum) && isfinite(meta->maximum) &&
+       meta->maximum > meta->minimum) {
+      control->hint_min = meta->minimum;
+      control->hint_max = meta->maximum;
+   }
+   if (isfinite(meta->step) && meta->step > 0.)
+      control->hint_step = meta->step;
+   if (!control->has_label && meta->name[0]) {
+      g_strlcpy(control->label, meta->name, sizeof(control->label));
+      control->has_label = TRUE;
+      if (control->panel)
+         rr_floating_panel_set_title(control->panel, control->title[0] ? control->title : control->label);
+   }
+   if (!control->has_unit) {
+      g_strlcpy(control->unit, meta->unit, sizeof(control->unit));
+      control->has_unit = TRUE; /* Empty is meaningful: do not invent dB. */
+   }
+}
 static void routing_compact_bind_utility(routing_compact_control_t *control) {
    unsigned slot = 0, port = 0;
    rr_audio_utility_info_t info;
@@ -15356,6 +15388,9 @@ static void routing_compact_bind_utility(routing_compact_control_t *control) {
       if (meta->output || meta->port_id != port ||
           (meta->signal != RR_UTILITY_NUMBER &&
            !(meta->signal == RR_UTILITY_BOOLEAN && !strcmp(control->kind,"toggle")))) continue;
+      routing_compact_adopt_utility_pin(control, meta);
+      routing_compact_apply_hints(control);
+      routing_compact_apply_widget(control);
       rr_audio_utility_request_t req = {.slot = slot, .port_id = port,
                                         .action = port == RR_UTILITY_CONTROL || port == RR_UTILITY_THRESHOLD ? 'C' : 'W',
                                         .value = 1.f};
@@ -17768,6 +17803,9 @@ static void routing_compact_restore(void) {
             gboolean has_mn = routing_compact_parse_number(minimum, &mn);
             gboolean has_mx = routing_compact_parse_number(maximum, &mx);
             gboolean has_st = routing_compact_parse_number(step, &st);
+            gboolean has_hmn = routing_compact_parse_number(hmin, &item->hint_min);
+            gboolean has_hmx = routing_compact_parse_number(hmax, &item->hint_max);
+            gboolean has_hst = routing_compact_parse_number(hstep, &item->hint_step);
 
             if (has_mn && has_mx && mx > mn) {
                item->has_minimum = item->has_maximum = TRUE;
@@ -17790,12 +17828,9 @@ static void routing_compact_restore(void) {
                g_strlcpy(item->effect_worker, worker, sizeof(item->effect_worker));
                g_strlcpy(item->effect_element, element, sizeof(item->effect_element));
                g_strlcpy(item->effect_property, property, sizeof(item->effect_property));
-               item->hint_min = GRAPH_GAIN_MIN;
-               item->hint_max = GRAPH_GAIN_MAX;
-               item->hint_step = 1.;
-               routing_compact_parse_number(hmin, &item->hint_min);
-               routing_compact_parse_number(hmax, &item->hint_max);
-               routing_compact_parse_number(hstep, &item->hint_step);
+               if (!has_hmn) item->hint_min = GRAPH_GAIN_MIN;
+               if (!has_hmx) item->hint_max = GRAPH_GAIN_MAX;
+               if (!has_hst) item->hint_step = 1.;
                routing_compact_parse_number(value, &item->effect_value);
                item->effect_default = item->effect_value;
                routing_compact_parse_number(default_text, &item->effect_default);
@@ -19176,24 +19211,7 @@ static gboolean routing_compact_drag_release(double x, double y) {
                         meta[m].signal!=RR_UTILITY_NUMBER || !meta[m].has_range)
                         continue;
                      const gboolean adopt_range = !item->has_minimum || !item->has_maximum;
-                     if(!item->has_minimum) {
-                        item->minimum=meta[m].minimum;item->has_minimum=TRUE;
-                     }
-                     if(!item->has_maximum) {
-                        item->maximum=meta[m].maximum;item->has_maximum=TRUE;
-                     }
-                     if(!item->has_step) {
-                        item->step=meta[m].step>0. ? meta[m].step : 1.;
-                        item->has_step=TRUE;
-                     }
-                     if(!item->has_label) {
-                        g_strlcpy(item->label,meta[m].name,sizeof(item->label));
-                        item->has_label=TRUE;
-                     }
-                     if (!item->has_unit) {
-                        g_strlcpy(item->unit, meta[m].unit, sizeof(item->unit));
-                        item->has_unit = TRUE;
-                     }
+                     routing_compact_adopt_utility_pin(item, &meta[m]);
                      routing_compact_apply_hints(item);
                      if (adopt_range && (item->effect_value < item->minimum ||
                                         item->effect_value > item->maximum)) {
@@ -20217,21 +20235,7 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
             if (utility) {
                rr_audio_utility_port_t *meta = g_hash_table_lookup(utility_ports, id);
                if (meta) {
-                  if (meta->has_range) {
-                     new_control->minimum = meta->minimum;
-                     new_control->maximum = meta->maximum;
-                     new_control->step = meta->step > 0. ? meta->step : 1.;
-                     new_control->has_minimum = new_control->has_maximum = new_control->has_step = TRUE;
-                  }
-                  if (!new_control->has_label) {
-                     g_strlcpy(new_control->label, meta->name, sizeof(new_control->label));
-                     new_control->has_label = TRUE;
-                     rr_floating_panel_set_title(new_control->panel, new_control->label);
-                  }
-                  if (*meta->unit) {
-                     g_strlcpy(new_control->unit, meta->unit, sizeof(new_control->unit));
-                     new_control->has_unit = TRUE;
-                  }
+                  routing_compact_adopt_utility_pin(new_control, meta);
                   if (meta->valid) new_control->effect_value = meta->current;
                   routing_compact_apply_hints(new_control);
                   routing_compact_apply_widget(new_control);
