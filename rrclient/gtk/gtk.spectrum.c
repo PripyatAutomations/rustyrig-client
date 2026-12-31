@@ -2694,7 +2694,6 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       const unsigned columns=waterfall_3d_columns(geom.width,quality);
       source.half_bin=fabs(af_fractional_bin(p,1.,columns)-
                            af_fractional_bin(p,0.,columns))*.5;
-      const unsigned quality=waterfall_3d_quality(p->perspective_quality,&p->auto_quality);
       const unsigned maximum[]={16,32,HISTORY};
       const unsigned visible=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
       scene.row_step=waterfall_3d_row_stride(quality);
