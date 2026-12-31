@@ -8835,7 +8835,8 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
       rr_audio_utility_testgen(info.kind);
    const gboolean effect = sscanf(dst->id, "proc.utility.%u%c", &dst_slot, &tail) == 1 &&
       rr_audio_utility_get(dst_slot, &input) &&
-      !rr_audio_utility_radio_view(input.kind) && input.kind != RR_UTILITY_RECORDER &&
+      (!rr_audio_utility_radio_view(input.kind) || input.kind == RR_UTILITY_AF_VIEW) &&
+      input.kind != RR_UTILITY_RECORDER &&
       input.kind != 'E' && input.kind != 'P' && input.kind != 'J';
    if ((!utility && !room && !effect) ||
        (!tx && !rx && !room && !mic && !effect) ||
@@ -8871,8 +8872,15 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
       }
       channel = pcm_index;
       action = pcm_index ? 'j' : 'i';
-      /* A resampler already IS the required explicit clock boundary. */
-      target_rate = input.kind == 'R' ? rate : input.rate_hz;
+      /* Passive AF waterfalls observe the producer's real PCM clock.
+       * Auto follows the source; fixed-rate taps accept only matching
+       * clocks. Neither path inserts a hidden resampler. */
+      if (input.kind == RR_UTILITY_AF_VIEW && !input.rate_auto &&
+          input.rate_hz != rate)
+         return FALSE;
+      target_rate = input.kind == 'R' ||
+         (input.kind == RR_UTILITY_AF_VIEW && input.rate_auto) ?
+         rate : input.rate_hz;
       slot = dst_slot;
    }
    if (!routing_pcm_clock_supported(target_rate) || (mic && rate != target_rate) ||
