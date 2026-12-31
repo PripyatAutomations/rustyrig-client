@@ -833,6 +833,8 @@ static void af_pan_move(spectrum_panel_t *p, double x, int width) {
  * the spectrogram. Overlay buttons remain separate siblings. */
 static GtkWidget *af_input_drawing(GtkWidget *input) {
    GtkWidget *drawing = g_object_get_data(G_OBJECT(input), "rr-af-drawing");
+   if(!drawing)
+      drawing=g_object_get_data(G_OBJECT(input),"rr-wf-drawing");
    return drawing ? drawing : input;
 }
 static gboolean af_motion(GtkWidget *widget, GdkEventMotion *event, gpointer data) {
@@ -923,6 +925,20 @@ static GtkWidget *af_input_new(GtkWidget *drawing, spectrum_panel_t *p) {
       GDK_POINTER_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
    g_object_set_data(G_OBJECT(input), "rr-af-drawing", drawing);
    gtk_container_add(GTK_CONTAINER(input), waterfall_gpu_surface(drawing,p,FALSE));
+   /* A GtkGLArea has its own native GdkWindow. In accelerated 3D mode
+    * it can receive pointer events before the outer event box, unlike
+    * the old Cairo-only drawing. Attach to both possible event targets.
+    * Returning TRUE for a handled right click prevents duplicate popups
+    * if the event propagates to the parent event box. */
+   gtk_widget_add_events(drawing,GDK_BUTTON_PRESS_MASK);
+   g_signal_connect(drawing,"button-press-event",G_CALLBACK(af_click),p);
+#ifdef RR_WATERFALL_GPU_GL
+   GtkWidget *gpu=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(gpu) {
+      gtk_widget_add_events(gpu,GDK_BUTTON_PRESS_MASK);
+      g_signal_connect(gpu,"button-press-event",G_CALLBACK(af_click),p);
+   }
+#endif
    g_signal_connect(input, "button-press-event", G_CALLBACK(af_click), p);
    g_signal_connect(input, "button-release-event", G_CALLBACK(af_release), p);
    g_signal_connect(input, "motion-notify-event", G_CALLBACK(af_motion), p);
