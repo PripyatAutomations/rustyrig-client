@@ -23,6 +23,13 @@ assert "rr_floating_panel_set_compact(" not in add
 assert "GtkWidget *handle = gtk_event_box_new()" not in add
 assert "rr_floating_panel_set_properties_callback(" in add
 
+# Switch faces stay compact and centered instead of stretching across the
+# entire control body; rocker labels remain inside the narrower face.
+switch_draw = section("static gboolean routing_switch_draw(", "static gboolean routing_switch_press(")
+assert "switch_round_rect(cr,left,8,width,32" in switch_draw
+assert 'const double width = rocker ? 48. : 42.;' in switch_draw
+assert "switch_round_rect(cr,29,10,42,28,14)" in switch_draw
+
 save = section("static void routing_compact_save(", "static char *routing_compact_field(")
 assert '"title"' in save and "control->title" in save
 restore = section("static void routing_compact_restore(", "static ",)
