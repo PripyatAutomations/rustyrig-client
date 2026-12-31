@@ -380,6 +380,8 @@ typedef struct {
    GtkWidget *hover_widget;
    double hover_x, hover_y;
    unsigned preferred_span_hz, palette_index, style, dimension;
+   unsigned perspective_angle, perspective_height;
+   char *perspective_angle_key, *perspective_height_key;
    char *dimension_setting_key;
    char *span_setting_key, *pan_setting_key;
    uint32_t max_hz, fft_rate_hz; /* useful band and actual FFT clock */
@@ -615,7 +617,6 @@ static void af_view_settings_load(spectrum_panel_t *p) {
    const char *identity = p->gain_setting_key + strlen("ui.waterfall.af.gain.");
    g_free(p->span_setting_key);
    g_free(p->pan_setting_key);
-   g_free(p->dimension_setting_key);
    p->span_setting_key = g_strdup_printf("ui.waterfall.af.span-hz.%s", identity);
    p->pan_setting_key = g_strdup_printf("ui.waterfall.af.pan-hz.%s", identity);
    char *saved = rrclient_database_setting_get(p->span_setting_key);
@@ -881,71 +882,88 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
    return af_context_menu(widget, event, data);
 }
 
-/* Perspective waterfall: age recedes into the screen while the vertical
- * relief comes from real FFT magnitude. Reuse the same ring buffer and
- * fractional-bin mapping as 2D; this is presentation only. */
+/* 3D perspective is a presentation of the same FFT history, not another
+ * signal-processing path. Each ribbon segment takes its own palette color
+ * from its measured frequency bin; a single max-per-row color obscures
+ * weak adjacent signals and looks nothing like an SDR relief display. */
 static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
                                 int width,int height) {
-   const int ncolumns=MIN(192,MAX(48,width/3));
-   const double left=MAX(8.,width*.015);
-   const double front_width=MAX(1.,width-left-width*.13);
-   const double depth_x=width*.11;
-   const double depth_y=height*.57;
-   const double floor_y=height-6.;
-   const double relief=height*.34;
-   const double bin_half_span=fabs(af_fractional_bin(p,1.,ncolumns)-
-                                   af_fractional_bin(p,0.,ncolumns))*.5;
+   const int columns=MIN(256,MAX(64,width/4));
+   const double lean[]={.055,.12,.20};
+   const double depth[]={.40,.57,.70};
+   const double reliefs[]={.23,.36,.49};
+   const double side=MAX(5.,width*.012);
+   const double skew=lean[MIN(p->perspective_angle,2)]*width;
+   const double depth_y=depth[MIN(p->perspective_angle,2)]*height;
+   const double front_width=MAX(1.,width-skew-side*2);
+   const double floor_y=height-5.;
+   const double relief=height*reliefs[MIN(p->perspective_height,2)];
+   const double half_bin=fabs(af_fractional_bin(p,1.,columns)-
+                              af_fractional_bin(p,0.,columns))*.5;
+   const unsigned palette=p->palette_index==AF_STEREO_PALETTE ?
+                          0:p->palette_index;
+   double values[257];
    cairo_save(cr);
    cairo_rectangle(cr,0,0,width,height);
    cairo_clip(cr);
    cairo_set_antialias(cr,CAIRO_ANTIALIAS_BEST);
-   /* Floor guides emphasize depth without obscuring weak signals. */
-   cairo_set_source_rgba(cr,.35,.62,.77,.17);
+   /* Receding frequency/time floor grid. */
+   cairo_set_source_rgba(cr,.42,.62,.75,.20);
    cairo_set_line_width(cr,1.);
-   for(int i=0;i<=4;i++) {
-      double age=i/4.;
-      double x=left+age*depth_x;
-      double y=floor_y-age*depth_y;
+   for(int i=0;i<=6;i++) {
+      const double d=i/6.;
+      const double x=side+d*skew, y=floor_y-d*depth_y;
       cairo_move_to(cr,x,y);
       cairo_line_to(cr,x+front_width,y);
    }
    for(int i=0;i<=8;i++) {
-      double x=left+front_width*i/8.;
+      const double x=side+front_width*i/8.;
       cairo_move_to(cr,x,floor_y);
-      cairo_line_to(cr,x+depth_x,floor_y-depth_y);
+      cairo_line_to(cr,x+skew,floor_y-depth_y);
    }
    cairo_stroke(cr);
-   /* Back-to-front ridge painter gives newer signals visual priority. */
+   /* Oldest first for painter-correct occlusion; newest ridge on top. */
    for(int age=(int)p->count-1;age>=0;age--) {
       const float *bins=p->rows[(p->head+HISTORY-1-age)%HISTORY];
-      const double depth=(double)age/MAX(1,HISTORY-1);
-      const double xoffset=left+depth*depth_x;
-      const double base=floor_y-depth*depth_y;
-      const double height_scale=relief*(1.-depth*.35);
-      double max_level=0.;
-      cairo_new_path(cr);
-      cairo_move_to(cr,xoffset,base);
-      for(int col=0;col<ncolumns;col++) {
-         const double u=(double)col/(ncolumns-1);
-         const double bin=af_fractional_bin(p,u*(ncolumns-1),ncolumns);
-         const double v=level(af_pixel_db(bins,bin,bin_half_span),
-                              p->display_gain_db);
-         max_level=MAX(max_level,v);
-         cairo_line_to(cr,xoffset+u*front_width,base-v*height_scale);
+      const double d=(double)age/MAX(1,HISTORY-1);
+      const double x0=side+d*skew;
+      const double baseline=floor_y-d*depth_y;
+      const double scale=relief*(1.-d*.38);
+      for(int i=0;i<=columns;i++) {
+         const double b=af_fractional_bin(p,(double)i*(columns-1)/columns,
+                                          columns);
+         values[i]=level(af_pixel_db(bins,b,half_bin),p->display_gain_db);
       }
-      cairo_line_to(cr,xoffset+front_width,base);
-      cairo_close_path(cr);
-      uint32_t pixel=palette_pixel(max_level,p->palette_index==AF_STEREO_PALETTE?
-                                    0:p->palette_index);
-      double red=((pixel>>16)&255)/255.;
-      double green=((pixel>>8)&255)/255.;
-      double blue=(pixel&255)/255.;
-      cairo_set_source_rgba(cr,red,green,blue,.16+.23*(1.-depth));
-      cairo_fill_preserve(cr);
-      cairo_set_source_rgba(cr,MIN(1.,red*.8+.24),
-                           MIN(1.,green*.8+.24),
-                           MIN(1.,blue*.8+.24),.60+.35*(1.-depth));
-      cairo_set_line_width(cr,age==0?1.6:1.0);
+      /* Thin filled segment walls retain per-frequency palette detail.
+       * Avoid per-pixel image allocation or filtering the FFT itself. */
+      for(int i=0;i<columns;i++) {
+         const double u0=(double)i/columns,u1=(double)(i+1)/columns;
+         const double x1=x0+u0*front_width,x2=x0+u1*front_width;
+         const double v0=values[i],v1=values[i+1];
+         const double v=MAX(v0,v1);
+         const uint32_t rgb=palette_pixel(v,palette);
+         const double r=((rgb>>16)&255)/255.;
+         const double g=((rgb>>8)&255)/255.;
+         const double b=(rgb&255)/255.;
+         cairo_new_path(cr);
+         cairo_move_to(cr,x1,baseline);
+         cairo_line_to(cr,x1,baseline-v0*scale);
+         cairo_line_to(cr,x2,baseline-v1*scale);
+         cairo_line_to(cr,x2,baseline);
+         cairo_close_path(cr);
+         cairo_set_source_rgba(cr,r,g,b,.24+.37*(1.-d));
+         cairo_fill(cr);
+      }
+      /* Draw crisp ridge highlights separately from the filled walls. */
+      cairo_new_path(cr);
+      for(int i=0;i<=columns;i++) {
+         const double x=x0+front_width*i/columns;
+         const double y=baseline-values[i]*scale;
+         if(!i)cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+      }
+      cairo_set_source_rgba(cr,.76,.92,1.,.30+.63*(1.-d));
+      cairo_set_line_width(cr,age==0?1.7:.8);
       cairo_stroke(cr);
    }
    cairo_restore(cr);
@@ -1274,6 +1292,9 @@ static void destroy_panel(gpointer data) {
    g_free(p->flow_setting_key);
    g_free(p->span_setting_key);
    g_free(p->pan_setting_key);
+   g_free(p->dimension_setting_key);
+   g_free(p->perspective_angle_key);
+   g_free(p->perspective_height_key);
    g_free(p->source_inventory);
 
    if (p->listening) {
@@ -1345,6 +1366,22 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                      &p->dimension,p->dimension_setting_key,
                      p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   if(p->dimension==1) {
+      GtkWidget *angle_item=gtk_menu_item_new_with_label("3D viewing angle");
+      const char *const angles[]={"Shallow","Standard","Deep"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle_item),
+         waterfall_menu(angles,G_N_ELEMENTS(angles),p->perspective_angle,
+                        &p->perspective_angle,p->perspective_angle_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle_item);
+      GtkWidget *height_item=gtk_menu_item_new_with_label("3D peak height");
+      const char *const heights[]={"Low","Normal","High"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(height_item),
+         waterfall_menu(heights,G_N_ELEMENTS(heights),p->perspective_height,
+                        &p->perspective_height,p->perspective_height_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),height_item);
+   }
    GtkWidget *style_item = gtk_menu_item_new_with_label("Display style");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(style_item),
                              waterfall_menu(af_styles, G_N_ELEMENTS(af_styles), p->style, &p->style, "waterfall.af.style", p->drawing, &p->fullscreen_drawing));
@@ -1636,6 +1673,10 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->gain_setting_key = af_gain_key(p);
    p->dimension_setting_key=waterfall_view_key(p->gain_setting_key,"af","dimension");
    p->dimension=waterfall_pref(p->dimension_setting_key,0,1);
+   p->perspective_angle_key=waterfall_view_key(p->gain_setting_key,"af","3d-angle");
+   p->perspective_height_key=waterfall_view_key(p->gain_setting_key,"af","3d-height");
+   p->perspective_angle=waterfall_pref(p->perspective_angle_key,1,2);
+   p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
    af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
    waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "af");
