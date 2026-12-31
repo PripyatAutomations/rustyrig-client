@@ -9463,8 +9463,10 @@ static void audio_message_codec_changed(GtkComboBox *combo,gpointer user) {
       gtk_combo_box_set_active_id(rate,"48000");
       gtk_combo_box_set_active_id(channels,"2");
    } else {
-      gtk_combo_box_set_active_id(rate,"16000");
-      gtk_combo_box_set_active_id(channels,"1");
+      const gboolean hq=GPOINTER_TO_INT(
+         g_object_get_data(G_OBJECT(combo),"message-hq"));
+      gtk_combo_box_set_active_id(rate,hq?"48000":"16000");
+      gtk_combo_box_set_active_id(channels,hq?"2":"1");
    }
 }
 static gboolean audio_slew_settings(rr_audio_route_addon_t *node) {
