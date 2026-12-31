@@ -18,6 +18,8 @@
 static unsigned fixture_generator_rate;
 static unsigned fixture_beep_rate;
 static unsigned fixture_switch_rate;
+static unsigned fixture_af_rate;
+static gboolean fixture_af_auto;
 static const char *fixture_modem_engine;
 static rr_local_modem_request_t fixture_last_modem_request;
 static unsigned fixture_modem_requests;
@@ -52,6 +54,12 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
 
 bool fixture_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    if(!out)return false;
+   if (slot == 5 && fixture_af_rate) {
+      *out=(rr_audio_utility_info_t){.active=true,
+         .kind=RR_UTILITY_AF_VIEW,.rate_hz=fixture_af_rate,
+         .rate_auto=fixture_af_auto,.route='M'};
+      return true;
+   }
    if (slot == 4 && fixture_switch_rate) {
       *out = (rr_audio_utility_info_t){.active = true, .kind = 'Z',
          .rate_hz = fixture_switch_rate, .route = 'M'};
@@ -70,6 +78,7 @@ bool fixture_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    return true;
 }
 unsigned fixture_utility_port_mask(char kind) {
+   if(kind==RR_UTILITY_AF_VIEW)return RR_UTILITY_IN_A|RR_UTILITY_IN_B;
    return rr_audio_utility_testgen(kind) ?
       RR_UTILITY_OUT_A | rr_audio_utility_generator_mask(kind) : 0;
 }
@@ -869,6 +878,27 @@ int main(int argc, char **argv) {
    graph_drag_utility_pcm_action = 0;
    graph_snapshot = before_pcm;
    g_free(patch);
+
+   /* AF waterfall is a passive input: Auto and a matching fixed
+    * clock are valid; a mismatched fixed clock must appear inactive. */
+   rr_audio_graph_snapshot_t *af_test=g_new0(rr_audio_graph_snapshot_t,1);
+   af_test->node_count=2;
+   g_strlcpy(af_test->nodes[0].id,"proc.utility.3",
+             sizeof(af_test->nodes[0].id));
+   g_strlcpy(af_test->nodes[1].id,"proc.utility.5",
+             sizeof(af_test->nodes[1].id));
+   af_test->nodes[0].rate_hz=af_test->nodes[0].downstream_rate_hz=48000;
+   af_test->nodes[1].rate_hz=16000;
+   fixture_beep_rate=48000;
+   fixture_af_rate=16000;
+   fixture_af_auto=TRUE;
+   assert(!routing_native_dsp_wire_rate_invalid(af_test,0,1,0));
+   fixture_af_auto=FALSE;
+   assert(routing_native_dsp_wire_rate_invalid(af_test,0,1,0));
+   fixture_af_rate=48000;
+   assert(!routing_native_dsp_wire_rate_invalid(af_test,0,1,0));
+   fixture_af_rate=fixture_beep_rate=0;
+   g_free(af_test);
 
    /* Reentrant initialization must not create a second panel or event hooks. */
    GtkWidget *first_panel = routing_window;
