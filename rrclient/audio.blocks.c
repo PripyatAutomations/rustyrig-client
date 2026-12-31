@@ -4312,21 +4312,36 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
           * viewer can recover from a lower-rate-only connection. */
          for(unsigned lane=0;lane<2;lane++) {
             if(!(lane ? right : left))continue;
-            const gint selected=g_atomic_int_get(&u->af_auto_packet_rate[lane]);
-            const gint last_high=g_atomic_int_get(&u->af_auto_last_high_sec[lane]);
-            const gboolean eligible=!selected || packet_rate>=selected ||
-                                    now_sec-last_high>3;
+            /* Multiple PCM producer threads can publish the native and
+             * compatibility clocks concurrently. A read-then-set could
+             * demote a newly promoted clock and repeatedly reset FFT history.
+             * Use CAS for transitions; only selected-rate packets reach FFT. */
+            gboolean eligible=FALSE;
+            for(unsigned attempt=0;attempt<4;attempt++) {
+               const gint selected=g_atomic_int_get(&u->af_auto_packet_rate[lane]);
+               const gint last=g_atomic_int_get(&u->af_auto_last_high_sec[lane]);
+               if(selected==packet_rate) {
+                  eligible=TRUE;
+                  break;
+               }
+               if(selected && packet_rate<selected && now_sec-last<=3)
+                  break;
+               if(g_atomic_int_compare_and_exchange(
+                     &u->af_auto_packet_rate[lane],selected,packet_rate)) {
+                  eligible=TRUE;
+                  Log(LOG_INFO,"audio.graph.rate",
+                      "AF Waterfall %u %s Auto selected %u Hz PCM from %s (previous %u Hz)",
+                      slot,lane?"R":"L",(unsigned)packet_rate,source,
+                      (unsigned)MAX(selected,0));
+                  break;
+               }
+            }
+            eligible=eligible &&
+               g_atomic_int_get(&u->af_auto_packet_rate[lane])==packet_rate;
             if(lane)feed_right=eligible;
             else feed_left=eligible;
-            if(eligible) {
-               if(packet_rate!=selected) {
-                  g_atomic_int_set(&u->af_auto_packet_rate[lane],packet_rate);
-                  Log(LOG_INFO,"audio.graph.rate",
-                      "AF Waterfall %u %s Auto selected %u Hz PCM from %s",
-                      slot,lane?"R":"L",(unsigned)packet_rate,source);
-               }
+            if(eligible)
                g_atomic_int_set(&u->af_auto_last_high_sec[lane],now_sec);
-            }
          }
          if(!feed_left && !feed_right)continue;
       } else if (format->sample_rate_hz!=u->info.rate_hz)
@@ -4967,7 +4982,7 @@ void rr_audio_utility_init(void) {
       float rate = saved_rate ? (float)g_ascii_strtod(saved_rate, NULL) : 16000.f;
       if ((kind[0] == 'R' && (!saved_rate || !strcmp(saved_rate, "auto"))) ||
            ((strchr("FGSLVCYlbh",kind[0]) || kind[0]=='Z' ||
-              strchr("MTEPJ",kind[0])) &&
+              kind[0]==RR_UTILITY_AF_VIEW || strchr("MTEPJ",kind[0])) &&
              saved_rate && !strcmp(saved_rate,"auto"))) {
          rate = 0.f;
       }
