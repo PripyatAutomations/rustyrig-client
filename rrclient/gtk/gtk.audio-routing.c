@@ -10740,6 +10740,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    char local_dsp_titles[RR_AUDIO_GRAPH_MAX_NODES][64] = {{0}};
    /* A local receiver's wire identity differs from its remote provenance. */
    char remote_rx_titles[RR_AUDIO_GRAPH_MAX_NODES][128] = {{0}};
+   char route_group_ids[RR_AUDIO_GRAPH_MAX_NODES][64] = {{0}};
 
    for (guint i = 0; i < g->node_count; i++) {
       const rr_ag_view_node_t *n = &g->nodes[i];
@@ -10977,6 +10978,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                      g_str_has_suffix(n->id, ".transport.hq"))),
                                .fwdsp = (n->type == RR_AG_SINK && !strcmp(n->id, "local.dsp0.speaker.hq")) || g_str_has_prefix(n->id, "proc.lv2.")};
       if (routing_switch_outlet(n->id, NULL, NULL)) {
+         /* N1..N8 are separate graph nodes painted on the same parent
+          * switch face. Tell the shared renderer that they are sibling
+          * sockets so their independent cables receive separate aisles. */
+         routing_visual_id(n->id, route_group_ids[i]);
+         nodes[i].route_group = route_group_ids[i];
          nodes[i].ports = routing_switch_outlet_port(n->id, &nodes[i].port_count);
          nodes[i].ports_only = TRUE;
          nodes[i].stereo_pins = FALSE;
