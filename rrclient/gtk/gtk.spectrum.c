@@ -1019,6 +1019,14 @@ static unsigned waterfall_3d_row_stride(unsigned quality) {
 static unsigned waterfall_3d_drawn_rows(unsigned visible,unsigned stride) {
    return (visible+stride-1)/stride;
 }
+/* Time geometry uses a fixed pitch even with only a few received rows.
+ * When enlarged, the extra projected depth exposes additional samples. */
+static unsigned waterfall_3d_visible_rows(unsigned count,unsigned limit,
+                                           double projected_depth) {
+   const unsigned fit=MAX(1,(unsigned)ceil(MAX(1.,projected_depth)/
+                                       WATERFALL_3D_ROW_PX));
+   return MIN(MIN(count,limit),fit);
+}
 /* 3D perspective is a presentation of the same FFT history, not another
  * signal-processing path. Each ribbon segment takes its own palette color
  * from its measured frequency bin; a single max-per-row color obscures
@@ -1027,8 +1035,11 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
                                 int width,int height) {
    const int columns=(int)waterfall_3d_columns(width,waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
    const unsigned stride=waterfall_3d_row_stride(waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
-   const unsigned max_rows[]={16,32,HISTORY};
-   const unsigned visible=MIN(p->count,max_rows[MIN(p->perspective_depth,2)]);
+   const unsigned max_rows[]={48,160,HISTORY};
+   const double depth_ratios[]={.40,.57,.70};
+   const double projected_depth=height*depth_ratios[MIN(p->perspective_angle,2)];
+   const unsigned visible=waterfall_3d_visible_rows(p->count,
+               max_rows[MIN(p->perspective_depth,2)],projected_depth);
    const unsigned ridges=waterfall_3d_drawn_rows(visible,stride);
    const double lean[]={.055,.12,.20};
    const double depth[]={.40,.57,.70};
@@ -1067,7 +1078,7 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
    for(int ridge=(int)ridges-1;ridge>=0;ridge--) {
       const unsigned age=(unsigned)ridge*stride;
       const float *bins=p->rows[(p->head+HISTORY-1-age)%HISTORY];
-      const double d=(double)ridge/MAX(1,ridges-1);
+      const double d=MIN(1.,age*WATERFALL_3D_ROW_PX/MAX(1.,depth_y));
       const double x0=side+d*skew;
       const double baseline=floor_y-d*depth_y;
       const double scale=relief*(1.-d*.38);
@@ -2522,9 +2533,11 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
                                 double low,double high,int width,int height) {
    const unsigned columns=waterfall_3d_columns(width,waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
    const unsigned stride=waterfall_3d_row_stride(waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
-   const unsigned max_rows[]={8,16,32};
-   const unsigned depth=MIN(MIN(p->count,G_N_ELEMENTS(p->rows)),
-                            max_rows[MIN(p->perspective_depth,2)]);
+   const unsigned max_rows[]={32,128,RF_HISTORY};
+   const double depth_ratios[]={.40,.57,.70};
+   const double projected_depth=height*depth_ratios[MIN(p->perspective_angle,2)];
+   const unsigned depth=waterfall_3d_visible_rows(p->count,
+              max_rows[MIN(p->perspective_depth,2)],projected_depth);
    const unsigned ridges=waterfall_3d_drawn_rows(depth,stride);
    const double lean[]={.055,.12,.20};
    const double slopes[]={.40,.57,.70};
@@ -2558,7 +2571,7 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
       const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
                             G_N_ELEMENTS(p->rows);
       const rr_bridge_spectrum_row *row=&p->rows[index];
-      const double fraction=(double)ridge/MAX(1,ridges-1);
+      const double fraction=MIN(1.,age*WATERFALL_3D_ROW_PX/MAX(1.,retreat));
       const double x0=side+skew*fraction;
       const double baseline=floor_y-retreat*fraction;
       const double scale=amplitude*(1.-fraction*.38);
@@ -2714,8 +2727,11 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       source.rf=p;
       rf_view_bounds(p,row,&source.low,&source.high);
       const unsigned quality=waterfall_3d_quality(p->perspective_quality,&p->auto_quality);
-      const unsigned maximum[]={8,16,32};
-      const unsigned visible=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      const unsigned maximum[]={32,128,RF_HISTORY};
+      const double ratios[]={.40,.57,.70};
+      const double projected_depth=geom.plot_height*ratios[MIN(p->perspective_angle,2)];
+      const unsigned visible=waterfall_3d_visible_rows(p->count,
+                   maximum[MIN(p->perspective_depth,2)],projected_depth);
       scene.row_step=waterfall_3d_row_stride(quality);
       scene.rows=waterfall_3d_drawn_rows(visible,scene.row_step);
       scene.columns=waterfall_3d_columns(geom.width,quality);
@@ -2732,8 +2748,11 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       const unsigned columns=waterfall_3d_columns(geom.width,quality);
       source.half_bin=fabs(af_fractional_bin(p,1.,columns)-
                            af_fractional_bin(p,0.,columns))*.5;
-      const unsigned maximum[]={16,32,HISTORY};
-      const unsigned visible=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      const unsigned maximum[]={48,160,HISTORY};
+      const double ratios[]={.40,.57,.70};
+      const double projected_depth=geom.plot_height*ratios[MIN(p->perspective_angle,2)];
+      const unsigned visible=waterfall_3d_visible_rows(p->count,
+                   maximum[MIN(p->perspective_depth,2)],projected_depth);
       scene.row_step=waterfall_3d_row_stride(quality);
       scene.rows=waterfall_3d_drawn_rows(visible,scene.row_step);
       scene.columns=columns;
