@@ -274,7 +274,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
           * converter, often creating unnecessary 16k->HQ->16k loops.
           * Zero means negotiate from the source, not an unknown output. */
          p->rate_hz = p->signal == RR_UTILITY_PCM
-                        ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)
+                        ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_RECORDER ||
+                                          (u->info.kind == RR_UTILITY_AF_VIEW && u->info.rate_auto))
                              ? 0 : u->info.rate_hz)
                         : 0;
          if (rr_audio_utility_testgen(u->info.kind) && pins[i].bit >= RR_UTILITY_GENERATOR_LEVEL) {
@@ -4698,7 +4699,14 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       /* Mixers and the explicit resampler accept source-native PCM;
        * only their outputs are fixed to the block clock. Inline DSP has
        * matching input/output clocks and must not silently resample. */
-      if (u->info.kind != RR_UTILITY_AF_VIEW && u->info.kind != RR_UTILITY_RECORDER) {
+      if (u->info.kind == RR_UTILITY_AF_VIEW) {
+         /* Auto is a rate-agnostic passive PCM sink, not the 16 kHz
+          * default inherited from graph node creation. Fixed mode
+          * advertises its actual input constraint. Never synthesize an
+          * output clock for a visualization-only block. */
+         rr_audio_graph_set_pcm_rates(graph, id,
+                                      u->info.rate_auto ? 0u : u->info.rate_hz, 0u);
+      } else if (u->info.kind != RR_UTILITY_RECORDER) {
          guint32 input_rate = u->mixer || u->info.kind == 'N' ||
                               rr_audio_utility_testgen(u->info.kind) ? 0 : u->info.rate_hz;
          rr_audio_graph_set_pcm_rates(graph, id, input_rate, u->info.rate_hz);
