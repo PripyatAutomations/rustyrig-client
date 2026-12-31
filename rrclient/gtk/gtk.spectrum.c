@@ -60,7 +60,15 @@ static GtkWidget *waterfall_drawing_new(void) {
 static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,gpointer unused);
 static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
    const char *disabled=g_getenv("RR_WATERFALL_SOFTWARE");
-   if(disabled && !strcmp(disabled,"1"))return drawing;
+   if(disabled && !strcmp(disabled,"1")) {
+      static gboolean logged=FALSE;
+      if(!logged) {
+         Log(LOG_INFO,"gtk.waterfall",
+             "Waterfalls: CPU/Cairo rendering (RR_WATERFALL_SOFTWARE=1)");
+         logged=TRUE;
+      }
+      return drawing;
+   }
    GtkWidget *surface=gtk_overlay_new();
    GtkWidget *gpu=gtk_gl_area_new();
    gtk_gl_area_set_required_version(GTK_GL_AREA(gpu),3,2);
@@ -76,6 +84,12 @@ static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean 
    gtk_widget_set_halign(drawing,GTK_ALIGN_FILL);
    gtk_widget_set_valign(drawing,GTK_ALIGN_FILL);
    gtk_overlay_add_overlay(GTK_OVERLAY(surface),drawing);
+   static gboolean gpu_candidate_logged=FALSE;
+   if(!gpu_candidate_logged) {
+      Log(LOG_INFO,"gtk.waterfall",
+          "Waterfalls: OpenGL enabled; hardware renderer check pending");
+      gpu_candidate_logged=TRUE;
+   }
    rr_wf_gl_state_t *state=g_new0(rr_wf_gl_state_t,1);
    g_object_set_data_full(G_OBJECT(gpu),"rr-wf-gl-state",state,rr_wf_gl_state_free);
    g_object_set_data(G_OBJECT(gpu),"rr-wf-owner",owner);
@@ -102,6 +116,12 @@ static void waterfall_gpu_queue(GtkWidget *drawing) {
 #else
 static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
    (void)owner;(void)rf;
+   static gboolean logged=FALSE;
+   if(!logged) {
+      Log(LOG_INFO,"gtk.waterfall",
+          "Waterfalls: CPU/Cairo rendering (OpenGL not compiled in)");
+      logged=TRUE;
+   }
    return drawing;
 }
 static gboolean waterfall_gpu_active(GtkWidget *drawing) {
@@ -112,6 +132,46 @@ static void waterfall_gpu_queue(GtkWidget *drawing) {
 }
 #endif
 
+/* One shared preference, not a per-FFT processing option. Disabled by
+ * default to preserve the existing Cairo 3D perspective fallback. */
+#define WATERFALL_REQUIRE_GPU_KEY "ui.waterfall.3d-require-gpu"
+static gint waterfall_require_gpu_for_3d=-1;
+static gboolean waterfall_3d_requires_gpu(void) {
+   if(waterfall_require_gpu_for_3d<0) {
+      char *saved=rrclient_database_setting_get(WATERFALL_REQUIRE_GPU_KEY);
+      waterfall_require_gpu_for_3d=saved && !strcmp(saved,"1");
+      g_free(saved);
+   }
+   return waterfall_require_gpu_for_3d!=0;
+}
+static gboolean waterfall_perspective_enabled(unsigned dimension,unsigned flow,
+                                              GtkWidget *drawing) {
+   return dimension==1 && (!waterfall_3d_requires_gpu() ||
+                          (flow==0 && waterfall_gpu_active(drawing)));
+}
+static void waterfall_require_gpu_toggled(GtkCheckMenuItem *item,gpointer unused) {
+   (void)unused;
+   waterfall_require_gpu_for_3d=gtk_check_menu_item_get_active(item);
+   rrclient_database_setting_set(WATERFALL_REQUIRE_GPU_KEY,
+                                  waterfall_require_gpu_for_3d?"1":"0");
+   Log(LOG_INFO,"gtk.waterfall",
+       "3D waterfall hardware-only policy: %s",
+       waterfall_require_gpu_for_3d?"enabled":"disabled (Cairo allowed)");
+   /* Repaint the local/fullscreen viewers without changing stored 3D mode.
+    * An unavailable GPU shows the normal 2D waterfall instead. */
+   /* Refresh via the standard waterfall stream redraws. */
+}
+static GtkWidget *waterfall_gpu_policy_menu(void) {
+   GtkWidget *item=gtk_check_menu_item_new_with_label(
+      "Disable 3D when GPU unavailable");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item),
+                                   waterfall_3d_requires_gpu());
+   gtk_widget_set_tooltip_text(item,
+      "When enabled, use 2D instead of CPU-rendered 3D if OpenGL cannot run.");
+   g_signal_connect(item,"toggled",
+       G_CALLBACK(waterfall_require_gpu_toggled),NULL);
+   return item;
+}
 static char *waterfall_safe_field(const char *value) {
    GString *out = g_string_sized_new(48);
    for (const unsigned char *p = (const unsigned char *)(value ? value : ""); *p && out->len < 96; p++) {
@@ -1143,15 +1203,16 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    if (width < 8 || height < 8) {
       return FALSE;
    }
-   const gboolean gpu=p->dimension==1 && p->flow==0 &&
-      waterfall_gpu_active(widget);
+   const gboolean gpu=waterfall_perspective_enabled(p->dimension,p->flow,
+                      widget) && p->flow==0 && waterfall_gpu_active(widget);
    if(!gpu) {
       cairo_set_source_rgb(cr, 0.05, 0.085, 0.13);
       cairo_paint(cr);
    }
    spectrum_geometry_begin(cr, &g);
    int mode = (int)p->style;
-   const bool three_d=p->dimension==1;
+   const bool three_d=waterfall_perspective_enabled(p->dimension,
+                                                     p->flow,widget);
    bool bars = !three_d && (mode == 3 || mode == 4);
    bool trace = !three_d && (mode == 0 || mode == 1 || bars);
    bool waterfall = !three_d && (mode == 0 || mode == 2 || mode == 4);
@@ -1544,6 +1605,7 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                      &p->dimension,p->dimension_setting_key,
                      p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_gpu_policy_menu());
    /* Keep 3D settings discoverable even in 2D mode. The parent items
     * remain visible but insensitive until perspective rendering is selected. */
    {
@@ -2793,8 +2855,8 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    rf_strip_t *p = data;
    const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
    int w = g.width, h = g.height;
-   const gboolean gpu=p->dimension==1 && p->flow==0 &&
-      waterfall_gpu_active(widget);
+   const gboolean gpu=waterfall_perspective_enabled(p->dimension,p->flow,
+                      widget) && p->flow==0 && waterfall_gpu_active(widget);
    if(!gpu) {
       cairo_set_source_rgb(cr, .06, .08, .11);
       cairo_paint(cr);
@@ -2819,7 +2881,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    double view_low, view_high;
    rf_view_bounds(p, latest, &view_low, &view_high);
    spectrum_geometry_begin(cr, &g);
-   if(p->dimension==1) {
+   if(waterfall_perspective_enabled(p->dimension,p->flow,widget)) {
       if(!gpu)rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
    } else {
    /* Build one tightly packed ARGB32 image; avoid thousands of Cairo state changes/fills on the audio client's GTK main thread. */
@@ -2916,7 +2978,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    }
 
    cairo_restore(cr);
-   if(p->dimension==1 && !gpu &&
+   if(waterfall_perspective_enabled(p->dimension,p->flow,widget) && !gpu &&
       waterfall_3d_quality_sample(p->perspective_quality,&p->auto_quality,
                                   g_get_monotonic_time()-draw_started_us))
       waterfall_gpu_queue(widget);
@@ -3339,6 +3401,7 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                      &p->dimension,p->dimension_setting_key,
                      p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_gpu_policy_menu());
    /* Keep 3D settings discoverable even in 2D mode. The parent items
     * remain visible but insensitive until perspective rendering is selected. */
    {
