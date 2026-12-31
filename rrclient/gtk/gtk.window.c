@@ -9,6 +9,7 @@
 #include <rrclient/rooms.h>
 #include "gtk.note.h"
 #include "gtk.window.h"
+#include "gtk.spectrum.h"
 #include "gtk.profile.h"
 #include "gtk.resource-meter.h"
 #include "gtk.core.h"
@@ -47,6 +48,51 @@
 #include <time.h>
 
 extern GtkWidget *main_window, *main_notebook, *rr_main_toolbar, *status_tab, *log_tab, *host_log_tab;
+/* A small extension to the existing Debug menu, rather than an additional
+ * diagnostics dialog. The renderer functions report to the normal Log tab. */
+static void rr_debug_gl_stats_activate(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   rr_gtk_waterfall_gl_stats();
+}
+static void rr_debug_gl_reinit_activate(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   rr_gtk_waterfall_gl_reinitialize();
+}
+static GtkWidget *rr_debug_gl_menu_new(void) {
+   GtkWidget *menu=gtk_menu_new();
+   GtkWidget *retry=gtk_menu_item_new_with_label("Re-Initialize OpenGL");
+   GtkWidget *stats=gtk_menu_item_new_with_label("OpenGL Stats (Log tab)");
+   g_signal_connect(retry,"activate",G_CALLBACK(rr_debug_gl_reinit_activate),NULL);
+   g_signal_connect(stats,"activate",G_CALLBACK(rr_debug_gl_stats_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),retry);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),stats);
+   gtk_widget_show_all(menu);
+   return menu;
+}
+static GtkWidget *rr_debug_menu_with_gl(void) {
+   GtkWidget *gtk_debug_menu_button_new(void);
+   GtkWidget *button=gtk_debug_menu_button_new();
+   if(GTK_IS_MENU_BUTTON(button)) {
+      GtkWidget *menu=gtk_menu_button_get_popup(GTK_MENU_BUTTON(button));
+      if(GTK_IS_MENU(menu)) {
+         GtkWidget *section=gtk_menu_item_new_with_label("OpenGL");
+         gtk_menu_item_set_submenu(GTK_MENU_ITEM(section),rr_debug_gl_menu_new());
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),section);
+         gtk_widget_show_all(section);
+         return button;
+      }
+   }
+   /* A non-GtkMenuButton Debug implementation cannot be extended. Keep
+    * diagnostics accessible without replacing its existing actions. */
+   GtkWidget *fallback=gtk_menu_button_new();
+   gtk_button_set_label(GTK_BUTTON(fallback),"OpenGL");
+   gtk_menu_button_set_popup(GTK_MENU_BUTTON(fallback),rr_debug_gl_menu_new());
+   if(rr_main_toolbar)
+      gtk_box_pack_start(GTK_BOX(rr_main_toolbar),fallback,FALSE,FALSE,0);
+   gtk_widget_show(fallback);
+   return button;
+}
 extern time_t now;
 extern GtkWidget *admin_tab, *config_tab, *chat_entry;
 extern GtkWidget *init_admin_tab(void);
@@ -2639,8 +2685,7 @@ bool gui_init(void) {
    gtk_box_pack_end(GTK_BOX(toolbar_right), quit_button, FALSE, FALSE, 0);
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
-   extern GtkWidget *gtk_debug_menu_button_new(void);
-   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), gtk_debug_menu_button_new(), FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), rr_debug_menu_with_gl(), FALSE, FALSE, 0);
 
    // Shared serial console page, with top-aligned endpoint subtabs.
    extern GtkWidget *init_terminal_tab(void);
