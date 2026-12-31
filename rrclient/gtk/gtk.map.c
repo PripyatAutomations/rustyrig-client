@@ -5823,7 +5823,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             }
             if (!strcmp(previous, call) && when >= old_when && when - old_when <= 7200 && fabs(lon - old_lon) < 180. && fabs(lat - old_lat) < 20.) {
                map_great_circle_stroke(v,cr,w,h,old_lat,old_lon,lat,lon,0.,
-                                     NULL,NULL);
+                                     NULL,NULL,NULL);
             }
             g_strlcpy(previous, call, sizeof(previous));
             old_lon = lon;
@@ -6401,12 +6401,13 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             cairo_set_line_width(cr,MAX(.25,v->spot_line_width));
             MapPathPoint anchors[2]={{0}};
             double path_length=0.;
+            GArray *current_path_segments=g_array_new(FALSE,FALSE,sizeof(MapPathSegment));
             for(int tile=-2;tile<=2;tile++) {
                const double shift=tile*period;
                map_great_circle_stroke(v,cr,w,h,
                   sources[k].lat,sources[k].lon,lat,lon,shift,
                   tile==0?anchors:NULL,tile==0?&path_length:NULL,
-                  tile==0?path_segments:NULL);
+                  tile==0?current_path_segments:NULL);
             }
             /* Prefer the least obstructed END of the curved path, keeping
              * captions off receiver pins, decode spots and prior captions.
@@ -6512,6 +6513,10 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                   g_array_append_val(caption_boxes,best);
                }
             }
+            if(current_path_segments->len)
+               g_array_append_vals(path_segments,current_path_segments->data,
+                                   current_path_segments->len);
+            g_array_unref(current_path_segments);
             if(period>0.) {
                MapPathPoint endpoint={x1,y1};
                g_array_append_val(spot_positions,endpoint);
