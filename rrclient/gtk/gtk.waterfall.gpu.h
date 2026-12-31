@@ -126,6 +126,17 @@ static rr_wf_gl_vertex_t rr_wf_gl_scene_vertex(const rr_wf_gl_scene_t *scene,
    }
    return rr_wf_gl_vertex(x,y,r,g,b,a,w,h);
 }
+/* Apply signal height after orienting the time/frequency plane. */
+static rr_wf_gl_vertex_t rr_wf_gl_peak_vertex(const rr_wf_gl_scene_t *scene,
+      double x,double base,double peak,double amplitude,
+      double r,double g,double b,double a,double w,double h) {
+   if(scene->horizontal) {
+      const double time=scene->reverse_time?base:scene->plot_height-base;
+      return rr_wf_gl_vertex(time,h-x-peak,r,g,b,a,w,h);
+   }
+   const double y=scene->reverse_time ? amplitude+scene->plot_height-base-peak : base-peak;
+   return rr_wf_gl_vertex(x,y,r,g,b,a,w,h);
+}
 static void rr_wf_gl_upload(rr_wf_gl_state_t *s,
                             const rr_wf_gl_vertex_t *v,unsigned count,
                             GLenum primitive) {
@@ -204,9 +215,9 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
          const double b=CLAMP((pixel&255)/255.*light,0.,1.);
          const double x=x0+span_width*i/columns;
          vertices[2*i]=rr_wf_gl_scene_vertex(scene,x,base,r,g,b,.27+.48*(1.-d),w,h);
-         vertices[2*i+1]=rr_wf_gl_scene_vertex(scene,x,base-v*amplitude_now,
+         vertices[2*i+1]=rr_wf_gl_peak_vertex(scene,x,base,v*amplitude_now,amplitude,
                                         r,g,b,.27+.48*(1.-d),w,h);
-         ridge[i]=rr_wf_gl_scene_vertex(scene,x,base-v*amplitude_now,
+         ridge[i]=rr_wf_gl_peak_vertex(scene,x,base,v*amplitude_now,amplitude,
               age==0?.95:.76,age==0?.98:.92,1.,age==0?1.:.24+.58*(1.-d),w,h);
       }
       rr_wf_gl_upload(state,vertices,2*(columns+1),GL_TRIANGLE_STRIP);
