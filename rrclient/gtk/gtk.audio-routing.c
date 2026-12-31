@@ -12696,13 +12696,109 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
  * and START requests that could race a running graph. */
 /* All existing modem parameters are resolved by its registered provider.
  * Add Modem retains its separate creation wizard; edits use the common UI. */
+/* The provider schema is authoritative, but its generic string editor
+ * cannot describe the legal decoder modes. Use the same descriptor-backed
+ * selectors as Add Modem, and commit one atomic core reconfiguration. */
+static void routing_modem_edit_dialog(unsigned slot) {
+   rr_local_modem_entry_t current={0};
+   if(!slot || slot>RR_LOCAL_MODEM_MAX ||
+      !rr_local_modem_get(slot,&current) || !current.running)return;
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("Modem Properties",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),10);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),
+                      grid,FALSE,FALSE,0);
+   GtkWidget *engine=gtk_combo_box_text_new();
+   for(size_t i=0;i<rr_local_modem_registry_count();i++) {
+      rr_local_modem_worker_t worker={0};
+      if(!rr_local_modem_registry_at(i,&worker))continue;
+      const rr_modem_ui_descriptor_t *desc=rr_modem_ui_find(worker.engine);
+      gchar *label=g_strdup_printf("%s%s",
+         desc?desc->display_name:worker.engine,
+         worker.available?"":" [not installed]");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(engine),worker.engine,label);
+      g_free(label);
+   }
+   GtkWidget *mode=gtk_combo_box_text_new();
+   GtkWidget *value=gtk_spin_button_new_with_range(0,5000,1);
+   GtkWidget *choices=gtk_combo_box_text_new();
+   GtkWidget *value_box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+   gtk_box_pack_start(GTK_BOX(value_box),value,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(value_box),choices,FALSE,FALSE,0);
+   GtkWidget *mode_label=gtk_label_new("Mode");
+   GtkWidget *value_label=gtk_label_new("Parameter");
+   GtkWidget *labels[]={gtk_label_new("Decoder"),mode_label,value_label};
+   GtkWidget *fields[]={engine,mode,value_box};
+   for(unsigned i=0;i<G_N_ELEMENTS(fields);i++) {
+      gtk_widget_set_halign(labels[i],GTK_ALIGN_END);
+      gtk_grid_attach(GTK_GRID(grid),labels[i],0,i,1,1);
+      gtk_grid_attach(GTK_GRID(grid),fields[i],1,i,1,1);
+   }
+   GtkWidget *status=gtk_label_new("Existing PCM wiring is preserved; incompatible decoder clocks are rejected.");
+   gtk_label_set_line_wrap(GTK_LABEL(status),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(status),48);
+   gtk_label_set_xalign(GTK_LABEL(status),0.);
+   gtk_grid_attach(GTK_GRID(grid),status,0,3,2,1);
+   g_object_set_data(G_OBJECT(engine),"rr-mode",mode);
+   g_object_set_data(G_OBJECT(engine),"rr-value",value);
+   g_object_set_data(G_OBJECT(engine),"rr-value-choices",choices);
+   g_object_set_data(G_OBJECT(engine),"rr-mode-label",mode_label);
+   g_object_set_data(G_OBJECT(engine),"rr-value-label",value_label);
+   g_signal_connect(engine,"changed",G_CALLBACK(routing_modem_engine_changed),NULL);
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(engine),current.engine)) {
+      gtk_widget_destroy(dlg);
+      return;
+   }
+   const rr_modem_ui_descriptor_t *desc=rr_modem_ui_find(current.engine);
+   if(desc) {
+      const char *saved_mode=current.option[0]?current.option:
+                              !strcmp(desc->modes,"auto")?"auto":
+                              rr_modem_ui_default_mode(desc);
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(mode),saved_mode);
+      if(rr_modem_ui_has_value_choices(desc)) {
+         gchar *value_id=g_strdup_printf("%u",current.value);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(choices),value_id);
+         g_free(value_id);
+      } else gtk_spin_button_set_value(GTK_SPIN_BUTTON(value),current.value);
+   }
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dlg)));
+   /* Reapply descriptor visibility after show_all. */
+   gtk_widget_set_visible(mode,desc && rr_modem_ui_has_mode_choice(desc));
+   gtk_widget_set_visible(mode_label,desc && rr_modem_ui_has_mode_choice(desc));
+   gtk_widget_set_visible(value_label,rr_modem_ui_has_parameter(desc));
+   gtk_widget_set_visible(value,rr_modem_ui_has_parameter(desc) &&
+                                !rr_modem_ui_has_value_choices(desc));
+   gtk_widget_set_visible(choices,rr_modem_ui_has_value_choices(desc));
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg),graph_canvas)==GTK_RESPONSE_ACCEPT) {
+      const char *type=gtk_combo_box_get_active_id(GTK_COMBO_BOX(engine));
+      const rr_modem_ui_descriptor_t *selected=rr_modem_ui_find(type);
+      const char *chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
+      const char *worker_mode=selected && !strcmp(selected->modes,"auto")?
+         rr_modem_ui_default_mode(selected):chosen;
+      unsigned parameter=0;
+      if(rr_modem_ui_has_parameter(selected)) {
+         const char *choice=rr_modem_ui_has_value_choices(selected)?
+            gtk_combo_box_get_active_id(GTK_COMBO_BOX(choices)):NULL;
+         parameter=choice?(unsigned)g_ascii_strtoull(choice,NULL,10):
+            (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value));
+      }
+      if(selected && worker_mode &&
+         rr_modem_ui_mode_supported(selected,worker_mode) &&
+         rr_modem_ui_value_allowed(selected,parameter))
+         (void)rr_local_modem_configure(slot,type,worker_mode,parameter);
+   }
+   gtk_widget_destroy(dlg);
+}
 static void routing_modem_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    unsigned slot=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"modem-slot"));
-   if(slot<1 || slot>RR_LOCAL_MODEM_MAX) return;
-   gchar *id=g_strdup_printf("modem%u",slot);
-   if(id) gtk_block_properties_dialog(id,graph_canvas);
-   g_free(id);
+   routing_modem_edit_dialog(slot);
 }
 
 static void routing_modem_send_text(GtkMenuItem *item, gpointer unused) {
@@ -17323,6 +17419,11 @@ static void routing_open_block_properties(const char *id) {
       g_object_set_data_full(G_OBJECT(proxy), "routing-block-id", g_strdup(id), g_free);
       routing_block_action(GTK_MENU_ITEM(proxy), NULL);
       gtk_widget_destroy(proxy);
+      return;
+   }
+   unsigned modem_slot=0;
+   if(rr_local_modem_property_slot(id,&modem_slot)) {
+      routing_modem_edit_dialog(modem_slot);
       return;
    }
    char *stable_id = g_strdup(id);
