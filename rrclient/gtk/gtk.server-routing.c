@@ -311,7 +311,7 @@ static gboolean server_selector_online(const char *profile);
  * from saved wiring or an untrusted resource catalog. */
 typedef struct {
    guint8 led; /* 1 connected, 2 connecting, 3 disconnected, 4 unwired */
-   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch, 5 PCM route unwired */
+   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch, 5 PCM route unwired, 6 invalid, 7 dual-lane pending */
    gint64 observed_us;
 } audio_remote_trunk_state_t;
 static GHashTable *audio_remote_trunk_states;
@@ -387,7 +387,8 @@ static gboolean audio_remote_trunk_status_observe(const char *batch) {
           !strcmp(comma,"compatible")?3u:
           !strcmp(comma,"mismatch")?4u:
           !strcmp(comma,"unwired")?5u:
-          !strcmp(comma,"invalid")?6u:0u):0u;
+          !strcmp(comma,"invalid")?6u:
+          !strcmp(comma,"dual-pending")?7u:0u):0u;
       state->observed_us=g_get_monotonic_time();
       g_hash_table_replace(audio_remote_trunk_states,g_strdup(entries[i]),state);
       any=TRUE;
@@ -5261,7 +5262,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
             " · audio unverified":peer_state->audio==4?
             " · CODEC MISMATCH":peer_state->audio==6?
             " · INVALID PEER AUDIO PROFILE":peer_state->audio==5?
-            " · PCM route unwired (local or peer)":peer_state->audio==3?
+            " · PCM route unwired (local or peer)":peer_state->audio==7?
+            " · LQ/HQ configured; dual-lane negotiation not available":peer_state->audio==3?
             " · codec and wiring agreed; media inactive":
             " · audio negotiation pending";
          /* Requested media caps are not proof of active PCM. The nominal
