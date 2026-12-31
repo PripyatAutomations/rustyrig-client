@@ -1448,6 +1448,29 @@ static void patch_pcm_identity(const rr_ag_view_node_t *node, unsigned out, char
       g_snprintf(id, 64, "%s.%c", node->id, out ? 'R' : 'L');
    }
 }
+static bool patch_graph_rx_source(const char *id) {
+   return audio_local_sdr_source_id(id) ||
+      (id && g_str_has_prefix(id,"room.audio.") &&
+       g_str_has_suffix(id,".rx"));
+}
+static const char *patch_rx_bus(const rr_ag_view_node_t *n) {
+   const unsigned rate=n->downstream_rate_hz ?
+                       n->downstream_rate_hz : n->rate_hz;
+   return rate>16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
+}
+static unsigned patch_rx_wire_mask(const char *source,const char *bus) {
+   unsigned mask=0;
+   for (unsigned i=0;i<route_snapshot.link_count;i++) {
+      const rr_ag_view_link_t *edge=&route_snapshot.links[i];
+      if (edge->kind!=RR_AG_NORMAL ||
+          edge->src>=route_snapshot.node_count ||
+          edge->dst>=route_snapshot.node_count) continue;
+      if (!strcmp(route_snapshot.nodes[edge->src].id,source) &&
+          !strcmp(route_snapshot.nodes[edge->dst].id,bus))
+         mask|=edge->dst_channels;
+   }
+   return mask & RR_AG_CHANNEL_STEREO;
+}
 static bool patch_device_wire(const rr_ag_view_node_t *node, const char *target, unsigned out, unsigned in, bool connect) {
    if (!rr_audio_graph_pcm_output(node) || out > 1 || in > 1) {
       return false;
@@ -1703,6 +1726,13 @@ static bool patch_connect(const char *source, const char *target, int out, int i
    } else if (srcfx && (!strcmp(target, "local.mix.rx.lq") || tx)) {
       rr_audio_effect_request_t req = {.action = 'O', .slot = srcfx, .channel = (unsigned)out, .output = tx ? (in ? 'Y' : 'X') : (in ? 'R' : 'L')};
       audio_request_effect_block(&req);
+   } else if (listen && patch_graph_rx_source(source) &&
+              !strcmp(target,patch_rx_bus(a))) {
+      unsigned mask=patch_rx_wire_mask(source,target) | (1u << in);
+      if (!audio_graph_monitor_wire_set(source,target,mask)) {
+         patch_notice("Unable to save graph PCM wire.");
+         return false;
+      }
    } else if (listen && a->type == RR_AG_SOURCE && !a->read_only && rr_audio_graph_listen_bus(a->downstream_rate_hz, target)) {
       unsigned mask = (a->route == 'S' ? 3 : a->route == 'L' ? 1 : a->route == 'R' ? 2 : 0) | (1u << in);
       audio_request_rx_stream_route(source, mask == 3 ? 'S' : mask == 1 ? 'L' : 'R');
@@ -1808,6 +1838,9 @@ static bool patch_disconnect(const char *source, const char *target, unsigned ou
    } else if (srcfx && (!strcmp(target, "local.mix.rx.lq") || !strcmp(target, "local.mix.tx.lq"))) {
       rr_audio_effect_request_t req = {.action = 'O', .slot = srcfx, .channel = out, .output = 'M'};
       audio_request_effect_block(&req);
+   } else if (listen && patch_graph_rx_source(source)) {
+      unsigned mask=patch_rx_wire_mask(source,target) & ~(1u << in);
+      if (!audio_graph_monitor_wire_set(source,target,mask)) return false;
    } else if (listen && a->type == RR_AG_SOURCE && !a->read_only) {
       unsigned mask = (a->route == 'S' ? 3 : a->route == 'L' ? 1 : a->route == 'R' ? 2 : 0) & ~(1u << in);
       audio_request_rx_stream_route(source, mask == 3 ? 'S' : mask == 1 ? 'L' : mask == 2 ? 'R' : 'M');
@@ -3095,7 +3128,14 @@ static bool patch_key(tui_window_t *w, unsigned key, unsigned mods, void *unused
       patch_ensure();
    } else if (key == 'l' || key == 'r' || key == 'b' || key == 'm') {
       const rr_ag_view_node_t *n = patch_node(patch_selected);
-      if (n && n->type == RR_AG_SOURCE && !n->read_only && audio_set_rx_stream_route(n->id, key == 'l' ? 'L' : key == 'r' ? 'R' : key == 'b' ? 'S' : 'M')) {
+      const unsigned mask=key=='l' ? RR_AG_CHANNEL_LEFT :
+                          key=='r' ? RR_AG_CHANNEL_RIGHT :
+                          key=='b' ? RR_AG_CHANNEL_STEREO : 0;
+      if (n && n->type == RR_AG_SOURCE &&
+          (patch_graph_rx_source(n->id) ?
+           audio_graph_monitor_wire_set(n->id,patch_rx_bus(n),mask) :
+           !n->read_only && audio_set_rx_stream_route(n->id,
+                mask==3 ? 'S' : mask==1 ? 'L' : mask==2 ? 'R' : 'M'))) {
          patch_notice("RX route updated.");
          routing_request();
       } else {
@@ -3385,18 +3425,34 @@ static void routing_action(rrui_form_t *f, const char *id, const char *action, v
    }
    if (!strcmp(action, "details")) {
       char value[180];
-      g_snprintf(value, sizeof(value), "%s: %u Hz, %u ch, route %c, L %.1f/R %.1f dB, queue %u ms", n->id, n->rate_hz, n->channels, n->route ? n->route : '-',
-                 n->input_gain_db[0], n->input_gain_db[1], n->queued_ms);
+      if (patch_graph_rx_source(n->id)) {
+         const unsigned mask=patch_rx_wire_mask(n->id,patch_rx_bus(n));
+         g_snprintf(value,sizeof(value),
+            "%s: %u Hz, PCM monitor %s, MUTE %s, L %.1f/R %.1f dB, queue %u ms",
+            n->id,n->rate_hz,
+            mask==3 ? "L+R" : mask==1 ? "L" : mask==2 ? "R" : "unwired",
+            n->route=='M' ? "active" : "off",
+            n->input_gain_db[0],n->input_gain_db[1],n->queued_ms);
+      } else {
+         g_snprintf(value, sizeof(value), "%s: %u Hz, %u ch, route %c, L %.1f/R %.1f dB, queue %u ms", n->id, n->rate_hz, n->channels, n->route ? n->route : '-',
+                    n->input_gain_db[0], n->input_gain_db[1], n->queued_ms);
+      }
       view_notice(f, value);
       return;
    }
    if (!strcmp(action, "left") || !strcmp(action, "right") || !strcmp(action, "both") || !strcmp(action, "mute")) {
-      if (n->read_only || n->type != RR_AG_SOURCE) {
+      if ((n->read_only && !patch_graph_rx_source(n->id)) ||
+          n->type != RR_AG_SOURCE) {
          view_notice(f, "This block is not an editable RX source.");
          return;
       }
       char route = !strcmp(action, "left") ? 'L' : !strcmp(action, "right") ? 'R' : !strcmp(action, "both") ? 'S' : 'M';
-      if (!audio_set_rx_stream_route(n->id, route)) {
+      const unsigned mask=route=='S' ? RR_AG_CHANNEL_STEREO :
+                          route=='L' ? RR_AG_CHANNEL_LEFT :
+                          route=='R' ? RR_AG_CHANNEL_RIGHT : 0;
+      if (!(patch_graph_rx_source(n->id) ?
+            audio_graph_monitor_wire_set(n->id,patch_rx_bus(n),mask) :
+            audio_set_rx_stream_route(n->id,route))) {
          view_notice(f, "This source does not support direct RX routing.");
          return;
       }

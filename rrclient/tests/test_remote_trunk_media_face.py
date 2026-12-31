@@ -22,4 +22,16 @@ assert '(double)audio_profile.channels * 16./1000.' in source
 assert 'const guint pcm_channels=remote_pair &&' in source
 assert 'media_selected?audio_profile.channels:0u;' in source
 assert 'g_free(media_caps);' in source
+# The same committed Remote Trunk Pair snapshot publishes stable typed L/R
+# PCM sockets and draws saved native cables by their exact endpoint pin IDs.
+assert 'const guint pcm_channels=remote_pair &&' in source
+assert 'remote_pair?2u+pcm_channels*2u:' in source
+assert 'g_strdup_printf("PCM IN %s",left)' in source
+assert 'g_strdup_printf("PCM OUT %s",left)' in source
+assert '.signal=RR_GTK_GRAPH_SIGNAL_AUDIO' in source
+assert '.socket_id=input_socket' in source
+assert '.socket_id=output_socket' in source
+assert 'if(!strcmp(link->source,v->ids[n])) src=(gint)n;' in source
+assert 'if(!strcmp(link->target,v->ids[n])) dst=(gint)n;' in source
+assert 'if(src_port<0 || dst_port<0) continue;' in source
 print("PASS: remote trunk requested media caps and honest stream status")

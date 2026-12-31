@@ -60,6 +60,11 @@ grep -Fq 'strchr("FGSLVCYlbhWDZ",info_b.kind)' rrclient/gtk/gtk.audio-routing.c
 grep -Fq 'strchr("FGSLVCYlbhZ",info.kind)' rrclient/gtk/gtk.audio-routing.c
 # Missing PCM meter modules are failed graph nodes; the host may not
 # substitute its old scalar peak loop for the loadable meter implementation.
+# Numeric utility pins publish authoritative bounds and suggested steps.
+grep -Fq 'RR_UTILITY_SENSITIVITY ? .1' "$src"
+grep -Fq 'p->has_range = pins[i].range' "$src"
+grep -Fq 'p->minimum = pins[i].low' "$src"
+grep -Fq 'p->maximum = u->info.kind' "$src"
 grep -Fq 'bool rr_audio_utility_meter_available(void)' "$src"
 grep -Fq 'meter->pcm && !rr_audio_utility_meter_available()' rrclient/audio.c
 ! grep -Fq 'volts=10.*peak/32768.' rrclient/audio.c
@@ -87,4 +92,5 @@ grep -Fq 'return rrpb_multiport_process(pb_switch_lease[slot-1],' "$src"
 [ "$(sed -n '/^static bool pb_multiport_process_locked(/,/^static bool pb_pcm_process_locked(/p' "$src" | grep -Fc 'pb_multiport_process_locked(slot,')" -eq 3 ]
 grep -Fq 'active==(splitter?3u:1u)' "$src"
 grep -Fq '&active) || !(active&1u)' "$src"
+python3 rrclient/tests/test_gtk_control_pin_hints.py
 echo 'PASS: one native-rate utility executor with thread-local recursion'

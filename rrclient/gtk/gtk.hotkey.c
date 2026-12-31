@@ -38,6 +38,7 @@ extern GtkComboBoxText *rx_combo;
 extern GtkNotebook *main_notebook;
 extern GtkWidget *admin_view;
 extern GtkWidget *host_log_tab;
+extern GtkWidget *admin_tab, *config_tab;
 extern GtkWidget *freq_entry;
 
 /* GTK reports an Escape-prefix as two ordinary key events, unlike termkey, which presents ESC-number as an Alt modifier.  Keep the prefix briefly in the GTK
@@ -468,6 +469,28 @@ static gboolean gui_global_hotkey_cb(GtkWidget *widget, GdkEventKey *event, gpoi
       int digit = event->keyval >= GDK_KEY_0 && event->keyval <= GDK_KEY_9 ? (int)(event->keyval - GDK_KEY_0) :
                   event->keyval >= GDK_KEY_KP_0 && event->keyval <= GDK_KEY_KP_9 ? (int)(event->keyval - GDK_KEY_KP_0) : -1;
       if (digit >= 0 && accept_tab_digit(digit, main_win)) return TRUE;
+      if (prefix && main_win &&
+          !(event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SUPER_MASK))) {
+         /* These letters are Escape-prefixed, never naked chat keystrokes. */
+         guint key = gdk_keyval_to_lower(event->keyval);
+         if (key == GDK_KEY_r) {
+            gtk_audio_graph_present();
+            return TRUE;
+         }
+         if (key == GDK_KEY_x) {
+            event_emit("client.resources.open", NULL, NULL);
+            return TRUE;
+         }
+         GtkWidget *page = key == GDK_KEY_c ? config_tab :
+                           key == GDK_KEY_a ? admin_tab : NULL;
+         if (page && GTK_IS_NOTEBOOK(main_notebook)) {
+            int index = gtk_notebook_page_num(main_notebook, page);
+            if (index >= 0) {
+               gtk_notebook_set_current_page(main_notebook, index);
+               return TRUE;
+            }
+         }
+      }
       if (prefix && main_win) {
          int letter = gtk_letter_window(event);
          if (letter >= 11 && gtk_switch_tab_digit(letter, main_win)) return TRUE;

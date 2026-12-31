@@ -238,6 +238,9 @@ static gboolean directory_restoring_expansion;
 /* Auto-expand the new Ungrouped folder once; afterwards preserve an
  * operator's collapse/expand state across snapshot rebuilds. */
 static gboolean directory_ungrouped_initialized;
+/* The directory remains alive as a notebook page while other tools are
+ * active. Never rebuild thousands of GTK rows for a hidden page. */
+static gboolean directory_populate_pending;
 /* Explicit bulk navigation must not invoke the one-branch accordion rule. */
 static gboolean directory_bulk_expansion;
 /* Stable label paths, not row numbers: refresh/sorting may rebuild the tree. */
@@ -708,7 +711,9 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
    }
 
    if (directory_page && directory_store) {
-      if (!same_layout || !directory_update_rows_in_place(needs_refilter, selected_changed)) {
+      if (!directory_tree || !gtk_widget_get_mapped(directory_tree)) {
+         directory_populate_pending = TRUE;
+      } else if (!same_layout || !directory_update_rows_in_place(needs_refilter, selected_changed)) {
          populate();
       } else {
          gtk_label_set_text(GTK_LABEL(directory_status), receiver_failure ? receiver_failure : snapshot_status);
@@ -1976,10 +1981,20 @@ static gboolean directory_restore_viewport_idle(gpointer ptr) {
    g_free(restore);
    return G_SOURCE_REMOVE;
 }
+static void directory_tree_mapped(GtkWidget *widget, gpointer unused) {
+   (void)widget;
+   (void)unused;
+   if (directory_populate_pending) populate();
+}
 static void populate(void) {
    if (!directory_page) {
       return;
    }
+   if (!directory_tree || !gtk_widget_get_mapped(directory_tree)) {
+      directory_populate_pending = TRUE;
+      return;
+   }
+   directory_populate_pending = FALSE;
    gint64 started = g_get_monotonic_time();
    GtkAdjustment *scroll = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(directory_tree));
    double scroll_position = scroll ? gtk_adjustment_get_value(scroll) : 0.;
@@ -4601,6 +4616,7 @@ static gboolean directory_finish_show(gpointer unused) {
    GtkTreeModel *sorted = gtk_tree_model_sort_new_with_model(GTK_TREE_MODEL(directory_filter));
    directory_tree = gtk_tree_view_new_with_model(sorted);
    gtk_tree_selection_set_mode(gtk_tree_view_get_selection(GTK_TREE_VIEW(directory_tree)), GTK_SELECTION_MULTIPLE);
+   g_signal_connect(directory_tree, "map", G_CALLBACK(directory_tree_mapped), NULL);
    rr_gtk_tree_style(directory_tree);
    gtk_tree_sortable_set_sort_func(GTK_TREE_SORTABLE(sorted), COL_GROUP, group_compare, NULL, NULL);
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(sorted), COL_GROUP, GTK_SORT_ASCENDING);

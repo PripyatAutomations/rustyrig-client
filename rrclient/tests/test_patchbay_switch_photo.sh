@@ -60,4 +60,17 @@ grep -Fq "u->info.kind != 'Z' && u->info.kind != 'J') ||" rrclient/audio.blocks.
 grep -Fq 'round(CLAMP(control->effect_value,0.,10.) * choices / 10.)' "$src"
 grep -Fq 'value = CLAMP(value, 0., (double)choices) * 10. / choices;' "$src"
 grep -Fq 'modems[other].slot < slot' rrclient/audio.c
+# Explicit block deletion must discard saved visual cable intent; ordinary worker
+# disappearance must retain the dormant intent for reconnect/recovery.
+grep -Fq 'routing_intent_drop_node(&graph_snapshot->nodes[i]);' "$src"
+grep -Fq 'routing_delete_wire_filter(merged);' "$src"
+grep -Fq 'routing_delete_wire_acknowledge(incoming);' "$src"
+grep -Fq 'routing_deleted_wire_matches(deleted, g, link)' "$src"
+grep -Fq 'routing_wire_endpoint(&g->nodes[link->src]' "$src"
+grep -Fq 'routing_wire_endpoint(&g->nodes[link->dst]' "$src"
+# Switch outlets are stable graph identities, not renumbered visual rows.
+grep -Fq 'socket_id = output' "$src"
+grep -Fq 'if (routing_switch_outlet(id, &s, &o)' "$src"
+
 echo 'PASS: switch input geometry, CV selection and engine-relative modem labels'
+echo 'PASS: switch layout and deleted/dormant wire intent invariants'

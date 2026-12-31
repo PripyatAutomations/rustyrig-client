@@ -5095,8 +5095,13 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
                  RR_GTK_GRAPH_SHAPE_RECT : RR_GTK_GRAPH_SHAPE_UTILITY;
       if(info.kind=='F') face.notch_status=TRUE;
    }
-   face.pcm_stats = node->rate_hz || node->downstream_rate_hz;
-   for(guint i=0; !face.pcm_stats && face.ports && i<face.port_count; i++)
+   const gboolean ui_sound_source =
+      !strcmp(node->id, "local.ui.sounds") ||
+      !strcmp(node->id, "local.ui.sounds.hq");
+   face.pcm_stats = !ui_sound_source &&
+      (node->rate_hz || node->downstream_rate_hz);
+   for(guint i=0; !face.pcm_stats && !ui_sound_source &&
+                  face.ports && i<face.port_count; i++)
       if(face.ports[i].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
          face.pcm_stats=TRUE;
    return rr_gtk_graph_node_height(&face);
@@ -10697,7 +10702,7 @@ static void routing_capture_trunk_wire(guint index, cairo_t *cr, gpointer user) 
 }
 static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    gpointer unused, gboolean projection_only) {
-   gint64 draw_started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
+   gint64 draw_started = g_get_monotonic_time();
    (void)widget;
    (void)unused;
 
@@ -10740,15 +10745,34 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    char local_dsp_titles[RR_AUDIO_GRAPH_MAX_NODES][64] = {{0}};
    /* A local receiver's wire identity differs from its remote provenance. */
    char remote_rx_titles[RR_AUDIO_GRAPH_MAX_NODES][128] = {{0}};
+   char route_group_ids[RR_AUDIO_GRAPH_MAX_NODES][64] = {{0}};
 
    for (guint i = 0; i < g->node_count; i++) {
       const rr_ag_view_node_t *n = &g->nodes[i];
+      /* A local SDR receiver is expected to disappear while its hardware
+       * or server-side worker is restarting. Keep its saved faceplate and
+       * wiring INACTIVE, not MISSING (which is reserved for lost providers). */
+      /* Room-owned PTT and TX transport providers are created on room join.
+       * Their absence before joining is normal inactivity, not a missing
+       * installation or unavailable loadable module. */
+      const gboolean room_runtime_inactive = graph_missing_since[i] &&
+         (g_str_has_prefix(n->id, "room.audio.") ||
+          g_str_has_prefix(n->id, "room.ptt."));
+      const gboolean missing_provider = graph_missing_since[i] &&
+         !audio_local_sdr_source_id(n->id) && !room_runtime_inactive;
       gboolean source = n->type == RR_AG_SOURCE;
       /* Canonical IDs are already present in the graph. Display no alternate
        * identity: user labels remain a separate optional annotation. */
       /* Routing a mono PCM source to both mixer lanes duplicates that mono
        * lane; it does not turn the network codec into stereo. */
-      const char *route = n->route == 'L' ? "L" :
+      /* SDR/room RX route metadata now represents the Boolean MUTE
+       * control. Mixer fanout is shown by graph wires, not route letters. */
+      const gboolean graph_rx = audio_local_sdr_source_id(n->id) ||
+          (g_str_has_prefix(n->id,"room.audio.") &&
+           g_str_has_suffix(n->id,".rx"));
+      const char *route = graph_rx ?
+                          (n->route == 'M' ? "Muted" : "Graph PCM") :
+                          n->route == 'L' ? "L" :
                           n->route == 'R' ? "R" :
                           n->route == 'M' ? "Muted" :
                           n->channels == 1 ? "Mono -> L/R" : "Stereo";
@@ -10916,7 +10940,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
                                                                                        : "Audio source",
-                               .detail = graph_missing_since[i] ? "MISSING — runtime provider unavailable; saved routing retained"
+                               .detail = room_runtime_inactive ?
+                                            (g_str_has_prefix(n->id, "room.ptt.") ?
+                                             "INACTIVE — join the room to activate PTT" :
+                                             "INACTIVE — join the room to activate its transport")
+                                         : missing_provider ? "MISSING — runtime provider unavailable; saved routing retained"
                                          : (!strcmp(n->id, "local.transport.tx.lq") ||
                                             !strcmp(n->id, "local.transport.tx.hq")) ?
                                              (n->health == RR_AG_HEALTHY ? "IDLE — TX ready, awaiting PTT"
@@ -10930,20 +10958,21 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                              "MISSING — loadable processor unavailable; saved block and wires retained"
                                          : n->health == RR_AG_FAILED ? "Audio device failed"
                                          : routing_modem_slot_id(n->id) ? "" : format_details[i],
-                               .failed = n->health == RR_AG_FAILED,
+                               .failed = n->health == RR_AG_FAILED && !room_runtime_inactive,
                                /* The renderer's red inactive outline applies to
                                 * both missing and stopped sources; keep the
                                 * runtime LED to distinguish stopped from absent. */
                                .stale = graph_missing_since[i] != 0 || n->health == RR_AG_STOPPED,
-                               .deleted = graph_missing_since[i] != 0,
-                               .runtime_led = graph_missing_since[i] != 0 || n->health == RR_AG_FAILED ? 3
+                               .deleted = missing_provider,
+                               .runtime_led = room_runtime_inactive ? 4
+                                            : missing_provider || n->health == RR_AG_FAILED ? 3
                                             : n->health == RR_AG_STARTING ? 2
                                             : n->health == RR_AG_STOPPED ? 4 : 1,
                                /* Green only for observed healthy PCM; red for actual
                                 * failure or excessive queue latency. A source
                                 * prematurely reduced to 16k and queued/drop
                                 * stress merit a yellow performance warning. */
-                               .health_icon = graph_missing_since[i] || n->health == RR_AG_STOPPED ? 4
+                               .health_icon = room_runtime_inactive || missing_provider || n->health == RR_AG_STOPPED ? 4
                                             : n->health == RR_AG_FAILED || n->queued_ms >= 250 ? 3
                                             : n->health == RR_AG_STARTING ||
                                               n->dropped_frames || n->starvation_events ||
@@ -10970,6 +10999,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                      g_str_has_suffix(n->id, ".transport.hq"))),
                                .fwdsp = (n->type == RR_AG_SINK && !strcmp(n->id, "local.dsp0.speaker.hq")) || g_str_has_prefix(n->id, "proc.lv2.")};
       if (routing_switch_outlet(n->id, NULL, NULL)) {
+         /* N1..N8 are separate graph nodes painted on the same parent
+          * switch face. Tell the shared renderer that they are sibling
+          * sockets so their independent cables receive separate aisles. */
+         routing_visual_id(n->id, route_group_ids[i]);
+         nodes[i].route_group = route_group_ids[i];
          nodes[i].ports = routing_switch_outlet_port(n->id, &nodes[i].port_count);
          nodes[i].ports_only = TRUE;
          nodes[i].stereo_pins = FALSE;
@@ -11077,14 +11111,18 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       /* PCM diagnostics are part of the shared block face, not gain-slider
        * decoration. Scripted DSP with typed AUDIO ports gets the same row. */
-      nodes[i].pcm_stats = n->rate_hz || n->downstream_rate_hz;
+      const gboolean ui_sound_source =
+         !strcmp(n->id, "local.ui.sounds") ||
+         !strcmp(n->id, "local.ui.sounds.hq");
+      nodes[i].pcm_stats = !ui_sound_source &&
+         (n->rate_hz || n->downstream_rate_hz);
       for(guint p=0; !nodes[i].pcm_stats && nodes[i].ports &&
                        p<nodes[i].port_count; p++)
          if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             nodes[i].pcm_stats=TRUE;
-      nodes[i].pcm_stats_known=n->pcm_telemetry_valid;
-      nodes[i].pcm_input_frames_known=n->pcm_input_frames_known;
-      nodes[i].pcm_output_frames_known=n->pcm_output_frames_known;
+      nodes[i].pcm_stats_known=n->pcm_telemetry_valid && !ui_sound_source;
+      nodes[i].pcm_input_frames_known=n->pcm_input_frames_known && !ui_sound_source;
+      nodes[i].pcm_output_frames_known=n->pcm_output_frames_known && !ui_sound_source;
       nodes[i].pcm_input_frames=n->pcm_input_frames;
       nodes[i].pcm_output_frames=n->pcm_output_frames;
       nodes[i].pcm_stats |= n->pcm_input_frames_known || n->pcm_output_frames_known;
@@ -11421,8 +11459,66 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             }
          }
       }
+      /* Name each circuit for the REAL block:pin at the other trunk
+       * face. The pair's physical link is implicit: this is a display
+       * lookup only and never creates another cable. */
+      const char *far_face=rrs_patch_trunk_peer(routing_trunk_graph,n->id);
+      for (size_t pi=0;far_face && pi<shapes[shown].count;pi++) {
+         rrui_trunk_pin_t *pin=&shapes[shown].pins[pi];
+         if (pin->spare) continue;
+         const routing_trunk_wire_t *far=NULL;
+         for (guint wi=0;routing_trunk_wires &&
+                         wi<routing_trunk_wires->len;wi++) {
+            const routing_trunk_wire_t *wire=
+               g_ptr_array_index(routing_trunk_wires,wi);
+            if (!strcmp(wire->trunk,far_face) &&
+                !strcmp(wire->pin,pin->id) &&
+                routing_trunk_wire_exists(wire)) {
+               far=wire;
+               break;
+            }
+         }
+         if (far) {
+            /* O0/I0 are backend ordinals, not useful socket labels.
+             * The PCM graph exposes them as L/R pins. */
+            const gboolean pcm_lane=far->signal==RR_SIGNAL_PCM &&
+                (far->terminal_pin[0]=='I' || far->terminal_pin[0]=='O') &&
+                (far->terminal_pin[1]=='0' || far->terminal_pin[1]=='1') &&
+                !far->terminal_pin[2];
+            const char *socket=pcm_lane ?
+                (far->channel ? "R" : "L") : far->terminal_pin;
+            if (*socket)
+               g_snprintf(pin->label,sizeof(pin->label),"%s:%s",
+                          far->terminal,socket);
+            else
+               g_strlcpy(pin->label,far->terminal,sizeof(pin->label));
+         } else {
+            /* One face is not enough to complete a circuit. */
+            g_strlcpy(pin->label,"Unconnected peer",sizeof(pin->label));
+         }
+      }
       if (!rr_gtk_graph_trunk_node(&shapes[shown], &all[g->node_count + shown], &ports[shown * RRS_PATCH_MAX_PORTS], RRS_PATCH_MAX_PORTS)) {
          continue;
+      }
+      /* Pin lane is independent of printed remote endpoint captions.
+       * These rows have the same PCM L/R colors as the actual peer pins. */
+      for (guint pi=0;far_face && pi<shapes[shown].count;pi++) {
+         rr_gtk_graph_port_t *port=
+             &ports[shown * RRS_PATCH_MAX_PORTS + pi];
+         if (shapes[shown].pins[pi].spare ||
+             port->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO) continue;
+         for (guint wi=0;routing_trunk_wires &&
+                         wi<routing_trunk_wires->len;wi++) {
+            const routing_trunk_wire_t *wire=
+                g_ptr_array_index(routing_trunk_wires,wi);
+            if (wire->signal==RR_SIGNAL_PCM &&
+                !strcmp(wire->trunk,far_face) &&
+                !strcmp(wire->pin,shapes[shown].pins[pi].id) &&
+                routing_trunk_wire_exists(wire)) {
+               port->pcm_lane=wire->channel==1 ? 2 : 1;
+               break;
+            }
+         }
       }
       rr_gtk_graph_node_t *visual=&all[g->node_count + shown];
       if (shapes[shown].compound) {
@@ -12110,9 +12206,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
    }
    cairo_restore(cr);
-   if (draw_started) {
-      rr_gtk_profile_slow("routing-graph.draw", draw_started);
-   }
+   const gint64 draw_elapsed_us=g_get_monotonic_time()-draw_started;
+   if(draw_elapsed_us>=250000)
+      Log(LOG_WARN,"gtk.audio-routing",
+          "Slow routing graph %s: %" G_GINT64_FORMAT " ms, %u nodes, %u links",
+          projection_only?"projection":"draw",draw_elapsed_us/1000,
+          g->node_count,g->link_count);
+   if(rr_gtk_profile_enabled())
+      rr_gtk_profile_slow("routing-graph.draw",draw_started);
 
    return FALSE;
 }
@@ -14287,6 +14388,35 @@ static gboolean routing_modem_context_menu(GdkEventButton *event, double x, doub
    return FALSE;
 }
 
+/* Translate an active block/group move through a topology snapshot's
+ * stable identity map. Return FALSE only when the dragged block vanished. */
+static gboolean routing_graph_drag_remap(const guint *old_to_display,
+                                         guint old_count,guint new_count) {
+   if(graph_node_drag<0)return TRUE;
+   const guint old_drag=(guint)graph_node_drag;
+   const guint new_drag=old_drag<old_count?old_to_display[old_drag]:G_MAXUINT;
+   if(new_drag==G_MAXUINT || new_drag>=new_count) {
+      graph_node_drag=-1;
+      graph_node_moved=FALSE;
+      memset(graph_group_member,0,sizeof(graph_group_member));
+      return FALSE;
+   }
+   gboolean members[RR_AUDIO_GRAPH_MAX_NODES]={FALSE};
+   double origin_x[RR_AUDIO_GRAPH_MAX_NODES]={0.};
+   double origin_y[RR_AUDIO_GRAPH_MAX_NODES]={0.};
+   for(guint i=0;i<old_count;i++) {
+      const guint mapped=old_to_display[i];
+      if(mapped>=new_count || !graph_group_member[i])continue;
+      members[mapped]=TRUE;
+      origin_x[mapped]=graph_group_origin_x[i];
+      origin_y[mapped]=graph_group_origin_y[i];
+   }
+   graph_node_drag=(gint)new_drag;
+   memcpy(graph_group_member,members,sizeof(members));
+   memcpy(graph_group_origin_x,origin_x,sizeof(origin_x));
+   memcpy(graph_group_origin_y,origin_y,sizeof(origin_y));
+   return TRUE;
+}
 static void routing_graph_snapshot_event(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -14294,6 +14424,7 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
       return;
    }
    const rr_audio_graph_snapshot_t *incoming = message->payload;
+   const gint64 snapshot_started=g_get_monotonic_time();
 
    if (incoming->node_count > RR_AUDIO_GRAPH_MAX_NODES || incoming->link_count > RR_AUDIO_GRAPH_MAX_LINKS ||
        incoming->typed_port_count > RR_AUDIO_GRAPH_MAX_TYPED_PORTS ||
@@ -14568,8 +14699,14 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    /* Explicit graph edits survive reconnection independently of worker state. */
    routing_intents_merge(merged, incoming);
    if (topology_changed) {
-      graph_node_drag = -1;
-
+      /* Snapshot node order is not stable. Preserve an in-progress block
+       * move by translating its index and the selected-group geometry through
+       * the old->new identity map. A topology update must not steal the block
+       * from the pointer or silently redirect the gesture to another node. */
+      (void)routing_graph_drag_remap(old_to_display,
+         graph_snapshot ? graph_snapshot->node_count : 0u,merged->node_count);
+      /* Wiring and gain gestures use additional port/edge indices. Until
+       * those have their own stable endpoint remap, cancel them safely. */
       if (graph_drag_channel >= 0) {
          graph_drag_source = graph_drag_channel = -1;
          graph_drag_mixer = graph_drag_moved = FALSE;
@@ -14626,6 +14763,12 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    graph_canvas_update_size();
    routing_schematic_refresh_schedule();
    graph_profile_update_buttons();
+   const gint64 snapshot_elapsed_us=g_get_monotonic_time()-snapshot_started;
+   if(snapshot_elapsed_us>=250000)
+      Log(LOG_WARN,"gtk.audio-routing",
+          "Slow routing graph snapshot merge: %" G_GINT64_FORMAT
+          " ms, %u nodes, %u links",
+          snapshot_elapsed_us/1000,incoming->node_count,incoming->link_count);
 }
 
 /* The isolated fwdsp worker remains the only executor. GStreamer is used in rrclient's GTK editor for graph composition and property inspection. */
@@ -15118,6 +15261,9 @@ static void routing_compact_migrate_property(routing_compact_control_t *control)
 static void routing_compact_sync(void);
 static double routing_compact_current(const routing_compact_control_t *control);
 static void routing_compact_apply_hints(routing_compact_control_t *control) {
+   const gboolean utility_target = g_str_has_prefix(control->id, "U|");
+   const gboolean hinted_range = isfinite(control->hint_min) &&
+      isfinite(control->hint_max) && control->hint_max > control->hint_min;
    if (!strcmp(control->kind, "toggle")) {
       control->minimum = 0.;
       control->maximum = 1.;
@@ -15127,34 +15273,41 @@ static void routing_compact_apply_hints(routing_compact_control_t *control) {
          g_strlcpy(control->label, "Boolean Switch", sizeof(control->label));
       return;
    }
-   /* Explicit overrides are retained; absent values use metadata supplied by the active binding. Mixer gain ports currently publish dB/-60/+12/1. Future LV2
-    * bindings can replace this hint provider without changing UI. */
+   /* Explicit user overrides win. Otherwise use the active pin/property
+    * metadata, including the numeric utility-pin contract (min/max/step).
+    * Hints are deliberately not marked as user overrides: reconnecting to a
+    * different pin can supply a different range or suggested increment. */
    if (!control->has_minimum) {
       control->minimum = !strcmp(control->kind, "cvselect") ? 0. :
-                         !strcmp(control->kind, "speech") ? 0. : control->effect_worker[0] ? control->hint_min : !control->id[0] ? 0. : GRAPH_GAIN_MIN;
+                         !strcmp(control->kind, "speech") ? 0. :
+                         (control->effect_worker[0] || (utility_target && hinted_range)) ? control->hint_min :
+                         !control->id[0] ? 0. : GRAPH_GAIN_MIN;
    }
 
    if (!control->has_maximum) {
       control->maximum = !strcmp(control->kind, "cvselect") ? 10. :
-                         !strcmp(control->kind, "speech") ? 1.
-                         : control->effect_worker[0]      ? control->hint_max
-                         : !control->id[0]                ? (!strcmp(control->kind, "selector") ? 7. : 100.)
-                                                          : GRAPH_GAIN_MAX;
+                         !strcmp(control->kind, "speech") ? 1. :
+                         (control->effect_worker[0] || (utility_target && hinted_range)) ? control->hint_max :
+                         !control->id[0] ? (!strcmp(control->kind, "selector") ? 7. : 100.) :
+                         GRAPH_GAIN_MAX;
    }
 
    if (!control->has_step) {
       control->step = !strcmp(control->kind, "cvselect") ? 1. :
-                      !strcmp(control->kind, "speech") ? .05 : control->effect_worker[0] ? control->hint_step : 1.;
+                      !strcmp(control->kind, "speech") ? .05 :
+                      ((control->effect_worker[0] || utility_target) &&
+                       isfinite(control->hint_step) && control->hint_step > 0.) ?
+                         control->hint_step : 1.;
    }
 
    if (!control->has_unit) {
-      g_strlcpy(control->unit, control->effect_worker[0] || !control->id[0] ? "" : "dB", sizeof(control->unit));
+      g_strlcpy(control->unit, control->effect_worker[0] || !control->id[0] || utility_target ? "" : "dB", sizeof(control->unit));
    }
 
    if (!control->has_label) {
       if (control->effect_worker[0]) {
          g_strlcpy(control->label, control->effect_property, sizeof(control->label));
-      } else if (!control->id[0]) {
+      } else if (!control->id[0] || utility_target) {
          g_strlcpy(control->label, "Value", sizeof(control->label));
       } else {
          g_snprintf(control->label, sizeof(control->label), "%s %c gain", control->port ? "Output" : "Input", control->channel ? 'R' : 'L');
@@ -15344,6 +15497,28 @@ static gboolean routing_compact_utility_target(const char *id, unsigned *slot, u
    char trailing;
    return id && sscanf(id, "U|%u|%u%c", slot, port, &trailing) == 2 && *slot && *port;
 }
+static void routing_compact_apply_widget(routing_compact_control_t *control);
+static void routing_compact_adopt_utility_pin(routing_compact_control_t *control,
+                                               const rr_audio_utility_port_t *meta) {
+   if (!control || !meta) return;
+   const gboolean default_title = !control->title[0] ||
+      !strcmp(control->title, control->label);
+   control->hint_min = meta->has_range && isfinite(meta->minimum) ? meta->minimum : 0.;
+   control->hint_max = meta->has_range && isfinite(meta->maximum) ? meta->maximum : 0.;
+   control->hint_step = isfinite(meta->step) && meta->step > 0. ? meta->step : 0.;
+   if (!control->has_label && meta->name[0]) {
+      g_strlcpy(control->label, meta->name, sizeof(control->label));
+      control->has_label = TRUE;
+      if (default_title)
+         g_strlcpy(control->title, meta->name, sizeof(control->title));
+      if (control->panel)
+         rr_floating_panel_set_title(control->panel, control->title[0] ? control->title : control->label);
+   }
+   if (!control->has_unit) {
+      g_strlcpy(control->unit, meta->unit, sizeof(control->unit));
+      control->has_unit = TRUE; /* Empty is meaningful: do not invent dB. */
+   }
+}
 static void routing_compact_bind_utility(routing_compact_control_t *control) {
    unsigned slot = 0, port = 0;
    rr_audio_utility_info_t info;
@@ -15356,12 +15531,16 @@ static void routing_compact_bind_utility(routing_compact_control_t *control) {
       if (meta->output || meta->port_id != port ||
           (meta->signal != RR_UTILITY_NUMBER &&
            !(meta->signal == RR_UTILITY_BOOLEAN && !strcmp(control->kind,"toggle")))) continue;
+      routing_compact_adopt_utility_pin(control, meta);
+      routing_compact_apply_hints(control);
+      routing_compact_apply_widget(control);
       rr_audio_utility_request_t req = {.slot = slot, .port_id = port,
                                         .action = port == RR_UTILITY_CONTROL || port == RR_UTILITY_THRESHOLD ? 'C' : 'W',
                                         .value = 1.f};
       g_snprintf(req.source, sizeof(req.source), "control.%s", control->uuid);
       routing_compact_numeric_publish(control, 'S');
       rr_audio_utility_request(&req);
+      routing_compact_save(control);
       return;
    }
 }
@@ -15430,12 +15609,17 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
    const GdkRGBA *color = on ? &c->on_color : &c->off_color;
    gdk_cairo_set_source_rgba(cr,color);
    if (!strcmp(style,"rocker") || !strcmp(style,"button")) {
-      switch_round_rect(cr,18,8,64,32,4);
+      /* Keep momentary/toggle buttons compact rather than filling most of
+       * the control face. Rockers retain enough width for their O/I marks. */
+      const gboolean rocker = !strcmp(style,"rocker");
+      const double left = rocker ? 26. : 29.;
+      const double width = rocker ? 48. : 42.;
+      switch_round_rect(cr,left,8,width,32,rocker?5:7);
       cairo_fill_preserve(cr); cairo_set_source_rgb(cr,.60,.64,.67); cairo_stroke(cr);
-      if (!strcmp(style,"rocker")) {
+      if (rocker) {
          cairo_set_source_rgba(cr,1,1,1,.25);
-         cairo_rectangle(cr,21,on?11:32,58,5); cairo_fill(cr);
-         switch_text(cr,"O",34,29,12); switch_text(cr,"I",66,29,12);
+         cairo_rectangle(cr,left+3,on?11:32,width-6,5); cairo_fill(cr);
+         switch_text(cr,"O",39,29,12); switch_text(cr,"I",61,29,12);
       } else switch_text(cr,on?"ON":"OFF",50,29,12);
    } else if (!strcmp(style,"lever")) {
       cairo_set_source_rgb(cr,.09,.11,.12); cairo_arc(cr,50,27,16,0,2*G_PI); cairo_fill_preserve(cr);
@@ -15459,8 +15643,8 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
       gdk_cairo_set_source_rgba(cr,color); cairo_arc(cr,50,24,13,0,2*G_PI); cairo_fill(cr);
       cairo_set_source_rgba(cr,1,1,1,on?.30:.06); cairo_arc(cr,46,20,5,0,2*G_PI); cairo_fill(cr);
    } else {
-      switch_round_rect(cr,18,10,64,28,14); cairo_fill(cr);
-      cairo_set_source_rgb(cr,.88,.90,.92); cairo_arc(cr,on?68:32,24,11,0,2*G_PI); cairo_fill(cr);
+      switch_round_rect(cr,29,10,42,28,14); cairo_fill(cr);
+      cairo_set_source_rgb(cr,.88,.90,.92); cairo_arc(cr,on?61:39,24,9,0,2*G_PI); cairo_fill(cr);
    }
    switch_text(cr,on?"ON · 1":"OFF · 0",50,55,10);
    cairo_restore(cr);
@@ -17123,7 +17307,9 @@ static void routing_arrange_action(GtkMenuItem *item, gpointer unused) {
       boxes[i]=(rrui_patch_arrange_box_t){routing_node_x(node), routing_node_y(node),
                                           RR_GTK_GRAPH_NODE_W, rr_gtk_graph_node_height(&face)};
    }
-   if (rrui_patch_arrange(boxes,nodes->len,action,20.)) {
+   /* Leave enough graph-space clearance for orthogonal cable aisles
+    * when packing selected blocks; align/distribute actions ignore gap. */
+   if (rrui_patch_arrange(boxes,nodes->len,action,56.)) {
       for (guint i=0; i<nodes->len; ++i) {
          const rr_ag_view_node_t *node=g_ptr_array_index(nodes,i);
          routing_position_t *pos=routing_position(node->id);
@@ -17768,6 +17954,9 @@ static void routing_compact_restore(void) {
             gboolean has_mn = routing_compact_parse_number(minimum, &mn);
             gboolean has_mx = routing_compact_parse_number(maximum, &mx);
             gboolean has_st = routing_compact_parse_number(step, &st);
+            gboolean has_hmn = routing_compact_parse_number(hmin, &item->hint_min);
+            gboolean has_hmx = routing_compact_parse_number(hmax, &item->hint_max);
+            gboolean has_hst = routing_compact_parse_number(hstep, &item->hint_step);
 
             if (has_mn && has_mx && mx > mn) {
                item->has_minimum = item->has_maximum = TRUE;
@@ -17790,12 +17979,9 @@ static void routing_compact_restore(void) {
                g_strlcpy(item->effect_worker, worker, sizeof(item->effect_worker));
                g_strlcpy(item->effect_element, element, sizeof(item->effect_element));
                g_strlcpy(item->effect_property, property, sizeof(item->effect_property));
-               item->hint_min = GRAPH_GAIN_MIN;
-               item->hint_max = GRAPH_GAIN_MAX;
-               item->hint_step = 1.;
-               routing_compact_parse_number(hmin, &item->hint_min);
-               routing_compact_parse_number(hmax, &item->hint_max);
-               routing_compact_parse_number(hstep, &item->hint_step);
+               if (!has_hmn) item->hint_min = GRAPH_GAIN_MIN;
+               if (!has_hmx) item->hint_max = GRAPH_GAIN_MAX;
+               if (!has_hst) item->hint_step = 1.;
                routing_compact_parse_number(value, &item->effect_value);
                item->effect_default = item->effect_value;
                routing_compact_parse_number(default_text, &item->effect_default);
@@ -19176,24 +19362,7 @@ static gboolean routing_compact_drag_release(double x, double y) {
                         meta[m].signal!=RR_UTILITY_NUMBER || !meta[m].has_range)
                         continue;
                      const gboolean adopt_range = !item->has_minimum || !item->has_maximum;
-                     if(!item->has_minimum) {
-                        item->minimum=meta[m].minimum;item->has_minimum=TRUE;
-                     }
-                     if(!item->has_maximum) {
-                        item->maximum=meta[m].maximum;item->has_maximum=TRUE;
-                     }
-                     if(!item->has_step) {
-                        item->step=meta[m].step>0. ? meta[m].step : 1.;
-                        item->has_step=TRUE;
-                     }
-                     if(!item->has_label) {
-                        g_strlcpy(item->label,meta[m].name,sizeof(item->label));
-                        item->has_label=TRUE;
-                     }
-                     if (!item->has_unit) {
-                        g_strlcpy(item->unit, meta[m].unit, sizeof(item->unit));
-                        item->has_unit = TRUE;
-                     }
+                     routing_compact_adopt_utility_pin(item, &meta[m]);
                      routing_compact_apply_hints(item);
                      if (adopt_range && (item->effect_value < item->minimum ||
                                         item->effect_value > item->maximum)) {
@@ -20217,21 +20386,7 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
             if (utility) {
                rr_audio_utility_port_t *meta = g_hash_table_lookup(utility_ports, id);
                if (meta) {
-                  if (meta->has_range) {
-                     new_control->minimum = meta->minimum;
-                     new_control->maximum = meta->maximum;
-                     new_control->step = meta->step > 0. ? meta->step : 1.;
-                     new_control->has_minimum = new_control->has_maximum = new_control->has_step = TRUE;
-                  }
-                  if (!new_control->has_label) {
-                     g_strlcpy(new_control->label, meta->name, sizeof(new_control->label));
-                     new_control->has_label = TRUE;
-                     rr_floating_panel_set_title(new_control->panel, new_control->label);
-                  }
-                  if (*meta->unit) {
-                     g_strlcpy(new_control->unit, meta->unit, sizeof(new_control->unit));
-                     new_control->has_unit = TRUE;
-                  }
+                  routing_compact_adopt_utility_pin(new_control, meta);
                   if (meta->valid) new_control->effect_value = meta->current;
                   routing_compact_apply_hints(new_control);
                   routing_compact_apply_widget(new_control);
@@ -21425,6 +21580,70 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
        strcmp(node->id, "decoder.rx") &&
        !audio_local_sdr_source_id(node->id) &&
        !routing_switch_outlet_rate(node->id)) {
+      return;
+   }
+   if (audio_local_sdr_source_id(node->id) ||
+       (g_str_has_prefix(node->id,"room.audio.") &&
+        g_str_has_suffix(node->id,".rx"))) {
+      /* SDR and room RX share the same graph-owned speaker patch model.
+       * Edit the typed edge; never save a second source-route preference. */
+      const unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+      const unsigned rate = node->downstream_rate_hz ?
+                            node->downstream_rate_hz : node->rate_hz;
+      const char *bus = rate > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
+      /* Reuse the connected destination when editing an offline wire. */
+      for (guint i=0;i<graph_snapshot->link_count;i++) {
+         const rr_ag_view_link_t *edge=&graph_snapshot->links[i];
+         if (edge->src!=source || edge->kind!=RR_AG_NORMAL ||
+             edge->dst>=graph_snapshot->node_count) continue;
+         const char *existing=graph_snapshot->nodes[edge->dst].id;
+         if (!strcmp(existing,"local.mix.rx.lq") ||
+             !strcmp(existing,"local.mix.rx.hq")) {
+            bus=existing;
+            break;
+         }
+      }
+      guint dst=graph_snapshot->node_count;
+      for (guint i=0;i<graph_snapshot->node_count;i++) {
+         if (!strcmp(graph_snapshot->nodes[i].id,bus)) {
+            dst=i;
+            break;
+         }
+      }
+      if (dst==graph_snapshot->node_count) return;
+      const unsigned old_mask=routing_source_bus_mask(node->id,bus);
+      const unsigned mask=connect ? old_mask|bit : old_mask&~bit;
+      if (mask==old_mask) return;
+      /* Remove old graph edges and their saved intents, never other
+       * consumers (LV2, resamplers, waterfalls, modems, etc.). */
+      for (guint i=0;i<graph_snapshot->link_count;) {
+         rr_ag_view_link_t *edge=&graph_snapshot->links[i];
+         if (edge->src==source && edge->dst==dst &&
+             edge->kind==RR_AG_NORMAL) {
+            routing_intent_remove(graph_snapshot,edge);
+            memmove(edge,edge+1,
+                    (graph_snapshot->link_count-i-1)*sizeof(*edge));
+            graph_snapshot->link_count--;
+         } else i++;
+      }
+      if (mask && graph_snapshot->link_count<RR_AUDIO_GRAPH_MAX_LINKS) {
+         rr_ag_view_link_t *edge=
+             &graph_snapshot->links[graph_snapshot->link_count++];
+         *edge=(rr_ag_view_link_t){.src=source,.dst=dst,
+             .kind=RR_AG_NORMAL,.channels=mask,
+             .src_channels=mask,.dst_channels=mask};
+         routing_intent_add(graph_snapshot,edge);
+      }
+      routing_blueprint_save(graph_snapshot);
+      /* The mixer executes a graph edge; it does not own or persist
+       * an independent SDR or room listening-route preference. */
+      if (!routing_offline_source(source)) {
+         audio_request_rx_stream_route(node->id,
+             mask==RR_AG_CHANNEL_STEREO ? 'S' :
+             mask==RR_AG_CHANNEL_LEFT ? 'L' :
+             mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'M');
+      }
+      graph_canvas_update_size();
       return;
    }
    if (routing_offline_source(source)) {
@@ -27935,6 +28154,37 @@ static gboolean routing_trunk_resolve_channel(const char *trunk, const char *pin
       return FALSE;
    }
    const rr_ag_view_node_t *target = &graph_snapshot->nodes[dst];
+   /* The trunk's two ends already identify the exact PCM sockets. An
+    * AF waterfall is a passive, rate-aware graph sink with independent
+    * L/R inputs. Do not reinterpret a finished cross-page wire as a
+    * cursor drop: that loses the selected input ordinal and can bind
+    * one lane twice while leaving the other AF trace empty. */
+   unsigned af_slot = 0;
+   char af_tail = 0;
+   rr_audio_utility_info_t af_info = {0};
+   if (source->signal == RR_SIGNAL_PCM && dest->signal == RR_SIGNAL_PCM &&
+       sscanf(target->id, "proc.utility.%u%c", &af_slot, &af_tail) == 1 &&
+       af_slot > 0 && rr_audio_utility_get(af_slot, &af_info) &&
+       af_info.kind == RR_UTILITY_AF_VIEW) {
+      if (dest->channel > 1 ||
+          routing_trunk_port_signal(dst, (gint)dest->channel, TRUE, NULL) != RR_SIGNAL_PCM ||
+          routing_trunk_port_signal(src, (gint)source->channel, FALSE, NULL) != RR_SIGNAL_PCM) {
+         Log(LOG_WARN,"gtk.routing",
+             "Rejected trunk AF PCM circuit %s:%s -> %s:%s: invalid socket ordinal",
+             source->terminal,source->terminal_pin,dest->terminal,dest->terminal_pin);
+         return FALSE;
+      }
+      rr_audio_utility_request_t req={.slot=af_slot,
+                                      .action=dest->channel ? 'J' : 'I'};
+      g_strlcpy(req.source,source->terminal,sizeof(req.source));
+      rr_audio_utility_request(&req);
+      Log(LOG_INFO,"gtk.routing",
+          "Trunk AF PCM circuit %s:%s -> %s:%s (AF %c, circuit %s)",
+          source->terminal,source->terminal_pin,dest->terminal,
+          dest->terminal_pin,req.action,pin);
+      routing_queue();
+      return TRUE;
+   }
    const double x = routing_node_x(target) + dest->offset_x;
    const double y = routing_node_y(target) + dest->offset_y;
    routing_trunk_resolving = TRUE;
@@ -28108,10 +28358,13 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
             ok = routing_trunk_attach_serial(routing_trunk_wire_drag, routing_trunk_pin_drag, (guint)serial, kind, gx, gy);
          }
       }
-      routing_trunk_wire_drag[0] = routing_trunk_pin_drag[0] = 0;
       if (!ok) {
-         g_warning("Routing: trunk cable refused (type, page, or live route)");
+         /* A failed trunk-to-block drag was previously silent in the
+          * graph UI; preserve its originating circuit in the diagnostic. */
+         routing_connection_refused(routing_trunk_wire_drag,
+            "trunk peer", "Trunk pin, PCM rate, or destination is incompatible");
       }
+      routing_trunk_wire_drag[0] = routing_trunk_pin_drag[0] = 0;
       graph_canvas_update_size();
       return TRUE;
    }

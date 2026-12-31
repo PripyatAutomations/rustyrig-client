@@ -86,13 +86,13 @@ static void logic_module_bind(rr_control_graph_t *graph) {
             logic_module_registry,RRPB_MODULE_DIR,&rejected);
          logic_module_lease=rrpb_registry_acquire(logic_module_registry,"gate:AND");
          if(rejected)
-            g_warning("Patchbay logic: %u invalid or incompatible module files in %s",
+            Log(LOG_WARN,"module.logic","%u invalid or incompatible module files in %s",
                       rejected,RRPB_MODULE_DIR);
          if(!logic_module_lease)
-            g_warning("Patchbay logic: no executable logic module in %s "
+            Log(LOG_WARN,"module.logic","No executable logic module in %s "
                       "(control gates remain invalid LOW until a provider is installed)",RRPB_MODULE_DIR);
          else
-            g_message("Patchbay logic: loaded %u module(s), generation pinned",
+            Log(LOG_INFO,"module.logic","Loaded %u module(s), generation pinned",
                       loaded);
          if(logic_module_lease) {
             logic_module_api=rrpb_lease_control(logic_module_lease);
@@ -344,7 +344,7 @@ bool rr_logic_module_reload(char **error) {
       logic_module_api=api;
       G_UNLOCK(logic_runtime);
       rrclient_ptt_reload_inhibit(false);
-      g_message("Patchbay logic: activated installed generation %llu",
+      Log(LOG_INFO,"module.logic","Activated installed generation %llu",
         (unsigned long long)rrpb_lease_module(new_lease)->generation);
       return true;
    }
@@ -372,7 +372,7 @@ bool rr_logic_module_reload(char **error) {
       if(slew_swaps)rrpb_registry_collect(logic_module_registry);
    }
    if(updated) {
-      g_message("Patchbay logic: switched to module generation %llu",
+      Log(LOG_INFO,"module.logic","Switched to module generation %llu",
          (unsigned long long)rrpb_lease_module(logic_module_lease)->generation);
       /* Old functions are unreachable now: the published runtime lock
        * drained callbacks before the pointer swap, and all copies share
@@ -396,8 +396,8 @@ static gboolean logic_reload_attempt_on_core(gpointer unused) {
       g_free(error);
       return G_SOURCE_CONTINUE;
    }
-   if(ok)g_message("Patchbay logic: module scan/reload completed");
-   else g_warning("Patchbay logic: module reload failed: %s",
+   if(ok)Log(LOG_INFO,"module.logic","Module scan/reload completed");
+   else Log(LOG_WARN,"module.logic","Module reload failed: %s",
                   error?error:"unknown error");
    g_free(error);
    logic_reload_retry_id=0;

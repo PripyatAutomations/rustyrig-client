@@ -377,6 +377,13 @@
             "bandwidth": "3000",
             "mode": "LSB",
             "tx_power": 0
+         },
+         "14": {
+            "name": "3899 LSB Wasteland",
+            "freq": 3899000,
+            "bandwidth": "3000",
+            "mode": "LSB",
+            "tx_power": 0
          }
       },
       "FREEBAND": {

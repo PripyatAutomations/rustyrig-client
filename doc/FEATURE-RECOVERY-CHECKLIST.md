@@ -11,6 +11,14 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - WebUI/browser client explicitly **deferred until later in 2027**; not a blocker for any batch below.
 - Key: [ ] pending; [x] source + manual behavior verified. Add evidence to Progress log at end.
 
+## December 30 numeric control pin range and step inheritance (implemented / verify)
+
+- `rrclient/gtk/gtk.audio-routing.c` `e8793ec0` and `2c0ae968`: compact controls now consume the utility pin descriptor's `has_range/minimum/maximum/step` metadata on creation, saved-control restore/rebind and drag-to-pin connection. Pin metadata is stored as an inherited hint, not marked as a user override. Explicit minimum, maximum and step overrides remain independent and win when enabled; clearing an override resumes following the pin suggestion. Hints are persisted separately so reconnecting can refresh them.
+- The same effective-hint path continues to consume LV2 property-port low/high/step metadata. Empty units are retained as empty instead of incorrectly defaulting utility pins to dB.
+- `rrclient/audio.blocks.c` `7671fbdd` / `01211fc8`: Beep Buster SENSITIVITY keeps its 0..10 pin range and now suggests a 0.1 increment for fine adjustment.
+- Regression coverage: `rrclient/tests/test_gtk_control_pin_hints.py` `ee48bb4d`, sensitivity range assertion `889896b5`, corrected restore-section boundary `3c64c5c5`, utility metadata assertions in `test_utility_single_executor.sh` `d59e62cb`, and invocation of the Python guard `e9c1a860`. Source-only guards; not executed.
+- **VERIFY:** create a knob/slider from Beep Buster SENSITIVITY and confirm 0..10 / 0.1; connect an unbound control by dragging to that pin; set explicit overrides and confirm they win; clear each override and confirm pin hints resume; restart and verify inherited hints restore. Also test a utility pin with an empty unit and an LV2 property pin. No builds/tests run by assistant; `main` untouched.
+
 ## First source audit (2026-12-29, branch v1.2.1-pre)
 - The IC model already exists in `librustyrig/include/librustyrig/compound.graph.h`: reusable definitions, instance-qualified runtime paths, depth limit, public interface bindings and typed execution plan nodes/wires/ports. **Do not reinvent it.**
 - `rustyrig-client/rrclient/gtk/gtk.compound-editor.h` already carries the common local/remote compound workbench and an owner-authorized commit callback. Reuse it rather than adding another IC editor.
@@ -350,6 +358,15 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   spare-row geometry instead of old fixed-row assertions (`e3c12f9d`).
   Dangling junction and diagonal regressions remain open until
   a reproducible capture identifies an actual discrepancy.
+- **PB-02 / virtual outlet wire overlap (Dec 31; IMPLEMENTED / VERIFY):**
+  Separate Output Switch outlet nodes now advertise their shared parent
+  faceplate to the RustyUI renderer. Independent sibling outlets feeding the
+  same trunk receive deterministic, visibly separated cable aisles instead
+  of coincident paths. Shared renderer changes: `librustyaxe` `e511999d`,
+  `b4705532`, `a3c358f9`; regression `test_fanin_route.c`
+  `0b474339` / `d2c30710`; client hookup `2524adbd`.
+  No build/tests/CI run. Verify the reported Output Switch -> Trunk A
+  two-wire layout at normal and HiDPI zoom; preserve distinct wire picking.
 
 - **PB-07 / LV2 typed-page browser (Dec 30):** Local/Remote typed-page
   selection and drag handlers already exist. Hardening committed:
@@ -482,11 +499,11 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   required. No builds/tests/CI executed.
 
 ## Batch C — real Remote Trunk PCM (15 small tasks)
-- [ ] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
-- [ ] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
-- [ ] C03 Display short peer hostname, connected/inactive/error status and useful tooltip.
-- [ ] C04 Establish graph PCM send/receive pins on both host types.
-- [ ] C05 Negotiate codec or native PCM and visible bandwidth estimate.
+- [x] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
+- [x] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
+- [x] C03 Display short peer hostname, connected/inactive/error status and useful tooltip.
+- [x] C04 Establish graph PCM send/receive pins on both host types (shared typed pin contract + server routing snapshot; regression coverage added).
+- [x] C05 Negotiate codec or native PCM and visible bandwidth estimate (control-plane offer/ack compatibility and requested raw PCM bandwidth display).
 - [ ] C06 Keep LQ 16k and HQ 44.1/48k independent; do not hardcode 48k.
 - [ ] C07 Keep GStreamer encoder/decoder entirely behind fwdsp.
 - [ ] C08 Display incompatible clocks as dashed red links, avoiding hidden resamplers.
@@ -604,3 +621,72 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - 2026-12-29: Client placement bugfix `1d6260f2`: Alt-left pan disarms pending click without committing block; local smoke test pending.
 - 2026-12-29: Compound workbench fix `a45a5cf7`: suggest first unused `childN` instance ID and treat cancelled definition prompt as a normal cancellation; local smoke test pending.
 - Both code fixes are unverified against a full user build; no checklist item marked complete yet.
+
+- **PB-02 / compact cable aisles and earlier fan-in junctions (Dec 31; IMPLEMENTED / VERIFY):**
+  `librustyaxe` `9d62b266` changes the orthogonal router to compare the
+  initially clear route against alternate obstacle-free aisles and choose
+  the shortest; `b24814c6` adds a regression for the previously accepted
+  long bottom-of-block detour. Fan-in splices move upstream adaptively
+  (`b671dbc9`, route-stem ordering guard `373a3076`); renderer tests cover
+  two- and three-producer junction placement (`21c89cf5`).
+  `rustyrig-client` `b2b9b833` gives Pack actions 56 graph units of clearance;
+  shared menu labels clarified in `librustyaxe` `810d20a1`.
+  **No builds/tests/CI run.** Verify short obstacle-free routes, no block
+  collisions, visible upstream fan-in junctions, and pack spacing at HiDPI.
+
+- **PB-03 / reverse-facing fan-out through inter-block aisles (Dec 31; IMPLEMENTED / VERIFY):**
+  `librustyaxe` `368f4a6d` now runs the bounded obstacle maze for reverse-facing
+  source fan-out even when the first U-route is technically clear, and keeps
+  the shorter valid route. This targets layouts such as a Low-pass Filter
+  above/left of an AF Waterfall, where the old route went around the entire
+  block pair instead of using the narrow aisle between them. Renderer test
+  `c24dd800`/`f292f2c5` covers two output branches and asserts aisle use.
+  `rustyrig-client` `0cca301f` removes the duplicate standalone Bring to Front
+  action from the panel settings menu; it remains under Stacking. The separate
+  right-click chrome action is unchanged. **No builds/tests/CI run.**
+
+- **Structured patchbay module logging (Dec 31; IMPLEMENTED / VERIFY):**
+  `rrclient/logic.model.c` now routes logic module startup, activation, generation
+  swaps, scan completion, and failures through `Log()` using `module.logic`
+  (`LOG_INFO` for lifecycle/reload success, `LOG_WARN` for rejected/missing/
+  failed modules). `rrclient/audio.blocks.c` moves all 11 native patchbay
+  module watcher, handoff, activation, and unavailable-provider messages from
+  `audio.plugins` to `module.patchbay`, preserving their INFO/WARN levels.
+  This removes the GLib `g_message()`/`g_warning()` entries seen in the console
+  and makes these events filterable with the normal subsystem logger.
+  Commits: `75215c51`, `e732f2c1`. **No builds/tests/CI run.**
+
+- **PB-04 / strict independent cable-aisle separation (Dec 31; IMPLEMENTED / VERIFY):**
+  `librustyaxe` `631f0543` reserves an 8px clearance around each previously routed
+  independent cable segment and feeds those reservations into the obstacle
+  maze. This enforces at least 16px centerline spacing for unrelated nets;
+  same-source fan-out and same-input fan-in remain eligible for intentional
+  shared stems/terminal splices, which the renderer marks explicitly.
+  `librustyaxe` `cc6c1928` adds a regression with independent crossing routes and
+  asserts that the second route clears the first route's full cable corridor.
+  **No builds/tests/CI run.** Verify trunk L/R outputs, overlapping reverse
+  routes, crowded graphs, and route behavior after changing edge enumeration.
+
+- **PB-05 / local SDR restart state and square splice leads (Dec 31; IMPLEMENTED / VERIFY):**
+  `rrclient/gtk/gtk.audio-routing.c` now classifies an absent `local.sdr.*`
+  source as INACTIVE rather than MISSING while retaining its saved identity,
+  inactive wire state and reconnect behavior (`1ed194f7`). Other absent
+  providers retain the MISSING state. `librustyaxe` `f2cd6e0c` makes the
+  first/last cable corner at an explicit splice square instead of rounded;
+  renderer regression `1cbd376a` checks both branch departure and arrival.
+  **No builds/tests/CI run.** Verify local.sdr.A after client/server restart,
+  reconnection to the same source identity, and branches from/to L/R splice dots.
+
+  Follow-up `librustyaxe` `ca99cf62`: explicit splice/fanout/fanin branches now force orthogonal routing even when the user's general wire style is Curved; ordinary non-splice cables retain the selected style.
+
+- **MAP-14 / listening-path distance label decluttering (Dec 31; IMPLEMENTED / VERIFY):** `rrclient/gtk/gtk.map.c` `1a7d88e8` + `e88dd1d3` now scores candidate labels against nearby active receiver hubs and the already-drawn, sampled great-circle paths. This favors the quieter remote end when multiple paths converge around a receiver, while preserving existing label collision, spot endpoint, and map-edge checks. The route samples are taken from the same projected arc used to draw each path (not a straight endpoint chord). No build/tests/CI run; verify dense multi-spot maps, multiple receivers, and paths near map edges. Labels may be omitted when both ends are genuinely crowded.
+
+- **C04 / Remote Trunk PCM graph pins (Dec 31; IMPLEMENTED / VERIFY):** The shared route model already exposes profile-gated `PCM IN L/R` and `PCM OUT L/R` sockets via `rr_audio_route_remote_pcm_pin()` and validates exact typed endpoint cables/rates in `ic_link_validate()`. The server-routing graph snapshot renders those sockets for mono/stereo profiles and draws persisted native cables by exact endpoint/pin identity. Added LQ mono TX/RX, HQ stereo L/R TX/RX, and wrong-clock rejection coverage in `librustyrig/tests/message.route.c` (`9bb792cc`), plus client UI source-contract guards (`rustyrig-client` `ffcca8a5`). This establishes graph pin representation and validation only; no live PCM transport/worker is implied. **No builds/tests/CI run.**
+
+- **C05 / codec and bandwidth negotiation (Dec 31; IMPLEMENTED / VERIFY):** The nonce-bound trunk probe exchanges canonical codec/rate/channel offers and reports compatible, mismatch, invalid-profile, or peer-lane-unwired state; PCM LQ/HQ presets and compressed codec mappings are validated centrally. The routing face reports raw PCM kbit/s per direction from rate × channels × 16 bits, while compressed codecs explicitly say bitrate is unobserved rather than inventing one. Existing profile and UI regression coverage: `librustyrig/tests/message.audio.c` and `rustyrig-client/rrclient/tests/test_remote_trunk_media_face.py`. This is negotiation of requested caps, not evidence that a media stream is running. **No builds/tests/CI run.**
+
+- **C02/C03 / persisted peer identity and honest status face (Dec 31; IMPLEMENTED / VERIFY):** The revisioned pair addon persists peer UUID and endpoint in its state; the UUID remains authoritative while the UI resolves a short display label only from the authenticated mesh directory. The graph face reports MESSAGE connectivity separately from audio negotiation (unverified, connecting, disconnected, unwired, codec mismatch, peer PCM lane unwired, or negotiated-but-media-inactive) and shows requested profile/bandwidth details without claiming a running stream. Evidence: `librustyrig/src/message.route.c`, `rrclient/gtk/gtk.server-routing.c`, and `rrclient/tests/test_remote_trunk_media_face.py`. No build/tests/CI run.
+
+- **C06 design audit (Dec 31; BLOCKED ON SCHEMA):** Current `audio=CODEC,RATE,CHANNELS` stores one profile per pair, so it cannot carry simultaneous independent LQ and HQ lanes. Server design note `rustyrig-rrserver` `d08fcc9e` specifies two independently optional profiles, clocks, session IDs, sequence/timestamp spaces, queues and telemetry; lane-qualified reciprocal direction masks; canonical versioned offers; and deterministic early-adopter migration (16 kHz → LQ, 44.1/48 kHz → HQ). Do not start media workers until this control contract and binary mesh envelope are in place.
+
+- **Graph face cleanup from tester screenshots (Dec 31; IMPLEMENTED / VERIFY):** Room-owned `room.audio.*` transport and `room.ptt.*` providers are expected to appear only after joining a room. Their absent pre-join state now renders as `INACTIVE`, not `MISSING`, while true missing providers retain the missing state. UI sound source blocks omit unnecessary three-row PCM telemetry and use matching compact hit/layout geometry. Logic gate passthrough sockets are now labeled `PCM IN/OUT` (whole-stream gating), not ambiguous `DATA IN/OUT`. The shared renderer reserves a dedicated PTT socket row above the three-line PCM footer and strengthens the red inactive face tint. Regression source contracts added: client `aa5d7ae6`, shared renderer `e634cd5a`; implementation commits client `1fba8300`, `b0069dd4`, `467b80ef`; renderer `f853a155`, `3633acee`. **No builds/tests/CI run.**

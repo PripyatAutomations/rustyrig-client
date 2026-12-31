@@ -264,12 +264,13 @@ gtk_module_objs += gtk/gtk.screensaver.o # Idle screensaver and gmatrix launcher
 gtk_module_objs += gtk/gtk.serial.o
 gtk_module_objs += gtk/gtk.spectrum.o
 gtk_module_objs += gtk/gtk.supervision.o # Independent supervision dialogs
-# Match the C guard to the objects actually linked into this GTK module.
-# The global USE_LIBNOTIFY config macro alone is not authoritative: if it
-# remains defined when the optional object is omitted, dlopen would fail
-# with an unresolved ui_notify_message symbol.
+# Build the notification provider only when requested. Its API declarations
+# and every call site use the same RR_GTK_HAS_LIBNOTIFY feature guard.
 ifeq (${USE_LIBNOTIFY},true)
-gtk_module_objs += gtk/gtk.notify.o	# Support for libnotify
+ifeq ($(shell pkg-config --exists libnotify && echo yes),)
+$(error USE_LIBNOTIFY=true but libnotify development files are unavailable (pkg-config libnotify))
+endif
+gtk_module_objs += gtk/gtk.notify.o
 notify_cflags := $(shell pkg-config --cflags libnotify)
 notify_ldflags := $(shell pkg-config --libs libnotify)
 endif
@@ -367,6 +368,8 @@ GTK_CFLAGS += -DRR_GTK_HAS_LIBNOTIFY=1 ${notify_cflags}
 endif
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
+
+
 # The entire graph and schematic renderer is supplied by librustyui-gtk.
 # Record a real DT_NEEDED dependency so dlopen never relies on accidentally
 # finding rrui_gtk_schematic_draw() in the client process.
@@ -382,6 +385,9 @@ endif
 endif
 endif
 GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
+ifeq (${USE_LIBNOTIFY},true)
+GTK_LDFLAGS += ${notify_ldflags}
+endif
 ifeq ($(OS),WIN64)
 # Unlike ELF dlopen(), PE/COFF requires the GTK DLL to resolve all direct
 # references at link time. Import executable-owned functions from rrclient.exe.a
@@ -390,6 +396,24 @@ ifeq ($(OS),WIN64)
 GTK_LDFLAGS += $(RRCLIENT_SCRIPT_LIBS) -lrustyrig -lfwdspmgr -lrrprotocol -lrustyaxe -lrustyirc -lcrypto -larchive
 GTK_LDFLAGS += -ldwmapi -ladvapi32 -lgdi32
 LDFLAGS_RRCLI += -ladvapi32
+endif
+
+# GNU make does not notice changes to a recipe's compiler flags. Keep a
+# signature of the effective GTK compile/link configuration and invalidate
+# GTK objects/module exactly when that configuration changes (for example,
+# USE_LIBNOTIFY toggling). This avoids stale objects retaining unresolved
+# optional-feature references after an incremental toolkit build.
+# Do not interpolate compiler flags into shell-quoted source here. Some
+# feature defines intentionally contain nested quotes (for example
+# -DRRPB_MODULE_DIR='"..."'), which would terminate the shell string.
+# Have GNU make write the signature input verbatim, then hash that file.
+GTK_BUILD_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-build.signature.input
+$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_INPUT)))
+$(file >$(GTK_BUILD_SIGNATURE_INPUT),$(CC) $(CFLAGS) $(CFLAGS_WARN) $(CFLAGS_RRCLI) $(LDFLAGS) $(GTK_CFLAGS) $(GTK_LDFLAGS) $(notify_cflags) $(notify_ldflags) $(USE_LIBNOTIFY) $(gtk_module_objs) $(GTK_RENDERER_LIBS))
+GTK_BUILD_SIGNATURE := $(shell sha256sum $(GTK_BUILD_SIGNATURE_INPUT) | cut -c1-32)
+GTK_BUILD_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-build.signature
+ifneq ($(shell cat $(GTK_BUILD_SIGNATURE_FILE) 2>/dev/null),$(GTK_BUILD_SIGNATURE))
+$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_FILE)); printf '%s\n' '$(GTK_BUILD_SIGNATURE)' > $(GTK_BUILD_SIGNATURE_FILE).tmp && mv -f $(GTK_BUILD_SIGNATURE_FILE).tmp $(GTK_BUILD_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
 endif
 
 # Generate a catalog of literal log subsystems for the GTK level composer.
@@ -439,9 +463,10 @@ ${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs} $(if $(filter WIN64,$(OS
 ifeq ($(OS),WIN64)
 	@objdump -f $@ | grep -Fq pei-x86-64 || { echo "ERROR: GTK module is not Win64 PE" >&2; exit 2; }
 else
-	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo "ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1" >&2; exit 2; }
-	@nm -D --undefined-only $@ | grep -Fq rrui_gtk_schematic_draw || { echo "ERROR: schematic renderer reference missing from GTK module" >&2; exit 2; }
-	@if nm -D --defined-only $@ | grep -Eq " [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$$"; then echo "ERROR: GTK module embeds a duplicate graph renderer" >&2; exit 2; fi
+	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo 'ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1' >&2; exit 2; }
+	@nm -D --undefined-only $@ | grep -Fq rrui_gtk_schematic_draw || { echo 'ERROR: schematic renderer reference missing from GTK module' >&2; exit 2; }
+	@if nm -D --undefined-only $@ | grep -Fq ui_notify_message; then echo 'ERROR: rrclient-gtk.so has an unresolved ui_notify_message reference; check USE_LIBNOTIFY and rebuild GTK module objects' >&2; exit 2; fi
+	@if nm -D --defined-only $@ | grep -E ' [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$$' >/dev/null; then echo 'ERROR: GTK module embeds a duplicate graph renderer' >&2; exit 2; fi
 endif
 	@ls -a1ls $@
 	@file $@

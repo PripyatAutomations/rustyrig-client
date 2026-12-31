@@ -13,6 +13,10 @@ DEB_WITH_GTK := $(if $(filter pkg.rustyrig.no-gtk,$(DEB_BUILD_PROFILES)),false,t
 DEB_GTK_PACKAGES := $(if $(filter false,$(DEB_WITH_GTK)),-Nrustyrig-client-gtk -Ngmatrix,)
 DEB_WITH_CODECS := $(if $(filter pkg.rustyrig.no-codecs,$(DEB_BUILD_PROFILES)),false,true)
 DEB_CODEC_FLAGS := USE_RECORDING_CODECS=$(DEB_WITH_CODECS)
+# rrpk's OPT_NOTIFY selection controls both the SDK package and the GTK
+# feature passed to the inner Make invocation.
+DEB_WITH_NOTIFY := $(if $(filter 1 true yes,$(RRPK_OPT_NOTIFY)),true,false)
+DEB_NOTIFY_FLAGS := USE_LIBNOTIFY=$(DEB_WITH_NOTIFY)
 DEB_CODEC_PACKAGES := $(if $(filter false,$(DEB_WITH_CODECS)),-Nrustyrig-client-codecs,)
 include mk/install-paths.mk
 
@@ -59,7 +63,7 @@ override_dh_auto_clean:
 
 override_dh_auto_build:
 	rm -f bin/rrclient bin/rrclient-gtk.so bin/rrclient-recording-codecs.so bin/rr-time-set-helper
-	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_RRSERVER=false WITH_HAMLIB=no USE_GPIO=false USE_GTK=$(DEB_WITH_GTK) $(DEB_TRANSPORT_FLAGS) $(DEB_RTL_FLAGS) $(DEB_CODEC_FLAGS)
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_RRSERVER=false WITH_HAMLIB=no USE_GPIO=false USE_GTK=$(DEB_WITH_GTK) $(DEB_TRANSPORT_FLAGS) $(DEB_RTL_FLAGS) $(DEB_CODEC_FLAGS) $(DEB_NOTIFY_FLAGS)
 
 override_dh_auto_install:
 	install -Dm755 bin/rrclient debian/rustyrig-client$(BINDIR)/rrclient

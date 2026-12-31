@@ -265,8 +265,9 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 120. :
                        (u->info.kind == 'J' || u->info.kind == 'Z') &&
                        pins[i].bit == RR_UTILITY_CONTROL ? 10. : pins[i].high;
-         p->step = (pins[i].bit == RR_UTILITY_CONTROL && u->info.kind != 'F') ||
-                   pins[i].bit == RR_UTILITY_THRESHOLD ? .05 : 1.;
+         p->step = pins[i].bit == RR_UTILITY_SENSITIVITY ? .1 :
+                   (((pins[i].bit == RR_UTILITY_CONTROL && u->info.kind != 'F') ||
+                     pins[i].bit == RR_UTILITY_THRESHOLD) ? .05 : 1.);
          /* A mixer or explicit resampler accepts producer-native PCM and
           * converts once at its own output boundary. Declaring its input
           * at the output clock would force editors to invent an upstream
@@ -748,7 +749,7 @@ static int pb_switch_handoff(void) {
    } else if(pb_tx_ongoing() || pb_busy_on_suspend) {
       pb_schedule_deferred();
    } else {
-      Log(LOG_WARN,"audio.plugins",
+      Log(LOG_WARN,"module.patchbay",
           "Multiport handoff declined: %s",error?error:"invalid state");
    }
    g_free(error);
@@ -776,7 +777,7 @@ static bool pb_refresh_meter(void) {
    if(swapped>0)pb_meter_lease=live.lease;
    else if(swapped<0) {
       if(pb_tx_ongoing() || pb_busy_on_suspend)pb_schedule_deferred();
-      else Log(LOG_WARN,"audio.plugins","Meter module handoff declined: %s",
+      else Log(LOG_WARN,"module.patchbay","Meter module handoff declined: %s",
                error?error:"incompatible generation");
    }
    g_free(error);
@@ -831,7 +832,7 @@ static int pb_gen_handoff(void) {
          pb_gen_instance[i]=nodes[i].instance;
       }
    } else if(pb_tx_ongoing() || pb_busy_on_suspend)pb_schedule_deferred();
-   else Log(LOG_WARN,"audio.plugins","Generator handoff declined: %s",
+   else Log(LOG_WARN,"module.patchbay","Generator handoff declined: %s",
             error?error:"incompatible state");
    g_free(error);
    return swaps;
@@ -858,7 +859,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    if(pb_tx_ongoing()) {
       pb_busy_retries = 0; /* PTT has no artificial retry limit. */
       pb_schedule_deferred();
-      Log(LOG_INFO,"audio.plugins",
+      Log(LOG_INFO,"module.patchbay",
           "Native module reload queued until PTT and remote TX release");
       return;
    }
@@ -873,19 +874,19 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
       } else if(pb_busy_on_suspend && pb_busy_retries < PB_MAX_BUSY_RETRIES) {
          ++pb_busy_retries;
          pb_schedule_deferred();
-         Log(LOG_INFO,"audio.plugins","Native block handoff busy; retry %u/%u",
+         Log(LOG_INFO,"module.patchbay","Native block handoff busy; retry %u/%u",
              pb_busy_retries,(unsigned)PB_MAX_BUSY_RETRIES);
       } else {
          /* Incompatible ABI/state will not heal by spinning the scheduler.
           * Retain old instances; another package change or manual Reload
           * can attempt migration again. */
-         Log(LOG_WARN,"audio.plugins","Native module reload declined: %s",
+         Log(LOG_WARN,"module.patchbay","Native module reload declined: %s",
              error?error:"migration incompatible or retry limit reached");
       }
    } else {
       pb_busy_retries=0;
       if(n || rejected)
-         Log(LOG_INFO,"audio.plugins",
+         Log(LOG_INFO,"module.patchbay",
              "Native modules added=%u rejected=%u swapped=%d",
              added,rejected,n);
    }
@@ -923,7 +924,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
                if(pb_gen_lease[i])activated++;
             }
          if(activated) {
-            Log(LOG_INFO,"audio.plugins",
+            Log(LOG_INFO,"module.patchbay",
                 "Activated %u previously unavailable graph module instances",
                 activated);
             /* Missing nodes keep their IDs and saved wires. Publish the
@@ -977,7 +978,7 @@ static void pb_start(void) {
    }
    GError *error=NULL;
    pb_watcher=rrpb_watch_new(pb_registry,RRPB_MODULE_DIR,pb_on_modules,NULL,&error);
-   if(error) { Log(LOG_INFO,"audio.plugins","Patchbay watch: %s",error->message);
+   if(error) { Log(LOG_INFO,"module.patchbay","Patchbay watch: %s",error->message);
                g_error_free(error); }
 }
 static void pb_clear_slot(unsigned slot) {
@@ -1023,7 +1024,7 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
          pb_switch_instance[slot-1]=instance;
       } else {
          rrpb_lease_release(lease);
-         Log(LOG_WARN,"audio.plugins",
+         Log(LOG_WARN,"module.patchbay",
              "No multiport module for %s at %u Hz (%s); output stays inactive",
              type,rate,pb_ids[slot-1]);
       }
@@ -1043,7 +1044,7 @@ static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
    if(!p->instance) {
       rrpb_lease_release(p->lease);
       memset(p,0,sizeof(*p));
-      Log(LOG_WARN,"audio.plugins",
+      Log(LOG_WARN,"module.patchbay",
           "No executable module for %s at %u Hz (block %s); output will fail closed",
           type,rate,pb_ids[slot-1]);
    }

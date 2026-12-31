@@ -386,7 +386,7 @@ static void frontend_gtk_bell_owner(void) {
 static void frontend_gtk_notify_owner(const char *title, const char *message) {
    if(!title || !*title || !message || !*message)return;
 #ifdef RR_GTK_HAS_LIBNOTIFY
-   if(ui_notify_message(title,message,NOTIFY_URGENCY_NORMAL,5000))
+   if(ui_notify_message(title,message,RR_UI_NOTIFY_URGENCY_NORMAL,5000))
       return;
 #endif
    /* The optional libnotify module may be absent or unavailable at runtime.

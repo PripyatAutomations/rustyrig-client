@@ -5230,11 +5230,18 @@ static void server_audio_view_build(server_audio_view_t *v) {
             (remote_pair || remote_in || remote_out)?
               audio_remote_trunk_observe(addon->id):NULL;
          const guint8 peer_led=peer_state?peer_state->led:0u;
-         rr_remote_audio_profile_t audio_profile={0};
+         rr_remote_audio_config_t audio_config={0};
          const gboolean profile_valid=!remote_pair ||
-            rr_remote_audio_profile_from_trunk(addon,&audio_profile);
-         const gboolean media_selected=remote_pair && profile_valid &&
-            audio_profile.codec!=RR_REMOTE_AUDIO_OFF;
+            rr_remote_audio_config_from_trunk(addon,&audio_config);
+         const gboolean lq_selected=remote_pair && profile_valid &&
+            audio_config.lq.codec!=RR_REMOTE_AUDIO_OFF;
+         const gboolean hq_selected=remote_pair && profile_valid &&
+            audio_config.hq.codec!=RR_REMOTE_AUDIO_OFF;
+         const gboolean media_selected=lq_selected || hq_selected;
+         const gboolean single_lane=media_selected && !(lq_selected && hq_selected);
+         const rr_remote_audio_profile_t *audio_profiles[2]={
+            &audio_config.lq,&audio_config.hq
+         };
          const char *peer_text=peer_led==1?"MESSAGE connected":
             peer_led==2?"connecting":
             peer_led==3?"disconnected":
@@ -5252,23 +5259,31 @@ static void server_audio_view_build(server_audio_view_t *v) {
           * raw PCM bandwidth has fractional kbit/s at 44.1 kHz. */
          gchar *media_caps=NULL;
          if(remote_pair) {
-            if(!profile_valid)
-               media_caps=g_strdup("Invalid stored audio profile");
-            else if(!media_selected)
-               media_caps=g_strdup("Audio: OFF (MESSAGE only)");
-            else {
-               const char *codec=rr_remote_audio_codec_name(audio_profile.codec);
-               const gboolean pcm=audio_profile.codec==RR_REMOTE_AUDIO_PCM_LQ ||
-                                  audio_profile.codec==RR_REMOTE_AUDIO_PCM_HQ;
-               const double kbps=(double)audio_profile.rate_hz *
-                                 (double)audio_profile.channels * 16./1000.;
-               media_caps=pcm?
-                  g_strdup_printf("Audio requested: %s · %u Hz · %s · raw %.1f kbit/s per direction",
-                     codec,audio_profile.rate_hz,
-                     audio_profile.channels==2?"stereo":"mono",kbps):
-                  g_strdup_printf("Audio requested: %s · %u Hz · %s · codec bitrate unobserved",
-                     codec,audio_profile.rate_hz,
-                     audio_profile.channels==2?"stereo":"mono");
+            if(!profile_valid) {
+               media_caps=g_strdup("Invalid stored LQ/HQ audio profiles");
+            } else {
+               GString *caps=g_string_new(NULL);
+               const char *lane_names[]={"LQ","HQ"};
+               for(guint lane=0;lane<2;lane++) {
+                  const rr_remote_audio_profile_t *profile=audio_profiles[lane];
+                  if(lane)g_string_append(caps,"\n");
+                  if(profile->codec==RR_REMOTE_AUDIO_OFF) {
+                     g_string_append_printf(caps,"%s: OFF",lane_names[lane]);
+                     continue;
+                  }
+                  const char *codec=rr_remote_audio_codec_name(profile->codec);
+                  const gboolean pcm=profile->codec==RR_REMOTE_AUDIO_PCM_LQ ||
+                                     profile->codec==RR_REMOTE_AUDIO_PCM_HQ;
+                  const double kbps=(double)profile->rate_hz *
+                                    (double)profile->channels * 16./1000.;
+                  g_string_append_printf(caps,
+                     "%s requested: %s · %u Hz · %s · ",lane_names[lane],
+                     codec,profile->rate_hz,
+                     profile->channels==2?"stereo":"mono");
+                  if(pcm)g_string_append_printf(caps,"raw %.1f kbit/s per direction",kbps);
+                  else g_string_append(caps,"codec bitrate unobserved");
+               }
+               media_caps=g_string_free(caps,FALSE);
             }
          }
          v->details[n]=native_cv?
@@ -5297,10 +5312,12 @@ static void server_audio_view_build(server_audio_view_t *v) {
          g_free(media_caps);
          rr_gtk_graph_port_t *pins=&v->ports[n*256u];
          guint inputs=0,outputs=0;
-         const guint pcm_channels=remote_pair &&
-            media_selected?audio_profile.channels:0u;
+         const guint pcm_ports=single_lane?
+            2u*audio_profiles[lq_selected?0u:1u]->channels:
+            (lq_selected?2u:0u)+(hq_selected?
+               2u*audio_config.hq.channels:0u);
          const guint port_count=native_slew?2u:native_cv_source?1u:
-            remote_pair?2u+pcm_channels*2u:
+            remote_pair?2u+pcm_ports:
             rpc?2u:message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
          if(rpc) {
@@ -5340,29 +5357,74 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   .x=RR_GTK_GRAPH_NODE_W,.y=98.
                };
             }
-            /* PCM sockets are graph-native. They are shown even when
-             * offline; the media worker remains inactive until both hosts
-             * negotiate an authorized stream and its fwdsp lifecycle. */
-            for(guint ch=0;ch<pcm_channels;ch++) {
-               const char *left=ch?"R":"L";
-               const guint input_index=2u+2u*ch;
-               const guint output_index=input_index+1u;
-               const guint input_socket=ch?RR_MSG_PORT_PCM_IN_R:RR_MSG_PORT_PCM_IN_L;
-               const guint output_socket=ch?RR_MSG_PORT_PCM_OUT_R:RR_MSG_PORT_PCM_OUT_L;
-               v->port_labels[n*256u+input_index]=g_strdup_printf("PCM IN %s",left);
-               pins[input_index]=(rr_gtk_graph_port_t){
-                  .name=v->port_labels[n*256u+input_index],
-                  .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
-                  .allow_inactive_patch=TRUE,.socket_id=input_socket,
-                  .x=0.,.y=152.+48.*ch
-               };
-               v->port_labels[n*256u+output_index]=g_strdup_printf("PCM OUT %s",left);
-               pins[output_index]=(rr_gtk_graph_port_t){
-                  .name=v->port_labels[n*256u+output_index],
-                  .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
-                  .allow_inactive_patch=TRUE,.socket_id=output_socket,
-                  .x=RR_GTK_GRAPH_NODE_W,.y=152.+48.*ch
-               };
+            /* LQ and HQ are independent graph lanes. Legacy single-lane
+             * profiles retain their old socket IDs so saved wires survive;
+             * dual-lane profiles use explicit lane-qualified identities. */
+            guint port=2u,row=0u;
+            if(single_lane) {
+               const rr_remote_audio_profile_t *profile=
+                  audio_profiles[lq_selected?0u:1u];
+               for(guint ch=0;ch<profile->channels;ch++) {
+                  const char *side=ch?"R":"L";
+                  const guint input_socket=ch?RR_MSG_PORT_PCM_IN_R:RR_MSG_PORT_PCM_IN_L;
+                  const guint output_socket=ch?RR_MSG_PORT_PCM_OUT_R:RR_MSG_PORT_PCM_OUT_L;
+                  v->port_labels[n*256u+port]=g_strdup_printf("PCM IN %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+                     .allow_inactive_patch=TRUE,.socket_id=input_socket,
+                     .x=0.,.y=152.+36.*row
+                  };
+                  port++;
+                  v->port_labels[n*256u+port]=g_strdup_printf("PCM OUT %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+                     .allow_inactive_patch=TRUE,.socket_id=output_socket,
+                     .x=RR_GTK_GRAPH_NODE_W,.y=152.+36.*row
+                  };
+                  port++;row++;
+               }
+            } else {
+               if(lq_selected) {
+                  v->port_labels[n*256u+port]=g_strdup("LQ PCM IN");
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+                     .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_PCM_LQ_IN,
+                     .x=0.,.y=152.+36.*row
+                  };
+                  port++;
+                  v->port_labels[n*256u+port]=g_strdup("LQ PCM OUT");
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+                     .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_PCM_LQ_OUT,
+                     .x=RR_GTK_GRAPH_NODE_W,.y=152.+36.*row
+                  };
+                  port++;row++;
+               }
+               if(hq_selected)for(guint ch=0;ch<audio_config.hq.channels;ch++) {
+                  const char *side=ch?"R":"L";
+                  const guint input_socket=ch?RR_MSG_PORT_PCM_HQ_IN_R:RR_MSG_PORT_PCM_HQ_IN_L;
+                  const guint output_socket=ch?RR_MSG_PORT_PCM_HQ_OUT_R:RR_MSG_PORT_PCM_HQ_OUT_L;
+                  v->port_labels[n*256u+port]=g_strdup_printf("HQ PCM IN %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+                     .allow_inactive_patch=TRUE,.socket_id=input_socket,
+                     .x=0.,.y=152.+36.*row
+                  };
+                  port++;
+                  v->port_labels[n*256u+port]=g_strdup_printf("HQ PCM OUT %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+                     .allow_inactive_patch=TRUE,.socket_id=output_socket,
+                     .x=RR_GTK_GRAPH_NODE_W,.y=152.+36.*row
+                  };
+                  port++;row++;
+               }
             }
          }
          if(native_cv) {
@@ -9401,8 +9463,10 @@ static void audio_message_codec_changed(GtkComboBox *combo,gpointer user) {
       gtk_combo_box_set_active_id(rate,"48000");
       gtk_combo_box_set_active_id(channels,"2");
    } else {
-      gtk_combo_box_set_active_id(rate,"16000");
-      gtk_combo_box_set_active_id(channels,"1");
+      const gboolean hq=GPOINTER_TO_INT(
+         g_object_get_data(G_OBJECT(combo),"message-hq"));
+      gtk_combo_box_set_active_id(rate,hq?"48000":"16000");
+      gtk_combo_box_set_active_id(channels,hq?"2":"1");
    }
 }
 static gboolean audio_slew_settings(rr_audio_route_addon_t *node) {
@@ -9578,61 +9642,78 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    gtk_grid_attach(GTK_GRID(grid),self,1,2,1,1);
    const gboolean paired=!strcmp(node->plugin_id,
       RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
-   rr_remote_audio_profile_t profile={0};
-   if(paired)(void)rr_remote_audio_profile_from_trunk(node,&profile);
-   GtkWidget *codec=NULL,*rate=NULL,*channels=NULL;
+   rr_remote_audio_config_t audio_config={0};
+   if(paired)(void)rr_remote_audio_config_from_trunk(node,&audio_config);
+   GtkWidget *codecs[2]={NULL,NULL},*rates[2]={NULL,NULL},
+             *channels[2]={NULL,NULL};
    if(paired) {
-      codec=gtk_combo_box_text_new();
-      for(unsigned i=RR_REMOTE_AUDIO_OFF;i<=RR_REMOTE_AUDIO_PCM_HQ;i++) {
-         const char *id=rr_remote_audio_codec_name((rr_remote_audio_codec_t)i);
-         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(codec),id,id);
+      const rr_remote_audio_profile_t *profiles[]={&audio_config.lq,&audio_config.hq};
+      const char *lane_names[]={"LQ","HQ"};
+      for(guint lane=0;lane<2;lane++) {
+         const gboolean hq=lane==1u;
+         const guint row=3u+lane*3u;
+         codecs[lane]=gtk_combo_box_text_new();
+         const rr_remote_audio_codec_t allowed_lq[]={
+            RR_REMOTE_AUDIO_OFF,RR_REMOTE_AUDIO_OPUS,RR_REMOTE_AUDIO_G722,
+            RR_REMOTE_AUDIO_FLAC,RR_REMOTE_AUDIO_PCM_LQ
+         };
+         const rr_remote_audio_codec_t allowed_hq[]={
+            RR_REMOTE_AUDIO_OFF,RR_REMOTE_AUDIO_OPUS,RR_REMOTE_AUDIO_PCM_HQ
+         };
+         const rr_remote_audio_codec_t *allowed=hq?allowed_hq:allowed_lq;
+         const guint allowed_count=hq?G_N_ELEMENTS(allowed_hq):
+                                       G_N_ELEMENTS(allowed_lq);
+         for(guint i=0;i<allowed_count;i++) {
+            const char *id=rr_remote_audio_codec_name(allowed[i]);
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(codecs[lane]),id,id);
+         }
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(codecs[lane]),
+            rr_remote_audio_codec_name(profiles[lane]->codec));
+         rates[lane]=gtk_combo_box_text_new();
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"0","OFF");
+         if(hq) {
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"44100","44.1 kHz");
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"48000","48 kHz");
+         } else
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"16000","16 kHz");
+         channels[lane]=gtk_combo_box_text_new();
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels[lane]),"0","OFF");
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels[lane]),"1","Mono");
+         if(hq)gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels[lane]),"2","Stereo");
+         char selected[16];
+         g_snprintf(selected,sizeof(selected),"%u",profiles[lane]->rate_hz);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(rates[lane]),selected);
+         g_snprintf(selected,sizeof(selected),"%u",profiles[lane]->channels);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(channels[lane]),selected);
+         g_object_set_data(G_OBJECT(codecs[lane]),"message-rate",rates[lane]);
+         g_object_set_data(G_OBJECT(codecs[lane]),"message-channels",channels[lane]);
+         g_object_set_data(G_OBJECT(codecs[lane]),"message-hq",GINT_TO_POINTER(hq));
+         g_signal_connect(codecs[lane],"changed",
+                          G_CALLBACK(audio_message_codec_changed),NULL);
+         gchar *label=g_strdup_printf("%s codec",lane_names[lane]);
+         gtk_grid_attach(GTK_GRID(grid),gtk_label_new(label),0,(gint)row,1,1);
+         g_free(label);
+         gtk_grid_attach(GTK_GRID(grid),codecs[lane],1,(gint)row,1,1);
+         label=g_strdup_printf("%s sample rate",lane_names[lane]);
+         gtk_grid_attach(GTK_GRID(grid),gtk_label_new(label),0,(gint)row+1,1,1);
+         g_free(label);
+         gtk_grid_attach(GTK_GRID(grid),rates[lane],1,(gint)row+1,1,1);
+         label=g_strdup_printf("%s channels",lane_names[lane]);
+         gtk_grid_attach(GTK_GRID(grid),gtk_label_new(label),0,(gint)row+2,1,1);
+         g_free(label);
+         gtk_grid_attach(GTK_GRID(grid),channels[lane],1,(gint)row+2,1,1);
       }
-      gtk_combo_box_set_active(GTK_COMBO_BOX(codec),(gint)profile.codec);
-      rate=gtk_combo_box_text_new();
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"0","N/A");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"16000","16 kHz (LQ)");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"44100","44.1 kHz (HQ)");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"48000","48 kHz (HQ)");
-      char selected[16];
-      g_snprintf(selected,sizeof(selected),"%u",profile.rate_hz);
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate),selected);
-      channels=gtk_combo_box_text_new();
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"0","N/A");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"1","Mono");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"2","Stereo");
-      g_snprintf(selected,sizeof(selected),"%u",profile.channels);
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(channels),selected);
-      g_object_set_data(G_OBJECT(codec),"message-rate",rate);
-      g_object_set_data(G_OBJECT(codec),"message-channels",channels);
-      g_signal_connect(codec,"changed",
-                       G_CALLBACK(audio_message_codec_changed),NULL);
-      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio codec"),0,3,1,1);
-      gtk_widget_set_tooltip_text(codec,
-         "Codec negotiated for the separate audio transport. Off disables audio, "
-         "but leaves MESSAGE event routing available.");
-      gtk_widget_set_tooltip_text(rate,
-         "Audio sampling clock: 16 kHz for low-quality voice; 44.1 or 48 kHz "
-         "for high-quality audio. Must agree with the chosen codec.");
-      gtk_widget_set_tooltip_text(channels,
-         "One channel for mono, two for independent left/right stereo. "
-         "Stereo costs more bandwidth.");
-      gtk_grid_attach(GTK_GRID(grid),codec,1,3,1,1);
-      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio sample rate"),0,4,1,1);
-      gtk_grid_attach(GTK_GRID(grid),rate,1,4,1,1);
-      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio channels"),0,5,1,1);
-      gtk_grid_attach(GTK_GRID(grid),channels,1,5,1,1);
       GtkWidget *help=gtk_label_new(
-         "Compressed: Opus (16 kHz mono, 48 kHz mono/stereo), "
-         "G.722 and FLAC (16 kHz mono). PCM: 16 kHz mono or "
-         "44.1/48 kHz mono/stereo. Audio uses a separately negotiated "
-         "media transport, never MESSAGE payloads. Saving a profile "
-         "does not launch fwdsp or establish a media stream.");
+         "LQ is independent 16 kHz mono. HQ is independent 44.1/48 kHz mono/stereo. "
+         "Either lane may be OFF. Compressed: Opus (LQ or 48 kHz HQ), "
+         "G.722/FLAC (LQ). PCM uses separate raw bandwidth in each direction. "
+         "Saving profiles does not launch workers or establish media streams.");
       gtk_label_set_line_wrap(GTK_LABEL(help),TRUE);
       gtk_label_set_line_wrap_mode(GTK_LABEL(help),PANGO_WRAP_WORD_CHAR);
       gtk_label_set_max_width_chars(GTK_LABEL(help),48);
       gtk_widget_set_halign(help,GTK_ALIGN_START);
       gtk_widget_set_hexpand(help,FALSE);
-      gtk_grid_attach(GTK_GRID(grid),help,0,6,2,1);
+      gtk_grid_attach(GTK_GRID(grid),help,0,9,2,1);
    }
    GtkWidget *secure_messages=gtk_check_button_new_with_label(
       "Secure messages (signed + end-to-end encrypted)");
@@ -9641,7 +9722,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       "Encrypt MESSAGE/RPC payloads to the selected server's verified "
       "X25519 key. If encryption cannot be established, refuse delivery; "
       "this does not encrypt the separate PCM transport.");
-   gtk_grid_attach(GTK_GRID(grid),secure_messages,0,paired?7:3,2,1);
+   gtk_grid_attach(GTK_GRID(grid),secure_messages,0,paired?10:3,2,1);
    GtkWidget *note=gtk_label_new(
       "Pairing requires an authorized editor on BOTH hosts. "
       "On the other rrserver, open Remote Routing, acquire its graph edit "
@@ -9656,7 +9737,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    gtk_label_set_max_width_chars(GTK_LABEL(note),48);
    gtk_widget_set_halign(note,GTK_ALIGN_START);
    gtk_widget_set_hexpand(note,FALSE);
-   gtk_grid_attach(GTK_GRID(grid),note,0,paired?8:4,2,1);
+   gtk_grid_attach(GTK_GRID(grid),note,0,paired?11:4,2,1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
                       grid,TRUE,TRUE,0);
    gtk_widget_show_all(grid);
@@ -9671,54 +9752,58 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
          gtk_entry_get_text(GTK_ENTRY(endpoint)));
       gboolean valid=rr_audio_route_message_trunk_config(&next,NULL,NULL);
       if(valid && paired) {
-         rr_remote_audio_profile_t desired={0};
-         const char *chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(codec));
-         const char *rate_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
-         const char *channels_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels));
-         valid=chosen && rate_id && channels_id;
-         if(valid) {
-            gboolean recognized=FALSE;
-            for(unsigned i=0;i<=RR_REMOTE_AUDIO_PCM_HQ;i++)
+         rr_remote_audio_config_t desired={0};
+         rr_remote_audio_profile_t *profiles[]={&desired.lq,&desired.hq};
+         double raw_kbps=0.;
+         gboolean recognized=TRUE;
+         for(guint lane=0;lane<2;lane++) {
+            const char *chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(codecs[lane]));
+            const char *rate_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rates[lane]));
+            const char *channels_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels[lane]));
+            if(!chosen || !rate_id || !channels_id) {
+               recognized=FALSE;break;
+            }
+            gboolean codec_found=FALSE;
+            for(unsigned i=RR_REMOTE_AUDIO_OFF;i<=RR_REMOTE_AUDIO_PCM_HQ;i++)
                if(!strcmp(chosen,rr_remote_audio_codec_name((rr_remote_audio_codec_t)i))) {
-                  desired.codec=(rr_remote_audio_codec_t)i;
-                  recognized=TRUE;break;
+                  profiles[lane]->codec=(rr_remote_audio_codec_t)i;
+                  codec_found=TRUE;break;
                }
-            desired.rate_hz=(unsigned)g_ascii_strtoull(rate_id,NULL,10);
-            desired.channels=(unsigned)g_ascii_strtoull(channels_id,NULL,10);
-            valid=recognized && rr_remote_audio_profile_valid(&desired) &&
-                  rr_remote_audio_profile_set_trunk(&next,&desired);
-            if(valid && (desired.codec==RR_REMOTE_AUDIO_PCM_LQ ||
-                         desired.codec==RR_REMOTE_AUDIO_PCM_HQ)) {
-               /* Use the actual 16-bit sample clock rather than the
-                * truncated integer kbps helper: 44.1 kHz = 705.6 kbps
-                * mono / 1411.2 kbps stereo, before framing. */
-               const double kbps=(double)desired.rate_hz*
-                                  (double)desired.channels*16.0/1000.0;
-               char warning[512];
-               g_snprintf(warning,sizeof(warning),
-                  "Uncompressed PCM: %.1f kbit/sec per active stream "
-                  "(%.1f kbit/sec for simultaneous send and receive). "
-                  "This excludes IP, WebSocket/TLS and packet overhead; "
-                  "actual link usage will be higher. "
-                  "Use PCM anyway, or return to choose compressed audio?",
-                  kbps,2.0*kbps);
-               GtkWidget *confirm=gtk_message_dialog_new(parent,
-                  GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"%s",warning);
-               gtk_dialog_add_buttons(GTK_DIALOG(confirm),
-                  "_Change codec",GTK_RESPONSE_CANCEL,
-                  "_Continue with PCM",GTK_RESPONSE_ACCEPT,NULL);
-               gboolean accepted=rr_gtk_mdi_dialog_run(
-                  GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
-               gtk_widget_destroy(confirm);
-               if(!accepted) {
-                  gtk_widget_grab_focus(codec);
-                  continue; /* Keep Properties open to change codec. */
-               }
+            if(!codec_found) {recognized=FALSE;break;}
+            profiles[lane]->rate_hz=(unsigned)g_ascii_strtoull(rate_id,NULL,10);
+            profiles[lane]->channels=(unsigned)g_ascii_strtoull(channels_id,NULL,10);
+            if(profiles[lane]->codec==RR_REMOTE_AUDIO_PCM_LQ ||
+               profiles[lane]->codec==RR_REMOTE_AUDIO_PCM_HQ)
+               raw_kbps+=(double)profiles[lane]->rate_hz*
+                         (double)profiles[lane]->channels*16.0/1000.0;
+         }
+         valid=recognized && rr_remote_audio_config_valid(&desired) &&
+               rr_remote_audio_config_set_trunk(&next,&desired);
+         if(valid && raw_kbps>0.) {
+            char warning[512];
+            g_snprintf(warning,sizeof(warning),
+               "Uncompressed PCM: %.1f kbit/sec per direction across enabled lanes "
+               "(%.1f kbit/sec for simultaneous send and receive). "
+               "This excludes IP, WebSocket/TLS and packet overhead; "
+               "actual link usage will be higher. "
+               "Use PCM anyway, or return to choose compressed audio?",
+               raw_kbps,2.0*raw_kbps);
+            GtkWidget *confirm=gtk_message_dialog_new(parent,
+               GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"%s",warning);
+            gtk_dialog_add_buttons(GTK_DIALOG(confirm),
+               "_Change codec",GTK_RESPONSE_CANCEL,
+               "_Continue with PCM",GTK_RESPONSE_ACCEPT,NULL);
+            gboolean accepted=rr_gtk_mdi_dialog_run(
+               GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
+            gtk_widget_destroy(confirm);
+            if(!accepted) {
+               gtk_widget_grab_focus(codecs[0]);
+               continue;
             }
          }
          if(!valid)audio_status_set(
-            "Invalid audio profile or PCM bandwidth not accepted. "
-            "LQ uses 16 kHz mono; HQ uses 44.1/48 kHz mono or stereo.");
+            "Invalid LQ/HQ audio configuration. LQ is 16 kHz mono; "
+            "HQ is 44.1/48 kHz mono or stereo.");
       }
       if(valid && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(secure_messages))) {
          const size_t len=strlen(next.state);

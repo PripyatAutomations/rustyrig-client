@@ -193,7 +193,29 @@ static void test_independent_pcm_wire_states(void) {
    graph_missing_since[0]=graph_missing_since[1]=graph_missing_since[2]=0;
    g_free(g);
 }
+static void test_active_drag_remap(void) {
+   const guint reorder[]={1,2,0};
+   graph_node_drag=1;
+   graph_node_moved=TRUE;
+   graph_group_member[0]=TRUE;
+   graph_group_member[1]=TRUE;
+   graph_group_origin_x[0]=111.;
+   graph_group_origin_y[0]=222.;
+   graph_group_origin_x[1]=333.;
+   graph_group_origin_y[1]=444.;
+   assert(routing_graph_drag_remap(reorder,3,3));
+   assert(graph_node_drag==2 && graph_node_moved);
+   assert(graph_group_member[1] && graph_group_member[2]);
+   assert(graph_group_origin_x[1]==111. && graph_group_origin_y[1]==222.);
+   assert(graph_group_origin_x[2]==333. && graph_group_origin_y[2]==444.);
+   const guint removed[]={G_MAXUINT,0,1};
+   graph_node_drag=0;
+   assert(!routing_graph_drag_remap(removed,3,3));
+   assert(graph_node_drag==-1 && !graph_node_moved);
+   assert(!graph_group_member[1] && !graph_group_member[2]);
+}
 int main(int argc, char **argv) {
+   test_active_drag_remap();
    test_independent_pcm_wire_states();
    gtk_test_events_init();
    gtk_init(&argc, &argv);
