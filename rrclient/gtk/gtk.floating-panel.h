@@ -115,6 +115,9 @@ gboolean rr_floating_panel_set_visible_named(const char *id, gboolean visible);
 void rr_floating_panels_view_changed(GtkWidget *page);
 gboolean rr_floating_panel_visible_in_view(const char *id);
 void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible);
+/* Target the page that owned a menu when it opened, even if focus moves. */
+void rr_floating_panel_set_visible_in_page(const char *id, gboolean visible,
+                                            GtkWidget *page);
 /* Bulk placement of already-instantiated panels in the active notebook view.
  * only_here clears their visibility in all other remembered and open views,
  * including future tabs. Unselected panels are never changed. */
