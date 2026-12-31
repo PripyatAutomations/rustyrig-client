@@ -15466,12 +15466,17 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
    const GdkRGBA *color = on ? &c->on_color : &c->off_color;
    gdk_cairo_set_source_rgba(cr,color);
    if (!strcmp(style,"rocker") || !strcmp(style,"button")) {
-      switch_round_rect(cr,18,8,64,32,4);
+      /* Keep momentary/toggle buttons compact rather than filling most of
+       * the control face. Rockers retain enough width for their O/I marks. */
+      const gboolean rocker = !strcmp(style,"rocker");
+      const double left = rocker ? 26. : 29.;
+      const double width = rocker ? 48. : 42.;
+      switch_round_rect(cr,left,8,width,32,rocker?5:7);
       cairo_fill_preserve(cr); cairo_set_source_rgb(cr,.60,.64,.67); cairo_stroke(cr);
-      if (!strcmp(style,"rocker")) {
+      if (rocker) {
          cairo_set_source_rgba(cr,1,1,1,.25);
-         cairo_rectangle(cr,21,on?11:32,58,5); cairo_fill(cr);
-         switch_text(cr,"O",34,29,12); switch_text(cr,"I",66,29,12);
+         cairo_rectangle(cr,left+3,on?11:32,width-6,5); cairo_fill(cr);
+         switch_text(cr,"O",39,29,12); switch_text(cr,"I",61,29,12);
       } else switch_text(cr,on?"ON":"OFF",50,29,12);
    } else if (!strcmp(style,"lever")) {
       cairo_set_source_rgb(cr,.09,.11,.12); cairo_arc(cr,50,27,16,0,2*G_PI); cairo_fill_preserve(cr);
@@ -15495,8 +15500,8 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
       gdk_cairo_set_source_rgba(cr,color); cairo_arc(cr,50,24,13,0,2*G_PI); cairo_fill(cr);
       cairo_set_source_rgba(cr,1,1,1,on?.30:.06); cairo_arc(cr,46,20,5,0,2*G_PI); cairo_fill(cr);
    } else {
-      switch_round_rect(cr,18,10,64,28,14); cairo_fill(cr);
-      cairo_set_source_rgb(cr,.88,.90,.92); cairo_arc(cr,on?68:32,24,11,0,2*G_PI); cairo_fill(cr);
+      switch_round_rect(cr,29,10,42,28,14); cairo_fill(cr);
+      cairo_set_source_rgb(cr,.88,.90,.92); cairo_arc(cr,on?61:39,24,9,0,2*G_PI); cairo_fill(cr);
    }
    switch_text(cr,on?"ON · 1":"OFF · 0",50,55,10);
    cairo_restore(cr);
