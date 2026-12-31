@@ -5130,24 +5130,42 @@ void rr_floating_panel_foreach(RRFloatPanelVisitor visit, gpointer user) {
       visit(p->id, p->title ? gtk_label_get_text(GTK_LABEL(p->title)) : p->id, visible, script_location(p), user);
    }
 }
+void rr_floating_panel_set_visible_in_page(const char *id, gboolean visible,
+                                            GtkWidget *page) {
+   RRFloatPanel *panel=script_panel_by_id(id);
+   if(!panel || panel->modal || !GTK_IS_WIDGET(page) ||
+      !GTK_IS_NOTEBOOK(panel->tabs) ||
+      gtk_notebook_page_num(panel->tabs,page)<0)return;
+   /* Always update the tab that owned the click, never a later selection.
+    * Preserve All tabs as the default for other views. */
+   char *view=panel_view_name(page);
+   char *key=panel_view_pref_named(id,view);
+   rrclient_database_setting_set(key,visible?"true":"false");
+   panel_view_remember(view);
+   g_free(key);g_free(view);
+   GtkWidget *current=gtk_notebook_get_nth_page(panel->tabs,
+      gtk_notebook_get_current_page(panel->tabs));
+   if(current!=page)return;
+   if(visible) {
+      if(panel->explicitly_hidden || panel->minimized)
+         rr_floating_panel_present(panel);
+      else {
+         panel_temporary_visibility(panel);
+         panel_room_visibility(panel);
+      }
+   } else {
+      /* A tab-local hide does not turn into a global close/minimize. */
+      panel->temporary_override=FALSE;
+      panel_temporary_visibility(panel);
+      panel_room_visibility(panel);
+   }
+}
 void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible) {
-   if (!id || !*id) {
-      return;
-   }
-   RRFloatPanel *panel = script_panel_by_id(id);
-   /* This-view visibility is always an explicit override. Leave the
-    * All tabs default alone, so future views inherit the user's template. */
-   char *key = panel_view_pref(id);
-   rrclient_database_setting_set(key, visible ? "true" : "false");
-   g_free(key);
-   if (!panel || panel->modal) {
-      return;
-   }
-   if (visible && (panel->explicitly_hidden || panel->minimized)) {
-      rr_floating_panel_present(panel);
-   }
-   panel_temporary_visibility(panel);
-   panel_room_visibility(panel);
+   RRFloatPanel *panel=script_panel_by_id(id);
+   if(!panel || !GTK_IS_NOTEBOOK(panel->tabs))return;
+   GtkWidget *page=gtk_notebook_get_nth_page(panel->tabs,
+      gtk_notebook_get_current_page(panel->tabs));
+   if(page)rr_floating_panel_set_visible_in_page(id,visible,page);
 }
 void rr_floating_panels_show_in_page(const char *const *ids,
                                      gsize count, gboolean only_here,
