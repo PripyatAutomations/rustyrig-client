@@ -30,4 +30,15 @@ wire_labels = (root / "rrclient/gtk/gtk.wire-labels.h").read_text()
 assert "rr_wire_label_inside(f->viewport,ax,ay)" in wire_labels
 assert "rr_wire_label_inside(f->viewport,zx,zy)" in wire_labels
 assert "if (rr_wire_label_inside(f->viewport,ax,ay) &&" in wire_labels
+# Bulk removal must traverse a mutating PCM link array backwards, and
+# include persisted trunk legs even when no direct graph link is painted.
+assert "for (gint i=(gint)graph_snapshot->link_count-1;i>=0;i--)" in routing
+assert "routing_trunk_detach_wire(&wire)" in routing
+assert "g_hash_table_contains(ids,w->terminal)" in routing
+# A paired AF waterfall has a direct core binding that can be absent from
+# the graph snapshot. Only clear the verified, matching physical input.
+assert "info.kind==RR_UTILITY_AF_VIEW && channel>=0 && channel<=1" in routing
+assert "const char *bound=channel?info.source_b:info.source_a;" in routing
+assert "if(!strcmp(bound,source))" in routing
+assert "rr_audio_utility_request(&req);" in routing
 print("PASS: routing wire submenu and auto-toggle order")
