@@ -10748,9 +10748,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
        * identity: user labels remain a separate optional annotation. */
       /* Routing a mono PCM source to both mixer lanes duplicates that mono
        * lane; it does not turn the network codec into stereo. */
-      /* SDR route metadata is now the Boolean MUTE status, not a
-       * hidden mixer subscription. Actual fanout is shown by graph wires. */
-      const char *route = audio_local_sdr_source_id(n->id) ?
+      /* SDR/room RX route metadata now represents the Boolean MUTE
+       * control. Mixer fanout is shown by graph wires, not route letters. */
+      const gboolean graph_rx = audio_local_sdr_source_id(n->id) ||
+          (g_str_has_prefix(n->id,"room.audio.") &&
+           g_str_has_suffix(n->id,".rx"));
+      const char *route = graph_rx ?
                           (n->route == 'M' ? "Muted" : "Graph PCM") :
                           n->route == 'L' ? "L" :
                           n->route == 'R' ? "R" :
