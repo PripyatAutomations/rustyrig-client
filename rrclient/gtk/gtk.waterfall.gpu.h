@@ -20,7 +20,7 @@ typedef struct {
    const void *source;
    rr_wf_gl_sample_t sample;
    rr_wf_gl_boundary_t boundary;
-   unsigned rows,palette,angle,peak_height;
+   unsigned rows,row_step,columns,palette,angle,peak_height;
    double plot_height;
 } rr_wf_gl_scene_t;
 static void rr_wf_gl_state_free(gpointer data) { g_free(data); }
@@ -116,7 +116,7 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
    if(!state || !rr_wf_gl_init(area,state))return FALSE;
    const double w=gtk_widget_get_allocated_width(GTK_WIDGET(area));
    const double h=gtk_widget_get_allocated_height(GTK_WIDGET(area));
-   const unsigned columns=(unsigned)MIN(256,MAX(64,(int)w/4));
+   const unsigned columns=MIN(256,MAX(8,scene->columns));
    const double lean[]={.055,.12,.20};
    const double slopes[]={.40,.57,.70};
    const double peaks[]={.23,.36,.49};
@@ -157,8 +157,9 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
       grid[grid_count++]=rr_wf_gl_vertex(x+skew,floor_y-retreat,.42,.62,.75,.20,w,h);
    }
    rr_wf_gl_upload(state,grid,grid_count,GL_LINES);
-   for(int age=(int)scene->rows-1;age>=0;age--) {
-      const double d=(double)age/MAX(1,scene->rows-1);
+   for(int ridge=(int)scene->rows-1;ridge>=0;ridge--) {
+      const unsigned age=(unsigned)ridge*MAX(1u,scene->row_step);
+      const double d=(double)ridge/MAX(1,scene->rows-1);
       const double x0=side+d*skew,base=floor_y-d*retreat;
       const double amplitude_now=amplitude*(1.-d*.38);
       for(unsigned i=0;i<=columns;i++) {
