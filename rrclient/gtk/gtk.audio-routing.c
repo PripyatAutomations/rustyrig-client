@@ -16932,6 +16932,16 @@ static guint routing_wire_action_link_count(GHashTable *ids) {
          count++;
       }
    }
+   /* Trunk legs are owned by the persistent paired-trunk graph, not the
+    * ordinary PCM snapshot. Their count and removal must follow the same
+    * Disconnect All action or selecting a waterfall leaves them behind. */
+   for (guint i=0;routing_trunk_wires && i<routing_trunk_wires->len;i++) {
+      const routing_trunk_wire_t *w=g_ptr_array_index(routing_trunk_wires,i);
+      if(routing_trunk_wire_exists(w) &&
+         (g_hash_table_contains(ids,w->terminal) ||
+          g_hash_table_contains(ids,w->trunk)))
+         count++;
+   }
    count+=routing_compact_wire_count_for_set(ids);
    for (unsigned i = 0; i < rr_logic_wire_count; i++) {
       if (g_hash_table_contains(ids, rr_logic_wires[i].from) || g_hash_table_contains(ids, rr_logic_wires[i].to)) {
@@ -17032,31 +17042,50 @@ static void routing_wire_disconnect_all_action(GtkMenuItem *item, gpointer unuse
          rr_logic_disconnect_index((unsigned)i);
       }
    }
-   /* Requests are asynchronous, so use one immutable snapshot and issue
-    * each distinct physical channel exactly once. */
-   for (guint i = 0; i < graph_snapshot->link_count; i++) {
-      const rr_ag_view_link_t *link = &graph_snapshot->links[i];
-      if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count) {
-         continue;
-      }
-      const char *from = graph_snapshot->nodes[link->src].id;
-      const char *to = graph_snapshot->nodes[link->dst].id;
-      if (!g_hash_table_contains(set, from) && !g_hash_table_contains(set, to)) {
-         continue;
-      }
-      if (link->kind == RR_AG_NUMBER) {
-         routing_disconnect_link(i, link->control_pin);
-      } else if (link->kind == RR_AG_CONTROL) {
-         routing_disconnect_link(i, 0);
+   /* The core snapshot can shrink immediately after a successful edit.
+    * Traverse backwards and copy the channel mask BEFORE issuing either
+    * per-channel request; ascending traversal skipped subsequent cables
+    * when a preceding link was removed. */
+   guint failed=0;
+   for (gint i=(gint)graph_snapshot->link_count-1;i>=0;i--) {
+      if((guint)i>=graph_snapshot->link_count)continue;
+      const rr_ag_view_link_t original=graph_snapshot->links[i];
+      if (original.src >= graph_snapshot->node_count ||
+          original.dst >= graph_snapshot->node_count)continue;
+      const char *from=graph_snapshot->nodes[original.src].id;
+      const char *to=graph_snapshot->nodes[original.dst].id;
+      if (!g_hash_table_contains(set,from) &&
+          !g_hash_table_contains(set,to))continue;
+      if (original.kind==RR_AG_NUMBER) {
+         if(!routing_disconnect_link((guint)i,original.control_pin))failed++;
+      } else if(original.kind==RR_AG_CONTROL) {
+         if(!routing_disconnect_link((guint)i,0))failed++;
       } else {
-         if (link->dst_channels & RR_AG_CHANNEL_LEFT) {
-            routing_disconnect_link(i, 0);
-         }
-         if (link->dst_channels & RR_AG_CHANNEL_RIGHT) {
-            routing_disconnect_link(i, 1);
-         }
+         /* Right first: both channels may live in one combined link;
+          * the first call can replace its link with a left-only tail. */
+         if((original.dst_channels & RR_AG_CHANNEL_RIGHT) &&
+            !routing_disconnect_link((guint)i,1))failed++;
+         if((original.dst_channels & RR_AG_CHANNEL_LEFT) &&
+            (guint)i<graph_snapshot->link_count &&
+            !routing_disconnect_link((guint)i,0))failed++;
       }
    }
+   /* Paired-trunk terminal legs are separate saved objects; removing the
+    * matching leg must not mutate the array we're iterating forwards. */
+   for (gint i=routing_trunk_wires?
+        (gint)routing_trunk_wires->len-1:-1;i>=0;i--) {
+      if(!routing_trunk_wires || (guint)i>=routing_trunk_wires->len)continue;
+      routing_trunk_wire_t wire=*(routing_trunk_wire_t *)
+         g_ptr_array_index(routing_trunk_wires,(guint)i);
+      if(!g_hash_table_contains(set,wire.terminal) &&
+         !g_hash_table_contains(set,wire.trunk))continue;
+      if(routing_trunk_wire_exists(&wire) &&
+         !routing_trunk_detach_wire(&wire))failed++;
+   }
+   if(failed)
+      Log(LOG_WARN,"gtk.routing",
+          "Disconnect All: %u bindings refused by their route owners; wiring preserved",
+          failed);
    g_hash_table_destroy(set);
    graph_canvas_update_size();
 }
