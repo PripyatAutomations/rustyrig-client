@@ -136,6 +136,7 @@ static void waterfall_gpu_queue(GtkWidget *drawing) {
  * default to preserve the existing Cairo 3D perspective fallback. */
 #define WATERFALL_REQUIRE_GPU_KEY "ui.waterfall.3d-require-gpu"
 static gint waterfall_require_gpu_for_3d=-1;
+static void waterfall_queue_all_viewers(void);
 static gboolean waterfall_3d_requires_gpu(void) {
    if(waterfall_require_gpu_for_3d<0) {
       char *saved=rrclient_database_setting_get(WATERFALL_REQUIRE_GPU_KEY);
@@ -157,9 +158,8 @@ static void waterfall_require_gpu_toggled(GtkCheckMenuItem *item,gpointer unused
    Log(LOG_INFO,"gtk.waterfall",
        "3D waterfall hardware-only policy: %s",
        waterfall_require_gpu_for_3d?"enabled":"disabled (Cairo allowed)");
-   /* Repaint the local/fullscreen viewers without changing stored 3D mode.
-    * An unavailable GPU shows the normal 2D waterfall instead. */
-   /* Refresh via the standard waterfall stream redraws. */
+   /* Redraw immediately, including detached fullscreen viewers. */
+   waterfall_queue_all_viewers();
 }
 static GtkWidget *waterfall_gpu_policy_menu(void) {
    GtkWidget *item=gtk_check_menu_item_new_with_label(
@@ -2083,6 +2083,18 @@ typedef struct {
  * Named panels have stable keys; unnamed standalones use their creation
  * ordinal, preserving independent zoom when more than one is present. */
 static GList *rf_viewers;
+static void waterfall_queue_all_viewers(void) {
+   for(GList *it=af_viewers;it;it=it->next) {
+      spectrum_panel_t *p=it->data;
+      waterfall_gpu_queue(p->drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
+   }
+   for(GList *it=rf_viewers;it;it=it->next) {
+      rf_strip_t *p=it->data;
+      waterfall_gpu_queue(p->drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
+   }
+}
 static char *rf_zoom_member_key(const char *member) {
    char *id = g_compute_checksum_for_string(G_CHECKSUM_SHA256, member, -1);
    char *key = g_strdup_printf("ui.waterfall.rf.zoom.%s", id);
@@ -2768,7 +2780,17 @@ static gboolean waterfall_gpu_rf_boundary(const void *user,unsigned age) {
 static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
                                      gpointer unused) {
    (void)context;(void)unused;
-   if(gtk_gl_area_get_error(area))return TRUE;
+   if(gtk_gl_area_get_error(area)) {
+      if(!g_object_get_data(G_OBJECT(area),"rr-wf-error-logged")) {
+         const GError *error=gtk_gl_area_get_error(area);
+         Log(LOG_WARN,"gtk.waterfall",
+             "Waterfalls: CPU/Cairo fallback (OpenGL context failed: %s)",
+             error?error->message:"unknown error");
+         g_object_set_data(G_OBJECT(area),"rr-wf-error-logged",
+                           GINT_TO_POINTER(1));
+      }
+      return TRUE;
+   }
    const gboolean is_rf=GPOINTER_TO_INT(
       g_object_get_data(G_OBJECT(area),"rr-wf-rf"));
    void *owner=g_object_get_data(G_OBJECT(area),"rr-wf-owner");
@@ -2846,7 +2868,7 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       }
    }
    if(success && !previously_ready && drawing)
-      gtk_widget_queue_draw(drawing); /* Remove the initial Cairo fallback. */
+      gtk_widget_queue_draw(drawing); /* Refresh CPU/GPU presentation choice. */
    return TRUE;
 }
 #endif
