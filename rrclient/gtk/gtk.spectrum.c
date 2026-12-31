@@ -4092,3 +4092,97 @@ void rr_gtk_spectrum_require_rf_owner(GtkWidget *view) {
    p->owner_required = true;
    rf_refresh_selector(p);
 }
+
+
+/* Debug-menu diagnostics operate on existing viewer surfaces only.
+ * They never reset sample rings or change the 2D/3D preference. */
+#ifdef RR_WATERFALL_GPU_GL
+static void waterfall_gl_stats_surface(const char *kind,GtkWidget *drawing) {
+   if(!drawing)return;
+   GtkWidget *area=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(!area) {
+      Log(LOG_INFO,"gtk.waterfall.debug","OpenGL %s: no GL area (software override or absent surface)",kind);
+      return;
+   }
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
+   const GError *error=gtk_gl_area_get_error(GTK_GL_AREA(area));
+   Log(LOG_INFO,"gtk.waterfall.debug",
+       "OpenGL %s: realized=%s mapped=%s ready=%s failed=%s renderer=%s init_attempts=%" G_GUINT64_FORMAT
+       " frames=%" G_GUINT64_FORMAT " context_error=%s",
+       kind,gtk_widget_get_realized(area)?"yes":"no",
+       gtk_widget_get_mapped(area)?"yes":"no",
+       state&&state->ready?"yes":"no",state&&state->failed?"yes":"no",
+       state&&state->renderer[0]?state->renderer:"not probed",
+       state?state->init_attempts:0,state?state->frames:0,
+       error?error->message:"none");
+}
+static void waterfall_gl_retry_surface(GtkWidget *drawing) {
+   if(!drawing)return;
+   GtkWidget *area=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(!area)return;
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
+   if(!state)return;
+   if(gtk_widget_get_realized(area)) {
+      /* Release GPU objects on their owning context; then recreate GTK's
+       * context too, so a transient creation error can be retried. */
+      rr_wf_gl_release(area,NULL);
+      gtk_widget_unrealize(area);
+      gtk_gl_area_set_error(GTK_GL_AREA(area),NULL);
+      gtk_widget_realize(area);
+   }
+   state->failed=FALSE;
+   state->ready=FALSE;
+   g_object_set_data(G_OBJECT(area),"rr-wf-error-logged",NULL);
+   waterfall_gpu_queue(drawing);
+}
+#endif
+void rr_gtk_waterfall_gl_stats(void) {
+#ifdef RR_WATERFALL_GPU_GL
+   const char *override=g_getenv("RR_WATERFALL_SOFTWARE");
+   Log(LOG_INFO,"gtk.waterfall.debug",
+       "OpenGL compiled=yes libepoxy=yes RR_WATERFALL_SOFTWARE=%s GPU-only-3D=%s",
+       override?override:"unset",waterfall_3d_requires_gpu()?"yes":"no");
+   guint af=0,rf=0;
+   for(GList *it=af_viewers;it;it=it->next) {
+      spectrum_panel_t *p=it->data;
+      waterfall_gl_stats_surface("AF",p->drawing);
+      waterfall_gl_stats_surface("AF fullscreen",p->fullscreen_drawing);
+      af++;
+   }
+   for(GList *it=rf_viewers;it;it=it->next) {
+      rf_strip_t *p=it->data;
+      waterfall_gl_stats_surface("RF",p->drawing);
+      waterfall_gl_stats_surface("RF fullscreen",p->fullscreen_drawing);
+      rf++;
+   }
+   Log(LOG_INFO,"gtk.waterfall.debug","OpenGL viewer count: AF=%u RF=%u",af,rf);
+#else
+   Log(LOG_WARN,"gtk.waterfall.debug",
+       "OpenGL compiled=no (check USE_OPENGL and pkg-config epoxy at build time)");
+#endif
+}
+void rr_gtk_waterfall_gl_reinitialize(void) {
+#ifdef RR_WATERFALL_GPU_GL
+   if(!g_strcmp0(g_getenv("RR_WATERFALL_SOFTWARE"),"1")) {
+      Log(LOG_WARN,"gtk.waterfall.debug",
+          "OpenGL retry unavailable: RR_WATERFALL_SOFTWARE=1 (unset and restart)");
+      return;
+   }
+   for(GList *it=af_viewers;it;it=it->next) {
+      spectrum_panel_t *p=it->data;
+      waterfall_gl_retry_surface(p->drawing);
+      waterfall_gl_retry_surface(p->fullscreen_drawing);
+   }
+   for(GList *it=rf_viewers;it;it=it->next) {
+      rf_strip_t *p=it->data;
+      waterfall_gl_retry_surface(p->drawing);
+      waterfall_gl_retry_surface(p->fullscreen_drawing);
+   }
+   Log(LOG_INFO,"gtk.waterfall.debug",
+       "OpenGL reinitialization requested for existing waterfall viewers; buffered history retained");
+   rr_gtk_waterfall_gl_stats();
+#else
+   Log(LOG_WARN,"gtk.waterfall.debug",
+       "OpenGL reinitialization unavailable: support was not compiled");
+#endif
+}
