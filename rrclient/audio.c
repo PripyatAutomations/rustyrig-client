@@ -9616,6 +9616,21 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_set_pcm_rates(graph, id, 0, rr_audio_engine_sample_rate(owner));
       rr_audio_graph_set_route(graph, id,
          audio_source_graph_muted(id) ? 'M' : 'S');
+      /* Publish only the mix subscription actually executing in this
+       * graph's mixer. This is NOT a saved/default listening route:
+       * the subscription is installed by the explicit graph-wire editor
+       * and reconciled from its persisted wire intents on reconnect. */
+      rr_audio_stream_status_t executed={0};
+      if (rr_audio_engine_stream_status(owner,id,&executed)) {
+         const unsigned channels=
+            executed.route=='L' ? RR_AG_CHANNEL_LEFT :
+            executed.route=='R' ? RR_AG_CHANNEL_RIGHT :
+            executed.route=='S' ? RR_AG_CHANNEL_STEREO : 0;
+         if (channels)
+            rr_audio_graph_add_channel_link(graph,id,
+               owner==hq_engine ? "local.mix.rx.hq" : "local.mix.rx.lq",
+               RR_AG_NORMAL,channels);
+      }
    }
 
    /* Every named script PCM output is an independent patchable source.
