@@ -437,8 +437,9 @@ typedef struct {
    GtkWidget *hover_widget;
    double hover_x, hover_y;
    unsigned preferred_span_hz, palette_index, style, dimension;
-   unsigned perspective_angle, perspective_height, perspective_depth;
-   char *perspective_angle_key, *perspective_height_key, *perspective_depth_key;
+   unsigned perspective_angle, perspective_height, perspective_depth, perspective_quality;
+   char *perspective_angle_key, *perspective_height_key, *perspective_depth_key,
+        *perspective_quality_key;
    char *dimension_setting_key;
    char *span_setting_key, *pan_setting_key;
    uint32_t max_hz, fft_rate_hz; /* useful band and actual FFT clock */
@@ -939,15 +940,30 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
    return af_context_menu(widget, event, data);
 }
 
+/* A display-only complexity budget: fewer sampled frequency columns and
+ * fewer *drawn* history ridges. All source FFT and history data are retained. */
+static unsigned waterfall_3d_columns(int width,unsigned quality) {
+   static const unsigned budgets[]={48,96,160,256};
+   return MIN((unsigned)MAX(8,width),budgets[MIN(quality,3)]);
+}
+static unsigned waterfall_3d_row_stride(unsigned quality) {
+   static const unsigned stride[]={4,2,1,1};
+   return stride[MIN(quality,3)];
+}
+static unsigned waterfall_3d_drawn_rows(unsigned visible,unsigned stride) {
+   return (visible+stride-1)/stride;
+}
 /* 3D perspective is a presentation of the same FFT history, not another
  * signal-processing path. Each ribbon segment takes its own palette color
  * from its measured frequency bin; a single max-per-row color obscures
  * weak adjacent signals and looks nothing like an SDR relief display. */
 static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
                                 int width,int height) {
-   const int columns=MIN(256,MAX(64,width/4));
+   const int columns=(int)waterfall_3d_columns(width,p->perspective_quality);
+   const unsigned stride=waterfall_3d_row_stride(p->perspective_quality);
    const unsigned max_rows[]={16,32,HISTORY};
    const unsigned visible=MIN(p->count,max_rows[MIN(p->perspective_depth,2)]);
+   const unsigned ridges=waterfall_3d_drawn_rows(visible,stride);
    const double lean[]={.055,.12,.20};
    const double depth[]={.40,.57,.70};
    const double reliefs[]={.23,.36,.49};
@@ -982,9 +998,10 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
    }
    cairo_stroke(cr);
    /* Oldest first for painter-correct occlusion; newest ridge on top. */
-   for(int age=(int)visible-1;age>=0;age--) {
+   for(int ridge=(int)ridges-1;ridge>=0;ridge--) {
+      const unsigned age=(unsigned)ridge*stride;
       const float *bins=p->rows[(p->head+HISTORY-1-age)%HISTORY];
-      const double d=(double)age/MAX(1,visible-1);
+      const double d=(double)ridge/MAX(1,ridges-1);
       const double x0=side+d*skew;
       const double baseline=floor_y-d*depth_y;
       const double scale=relief*(1.-d*.38);
@@ -1372,6 +1389,7 @@ static void destroy_panel(gpointer data) {
    g_free(p->perspective_angle_key);
    g_free(p->perspective_height_key);
    g_free(p->perspective_depth_key);
+   g_free(p->perspective_quality_key);
    g_free(p->source_inventory);
 
    if (p->listening) {
@@ -1465,6 +1483,13 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                         &p->perspective_depth,p->perspective_depth_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
+      GtkWidget *quality=gtk_menu_item_new_with_label("3D complexity");
+      const char *const qualities[]={"Potato (fastest)","Low","Balanced","High detail"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(quality),
+         waterfall_menu(qualities,G_N_ELEMENTS(qualities),p->perspective_quality,
+                        &p->perspective_quality,p->perspective_quality_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
    }
    GtkWidget *style_item = gtk_menu_item_new_with_label("Display style");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(style_item),
@@ -1763,6 +1788,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
    p->perspective_depth_key=waterfall_view_key(p->gain_setting_key,"af","3d-depth");
    p->perspective_depth=waterfall_pref(p->perspective_depth_key,2,2);
+   p->perspective_quality_key=waterfall_view_key(p->gain_setting_key,"af","3d-complexity");
+   p->perspective_quality=waterfall_pref(p->perspective_quality_key,2,3);
    af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
    waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "af");
@@ -1866,8 +1893,10 @@ typedef struct {
    double hover_x, hover_y;
    double display_gain_db;
    bool rf_enabled;
-   unsigned palette_index, style, dimension, perspective_angle, perspective_height, perspective_depth;
-   char *dimension_setting_key, *perspective_angle_key, *perspective_height_key, *perspective_depth_key;
+   unsigned palette_index, style, dimension, perspective_angle, perspective_height,
+            perspective_depth, perspective_quality;
+   char *dimension_setting_key, *perspective_angle_key, *perspective_height_key,
+        *perspective_depth_key, *perspective_quality_key;
    unsigned zoom;             /* Effective upstream native receiver zoom. */
    bool zoom_initialized;
    double zoom_fraction;      /* Local fractional display crop, < 1 octave. */
@@ -2403,10 +2432,12 @@ static void rf_view_bounds(const rf_strip_t *p, const rr_bridge_spectrum_row *ro
  * pan and receiver changes do not silently shift old samples. */
 static void rf_draw_perspective(cairo_t *cr,const rf_strip_t *p,
                                 double low,double high,int width,int height) {
-   const unsigned columns=(unsigned)MIN(256,MAX(64,width/4));
+   const unsigned columns=waterfall_3d_columns(width,p->perspective_quality);
+   const unsigned stride=waterfall_3d_row_stride(p->perspective_quality);
    const unsigned max_rows[]={8,16,32};
    const unsigned depth=MIN(MIN(p->count,G_N_ELEMENTS(p->rows)),
                             max_rows[MIN(p->perspective_depth,2)]);
+   const unsigned ridges=waterfall_3d_drawn_rows(depth,stride);
    const double lean[]={.055,.12,.20};
    const double slopes[]={.40,.57,.70};
    const double peaks[]={.23,.36,.49};
@@ -2434,11 +2465,12 @@ static void rf_draw_perspective(cairo_t *cr,const rf_strip_t *p,
       cairo_line_to(cr,x+skew,floor_y-retreat);
    }
    cairo_stroke(cr);
-   for(int age=(int)depth-1;age>=0;age--) {
+   for(int ridge=(int)ridges-1;ridge>=0;ridge--) {
+      const unsigned age=(unsigned)ridge*stride;
       const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
                             G_N_ELEMENTS(p->rows);
       const rr_bridge_spectrum_row *row=&p->rows[index];
-      const double fraction=(double)age/MAX(1,depth-1);
+      const double fraction=(double)ridge/MAX(1,ridges-1);
       const double x0=side+skew*fraction;
       const double baseline=floor_y-retreat*fraction;
       const double scale=amplitude*(1.-fraction*.38);
@@ -2594,7 +2626,10 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       source.rf=p;
       rf_view_bounds(p,row,&source.low,&source.high);
       const unsigned maximum[]={8,16,32};
-      scene.rows=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      const unsigned visible=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      scene.row_step=waterfall_3d_row_stride(p->perspective_quality);
+      scene.rows=waterfall_3d_drawn_rows(visible,scene.row_step);
+      scene.columns=waterfall_3d_columns(geom.width,p->perspective_quality);
       scene.sample=waterfall_gpu_rf_sample;
       scene.boundary=waterfall_gpu_rf_boundary;
       scene.palette=p->palette_index;
@@ -2604,11 +2639,14 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       const spectrum_panel_t *p=owner;
       if(p->dimension!=1 || p->flow!=0 || !p->count)return TRUE;
       source.af=p;
-      const unsigned columns=(unsigned)MIN(256,MAX(64,geom.width/4));
+      const unsigned columns=waterfall_3d_columns(geom.width,p->perspective_quality);
       source.half_bin=fabs(af_fractional_bin(p,1.,columns)-
                            af_fractional_bin(p,0.,columns))*.5;
       const unsigned maximum[]={16,32,HISTORY};
-      scene.rows=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      const unsigned visible=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      scene.row_step=waterfall_3d_row_stride(p->perspective_quality);
+      scene.rows=waterfall_3d_drawn_rows(visible,scene.row_step);
+      scene.columns=columns;
       scene.sample=waterfall_gpu_af_sample;
       scene.palette=p->palette_index==AF_STEREO_PALETTE?0:p->palette_index;
       scene.angle=p->perspective_angle;
@@ -3189,6 +3227,13 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                         &p->perspective_depth,p->perspective_depth_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
+      GtkWidget *quality=gtk_menu_item_new_with_label("3D complexity");
+      const char *const qualities[]={"Potato (fastest)","Low","Balanced","High detail"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(quality),
+         waterfall_menu(qualities,G_N_ELEMENTS(qualities),p->perspective_quality,
+                        &p->perspective_quality,p->perspective_quality_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
    }
 
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
@@ -3379,6 +3424,7 @@ static void rf_destroy(gpointer data) {
    g_free(p->perspective_angle_key);
    g_free(p->perspective_height_key);
    g_free(p->perspective_depth_key);
+   g_free(p->perspective_quality_key);
    g_free(p->member);
    g_free(p);
 }
@@ -3454,6 +3500,8 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
    p->perspective_depth_key=waterfall_view_key(p->gain_setting_key,"rf","3d-depth");
    p->perspective_depth=waterfall_pref(p->perspective_depth_key,2,2);
+   p->perspective_quality_key=waterfall_view_key(p->gain_setting_key,"rf","3d-complexity");
+   p->perspective_quality=waterfall_pref(p->perspective_quality_key,2,3);
    GtkWidget *overlay = gtk_overlay_new();
    GtkWidget *drawing = waterfall_drawing_new();
    p->drawing = drawing;
@@ -3596,6 +3644,7 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(af->perspective_angle_key);
       g_free(af->perspective_height_key);
       g_free(af->perspective_depth_key);
+      g_free(af->perspective_quality_key);
       af->dimension_setting_key=waterfall_view_key(af->gain_setting_key,"af","dimension");
       af->perspective_angle_key=waterfall_view_key(af->gain_setting_key,"af","3d-angle");
       af->perspective_height_key=waterfall_view_key(af->gain_setting_key,"af","3d-height");
@@ -3604,6 +3653,8 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       af->perspective_height=waterfall_pref(af->perspective_height_key,1,2);
       af->perspective_depth_key=waterfall_view_key(af->gain_setting_key,"af","3d-depth");
       af->perspective_depth=waterfall_pref(af->perspective_depth_key,2,2);
+      af->perspective_quality_key=waterfall_view_key(af->gain_setting_key,"af","3d-complexity");
+      af->perspective_quality=waterfall_pref(af->perspective_quality_key,2,3);
       g_free(af->palette_setting_key);
       af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
       waterfall_flow_load(&af->flow_setting_key, &af->flow, af->gain_setting_key, "af");
@@ -3635,6 +3686,7 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(rf->perspective_angle_key);
       g_free(rf->perspective_height_key);
       g_free(rf->perspective_depth_key);
+      g_free(rf->perspective_quality_key);
       rf->dimension_setting_key=waterfall_view_key(rf->gain_setting_key,"rf","dimension");
       rf->perspective_angle_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-angle");
       rf->perspective_height_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-height");
@@ -3643,6 +3695,8 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       rf->perspective_height=waterfall_pref(rf->perspective_height_key,1,2);
       rf->perspective_depth_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-depth");
       rf->perspective_depth=waterfall_pref(rf->perspective_depth_key,2,2);
+      rf->perspective_quality_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-complexity");
+      rf->perspective_quality=waterfall_pref(rf->perspective_quality_key,2,3);
       rf->display_gain_db = waterfall_gain_load(rf->gain_setting_key,
                                                 "ui.waterfall.rf.gain-db", -40.0, 40.0);
       gtk_range_set_value(GTK_RANGE(rf->gain), rf->display_gain_db);
