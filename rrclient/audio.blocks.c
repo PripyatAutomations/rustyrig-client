@@ -68,7 +68,11 @@ typedef struct {
    gint notch_slow_calls;
    gint notch_max_work_us;
    gint64 notch_diag_report_us;
-   /* AF monitor SRC state: source-native 16/44.1/48 kHz PCM -> 16 kHz FFT. */
+   /* AF Auto selects one observed PCM packet clock per lane. The
+    * stream registry can describe a compatibility copy rather than the
+    * native producer, so it must not be an exclusion filter. Atomics keep
+    * these hints safe across independent producer dispatch threads. */
+   gint af_auto_packet_rate[2], af_auto_last_high_sec[2];
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
 static rr_event_token_t utility_token;
@@ -3293,6 +3297,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
          util_tone_reset(u, id);
       }
+      if(u->info.kind==RR_UTILITY_AF_VIEW && strcmp(dest,r->source)) {
+         const guint lane=r->action=='J'?1u:0u;
+         g_atomic_int_set(&u->af_auto_packet_rate[lane],0);
+         g_atomic_int_set(&u->af_auto_last_high_sec[lane],0);
+      }
       g_strlcpy(dest, r->source, 64);
       if (r->action == 'J') {
          u->other_valid = false;
@@ -4277,15 +4286,14 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
        (format->channels != 1 && format->channels != 2))
       return 0;
    unsigned count = 0;
-   /* A logical source can occasionally arrive through both its native
-    * stream and a compatibility-rate dispatch. The spectrum analyzer
-    * resets its FFT history when the clock changes, so feeding both
-    * rates in Auto can leave it permanently empty. Prefer the actual
-    * registered producer clock when known; fall back to the packet rate
-    * for unregistered sources and let rate changes propagate naturally.
-    * One lookup per dispatch, not once for every AF viewer. */
-   unsigned source_rate=0;
-   bool source_rate_checked=false;
+   /* Sources can publish a high-rate native stream plus a 16-kHz
+    * compatibility copy. Stream registry metadata is not always the
+    * actual packet clock (notably local SDR switch outlets). Select the
+    * highest observed clock while it is live, and fall back to a lower
+    * clock after a brief high-rate silence. Do not alternate FFT history
+    * between simultaneous rates. */
+   const gint packet_rate=(gint)format->sample_rate_hz;
+   const gint now_sec=(gint)(g_get_monotonic_time()/G_USEC_PER_SEC);
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       utility_t *u = &utilities[slot - 1];
       if (!u->info.active || u->info.kind != RR_UTILITY_AF_VIEW)
@@ -4294,12 +4302,27 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       const gboolean right = !strcmp(u->info.source_b, source);
       if (!left && !right) continue;
       if (u->info.rate_auto) {
-         if (!source_rate_checked) {
-            source_rate=audio_modem_capture_source_rate(source);
-            source_rate_checked=true;
+         /* Each stereo pin can follow its own source clock. A larger
+          * observed clock wins while fresh; after its packets stop the
+          * viewer can recover from a lower-rate-only connection. */
+         gboolean accept=FALSE;
+         for(unsigned lane=0;lane<2;lane++) {
+            if(!(lane ? right : left))continue;
+            const gint selected=g_atomic_int_get(&u->af_auto_packet_rate[lane]);
+            const gint last_high=g_atomic_int_get(&u->af_auto_last_high_sec[lane]);
+            if(!selected || packet_rate>=selected ||
+               now_sec-last_high>3) {
+               if(packet_rate!=selected) {
+                  g_atomic_int_set(&u->af_auto_packet_rate[lane],packet_rate);
+                  Log(LOG_INFO,"audio.graph.rate",
+                      "AF Waterfall %u %s Auto selected %u Hz PCM from %s",
+                      slot,lane?"R":"L",(unsigned)packet_rate,source);
+               }
+               g_atomic_int_set(&u->af_auto_last_high_sec[lane],now_sec);
+               accept=TRUE;
+            }
          }
-         if (source_rate && format->sample_rate_hz!=source_rate)
-            continue; /* Ignore a compatibility copy of this PCM source. */
+         if(!accept)continue;
       } else if (format->sample_rate_hz!=u->info.rate_hz)
          continue; /* Fixed-rate AF view must not imply upstream SRC. */
       char id[64];
