@@ -169,10 +169,14 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
       const double d=MIN(1.,age*scene->row_pitch_px/MAX(1.,retreat));
       const double x0=side+d*skew,base=floor_y-d*retreat;
       const double amplitude_now=amplitude*(1.-d*.38);
+      /* Compute once per frequency column. Adjacent segments share these
+       * samples, so there is no need to resample the same FFT bins twice. */
+      double levels[257];
+      for(unsigned i=0;i<=columns;i++)
+         levels[i]=CLAMP(scene->sample(scene->source,age,i,columns),0.,1.);
       for(unsigned i=0;i<=columns;i++) {
-         const double v=CLAMP(scene->sample(scene->source,(unsigned)age,i,columns),0.,1.);
-         const double after=i<columns ?
-             CLAMP(scene->sample(scene->source,(unsigned)age,i+1,columns),0.,1.) : v;
+         const double v=levels[i];
+         const double after=i<columns?levels[i+1]:v;
          const guint32 pixel=color(MAX(v,after),scene->palette);
          const double light=CLAMP(.78-(after-v)*.72,.52,1.12);
          const double r=CLAMP(((pixel>>16)&255)/255.*light,0.,1.);
