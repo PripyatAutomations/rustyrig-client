@@ -5483,6 +5483,72 @@ static void routing_layout_auto(gboolean reset) {
    }
 }
 
+/* Two different PCM faces can retain almost identical saved origins after
+ * source/transport identity changes. Their translucent stale backdrop is
+ * then mistaken for a too-short face: the old lower face and its repeated
+ * telemetry protrude below it. Resolve only near-coincident FULL blocks,
+ * never ordinary edge overlaps, intentionally paired virtual outlets, or
+ * live block drags. Preserve the first saved position and move just the
+ * second face into clear space on the current page. */
+static void routing_layout_resolve_coincident_faces(void) {
+   if (!graph_snapshot || graph_node_drag >= 0 ||
+       rr_gtk_block_placement_active(&routing_place)) return;
+   const guint count=MIN(graph_snapshot->node_count,RR_AUDIO_GRAPH_MAX_NODES);
+   for(guint i=0;i<count;i++) {
+      const rr_ag_view_node_t *a=&graph_snapshot->nodes[i];
+      if(!routing_pcm_node_visible(a) || routing_switch_outlet(a->id,NULL,NULL))
+         continue;
+      routing_position_t *p=routing_position(a->id);
+      if(!p)continue;
+      char va[64];
+      const char *ida=routing_visual_id(a->id,va);
+      for(guint j=i+1;j<count;j++) {
+         const rr_ag_view_node_t *b=&graph_snapshot->nodes[j];
+         if(!routing_pcm_node_visible(b) || routing_switch_outlet(b->id,NULL,NULL) ||
+            routing_block_page(a->id)!=routing_block_page(b->id))continue;
+         char vb[64];
+         if(!strcmp(ida,routing_visual_id(b->id,vb)))continue;
+         routing_position_t *q=routing_position(b->id);
+         if(!q || q==p || fabs(q->x-p->x)>24. || fabs(q->y-p->y)>24.)
+            continue;
+         /* Keep the original node exactly where the user placed it.
+          * Only a near-identical origin is unambiguously an accidental
+          * stacked face, not ordinary manually arranged closeness. */
+         const double height=routing_pcm_height(b);
+         double x=q->x,y=p->y+routing_pcm_height(a)+20.;
+         gboolean clear=FALSE;
+         for(guint step=0;step<count+32 && !clear;step++,y+=height+20.) {
+            clear=TRUE;
+            for(guint k=0;k<count;k++) {
+               if(k==j || !routing_pcm_node_visible(&graph_snapshot->nodes[k]))
+                  continue;
+               const rr_ag_view_node_t *other=&graph_snapshot->nodes[k];
+               if(routing_switch_outlet(other->id,NULL,NULL) ||
+                  routing_block_page(other->id)!=routing_block_page(b->id))
+                  continue;
+               routing_position_t *other_pos=routing_position(other->id);
+               if(!other_pos || other_pos==q)continue;
+               if(routing_rect_overlap(x,y,RR_GTK_GRAPH_NODE_W,height,
+                    other_pos->x,other_pos->y,RR_GTK_GRAPH_NODE_W,
+                    routing_pcm_height(other))) {
+                  clear=FALSE;
+                  break;
+               }
+            }
+         }
+         if(clear) {
+            q->x=x;
+            q->y=y-height-20.;
+            q->pinned=TRUE;
+            routing_position_save(b->id,q);
+            Log(LOG_INFO,"gtk.audio-routing",
+                "Separated coincident faceplates %s / %s in saved layout",
+                a->id,b->id);
+         }
+      }
+   }
+}
+
 /* Serial is a separate, non-PCM overlay. Each black dashed connection represents a local CAT emulator/GPS publisher bound to a real rig, never a serial byte
  * stream transported to the server. */
 #define ROUTING_SERIAL_MAX_TARGETS 32
@@ -14760,6 +14826,14 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    if (graph_node_drag < 0 && !rr_gtk_block_placement_active(&routing_place) &&
        topology_changed && routing_auto_placement_enabled)
       routing_layout_auto(FALSE);
+   /* A stale/healthy pair at the same saved origin looks like a truncated
+    * inactive backplate. Check on topology change and initial projection;
+    * the normal per-frame draw never modifies saved layout. */
+   static gboolean first_face_layout_check=TRUE;
+   if(topology_changed || first_face_layout_check) {
+      first_face_layout_check=FALSE;
+      routing_layout_resolve_coincident_faces();
+   }
    graph_canvas_update_size();
    routing_schematic_refresh_schedule();
    graph_profile_update_buttons();
