@@ -12,13 +12,12 @@ trap 'rm -rf "$work"' EXIT
 ${CC:-cc} -DUSE_GTK=1 -Wno-deprecated-declarations -I. -Iinc -Ibuild/${PROFILE:-radio} -ffunction-sections -fdata-sections \
    $(pkg-config --cflags gtk+-3.0) rrclient/tests/gtk_floating_panel.c rrclient/tests/gtk_panel_state_stubs.c rrclient/gtk/gtk.scale-container.c \
    -Wl,--gc-sections $(pkg-config --libs gtk+-3.0) -lm -lrustyaxe -o "$work/floating-panel"
-# Guard the compact titlebar layout: the Close X must be right of the
-# overflow menu, have the same close callback, and be shielded from drag.
+# Compact chrome has only the overflow button. Rolling up must remain
+# accessible there; the legacy header roll button is never packed.
 chrome=rrclient/gtk/gtk.floating-panel.c
-grep -Fq 'p->close_button = rr_icon_button("close");' "$chrome"
-grep -Fq 'g_signal_connect(p->close_button, "clicked", G_CALLBACK(panel_close), p);' "$chrome"
-grep -Fq 'gtk_box_pack_end(GTK_BOX(header), p->close_button, FALSE, FALSE, 0);' "$chrome"
-grep -Fq 'GtkWidget *controls[] = {p->roll, p->menu_button, p->close_button};' "$chrome"
+grep -Fq 'gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);' "$chrome"
+grep -Fq 'gtk_widget_set_no_show_all(p->roll, TRUE);' "$chrome"
+grep -Fq 'gtk_button_set_label(GTK_BUTTON(roll_action),' "$chrome"
 # Visibility is a persistent popover instead of GtkMenuShell activation.
 # The active-tab hide is applied only when its edit session closes.
 grep -Fq 'gtk_menu_button_set_popover(GTK_MENU_BUTTON(visibility),visibility_popover);' "$chrome"
