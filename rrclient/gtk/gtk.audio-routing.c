@@ -838,9 +838,35 @@ static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
             break;
          }
       }
-      /* Do not hide an executable route merely because its live graph
-       * snapshot has not caught up yet, or the backend rejected removal. */
+      /* A completed paired trunk can bind an AF waterfall directly,
+       * without a corresponding snapshot link. The same core input owns
+       * its audio even when the renderer only displays the two trunk
+       * legs. Check the EXACT saved source and L/R input before clearing:
+       * never detach a saved wire while another live source owns it. */
+      if (!disabled && w->signal==RR_SIGNAL_PCM) {
+         unsigned slot=0;
+         char tail=0;
+         rr_audio_utility_info_t info={0};
+         if(sscanf(sink,"proc.utility.%u%c",&slot,&tail)==1 &&
+            slot>0 && rr_audio_utility_get(slot,&info) &&
+            info.kind==RR_UTILITY_AF_VIEW && channel>=0 && channel<=1) {
+            const char *bound=channel?info.source_b:info.source_a;
+            if(!strcmp(bound,source)) {
+               rr_audio_utility_request_t req={
+                  .slot=slot,.action=channel?'J':'I'
+               };
+               rr_audio_utility_request(&req);
+               routing_queue();
+               disabled=TRUE;
+            }
+         }
+      }
+      /* Do not hide a live executable route merely because a graph
+       * snapshot omitted it or the core rejected an unrelated binding. */
       if (!disabled) {
+         Log(LOG_WARN,"gtk.routing",
+             "Trunk disconnect rejected %s:%s -> %s (channel %d): live binding not confirmed",
+             w->trunk,w->pin,sink,channel);
          return FALSE;
       }
    }
