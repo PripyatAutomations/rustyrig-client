@@ -145,7 +145,6 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
    const double slopes[]={.40,.57,.70};
    const double peaks[]={.23,.36,.49};
    const double logical_w=scene->horizontal?h:w;
-   const double logical_h=scene->horizontal?w:h;
    const double side=MAX(5.,logical_w*.012);
    const double skew=logical_w*lean[MIN(scene->angle,2)];
    const double retreat=scene->plot_height*slopes[MIN(scene->angle,2)];
