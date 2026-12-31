@@ -412,22 +412,25 @@ GTK_LDFLAGS += -ldwmapi -ladvapi32 -lgdi32
 LDFLAGS_RRCLI += -ladvapi32
 endif
 
-# GNU make does not notice changes to a recipe's compiler flags. Keep a
-# signature of the effective GTK compile/link configuration and invalidate
-# GTK objects/module exactly when that configuration changes (for example,
-# USE_LIBNOTIFY toggling). This avoids stale objects retaining unresolved
-# optional-feature references after an incremental toolkit build.
-# Do not interpolate compiler flags into shell-quoted source here. Some
-# feature defines intentionally contain nested quotes (for example
-# -DRRPB_MODULE_DIR='"..."'), which would terminate the shell string.
-# Have GNU make write the signature input verbatim, then hash that file.
-GTK_BUILD_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-build.signature.input
-$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_INPUT)))
-$(file >$(GTK_BUILD_SIGNATURE_INPUT),$(CC) $(CFLAGS) $(CFLAGS_WARN) $(CFLAGS_RRCLI) $(LDFLAGS) $(GTK_CFLAGS) $(GTK_LDFLAGS) $(notify_cflags) $(notify_ldflags) $(USE_LIBNOTIFY) $(gtk_module_objs) $(GTK_RENDERER_LIBS))
-GTK_BUILD_SIGNATURE := $(shell sha256sum $(GTK_BUILD_SIGNATURE_INPUT) | cut -c1-32)
-GTK_BUILD_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-build.signature
-ifneq ($(shell cat $(GTK_BUILD_SIGNATURE_FILE) 2>/dev/null),$(GTK_BUILD_SIGNATURE))
-$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_FILE)); printf '%s\n' '$(GTK_BUILD_SIGNATURE)' > $(GTK_BUILD_SIGNATURE_FILE).tmp && mv -f $(GTK_BUILD_SIGNATURE_FILE).tmp $(GTK_BUILD_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
+# GNU make does not detect compiler/linker option changes on its own.
+# Keep separate signatures so editing GTK link dependencies or adding a
+# GTK translation unit does not throw away already-compiled objects.
+# Make's `$(file)` writes flags verbatim: quoted -D definitions must never
+# be interpolated into shell source.
+GTK_COMPILE_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-compile.signature.input
+GTK_LINK_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-link.signature.input
+$(shell mkdir -p $(dir $(GTK_COMPILE_SIGNATURE_INPUT)))
+$(file >$(GTK_COMPILE_SIGNATURE_INPUT),$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) $(GTK_CFLAGS) $(notify_cflags) $(USE_LIBNOTIFY))
+$(file >$(GTK_LINK_SIGNATURE_INPUT),$(CC) $(LIB_LDFLAGS) $(LDFLAGS) $(GTK_LDFLAGS) $(notify_ldflags) $(GTK_HOST_IMPORT) $(gtk_module_objs) $(GTK_RENDERER_LIBS))
+GTK_COMPILE_SIGNATURE := $(shell sha256sum $(GTK_COMPILE_SIGNATURE_INPUT) | cut -c1-32)
+GTK_LINK_SIGNATURE := $(shell sha256sum $(GTK_LINK_SIGNATURE_INPUT) | cut -c1-32)
+GTK_COMPILE_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-compile.signature
+GTK_LINK_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-link.signature
+ifneq ($(shell cat $(GTK_COMPILE_SIGNATURE_FILE) 2>/dev/null),$(GTK_COMPILE_SIGNATURE))
+$(shell printf '%s\n' '$(GTK_COMPILE_SIGNATURE)' > $(GTK_COMPILE_SIGNATURE_FILE).tmp && mv -f $(GTK_COMPILE_SIGNATURE_FILE).tmp $(GTK_COMPILE_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
+endif
+ifneq ($(shell cat $(GTK_LINK_SIGNATURE_FILE) 2>/dev/null),$(GTK_LINK_SIGNATURE))
+$(shell printf '%s\n' '$(GTK_LINK_SIGNATURE)' > $(GTK_LINK_SIGNATURE_FILE).tmp && mv -f $(GTK_LINK_SIGNATURE_FILE).tmp $(GTK_LINK_SIGNATURE_FILE); rm -f $(gtk_module))
 endif
 
 # Generate a catalog of literal log subsystems for the GTK level composer.
