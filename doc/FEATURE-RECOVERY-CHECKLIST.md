@@ -621,3 +621,15 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - 2026-12-29: Client placement bugfix `1d6260f2`: Alt-left pan disarms pending click without committing block; local smoke test pending.
 - 2026-12-29: Compound workbench fix `a45a5cf7`: suggest first unused `childN` instance ID and treat cancelled definition prompt as a normal cancellation; local smoke test pending.
 - Both code fixes are unverified against a full user build; no checklist item marked complete yet.
+
+- **PB-02 / compact cable aisles and earlier fan-in junctions (Dec 31; IMPLEMENTED / VERIFY):**
+  `librustyaxe` `9d62b266` changes the orthogonal router to compare the
+  initially clear route against alternate obstacle-free aisles and choose
+  the shortest; `b24814c6` adds a regression for the previously accepted
+  long bottom-of-block detour. Fan-in splices move upstream adaptively
+  (`b671dbc9`, route-stem ordering guard `373a3076`); renderer tests cover
+  two- and three-producer junction placement (`21c89cf5`).
+  `rustyrig-client` `b2b9b833` gives Pack actions 56 graph units of clearance;
+  shared menu labels clarified in `librustyaxe` `810d20a1`.
+  **No builds/tests/CI run.** Verify short obstacle-free routes, no block
+  collisions, visible upstream fan-in junctions, and pack spacing at HiDPI.
