@@ -4805,10 +4805,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
       gtk_menu_button_set_popup(GTK_MENU_BUTTON(stack),panel_stack_menu(p));
       gtk_box_pack_start(GTK_BOX(settings),stack,FALSE,FALSE,0);
    }
-   GtkWidget *bring_front = gtk_button_new_with_label("Bring to Front");
-   gtk_button_set_relief(GTK_BUTTON(bring_front), GTK_RELIEF_NONE);
-   g_signal_connect(bring_front, "clicked", G_CALLBACK(panel_bring_front_activate), p);
-   gtk_box_pack_start(GTK_BOX(settings), bring_front, FALSE, FALSE, 0);
+   /* Keep Bring to Front under Stacking only; the separate button was
+    * a duplicate of the same action in this panel menu. */
    panel_menu_add_action(p, settings, "Roll up / expand", "roll");
    /* Also available in right-click chrome; registered only for panels
     * with a genuine graph element, never for unrelated utility dialogs. */
