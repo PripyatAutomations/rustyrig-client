@@ -333,6 +333,13 @@ static GtkWidget *waterfall_camera_button(void) {
 #define HISTORY 1024
 #define RF_HISTORY 1024
 #define WATERFALL_TIME_ROW_PX 2.0
+/* History storage remains at full resolution; only the viewport changes. */
+static double waterfall_2d_pitch(unsigned scale,unsigned count,int height,
+                                  unsigned classic_rows) {
+   if(scale==3)
+      return count ? (double)MAX(1,height)/MIN(count,classic_rows) : WATERFALL_TIME_ROW_PX;
+   return WATERFALL_TIME_ROW_PX*(1u<<MIN(scale,2));
+}
 #define WATERFALL_3D_ROW_PX 3.0
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
@@ -543,8 +550,8 @@ typedef struct {
    char *server, *room;
    char *member;
    char *gain_setting_key;
-   char *palette_setting_key, *flow_setting_key;
-   unsigned flow; /* 0 = vertical, 1 = horizontal */
+   char *palette_setting_key, *flow_setting_key, *history_scale_key;
+   unsigned flow, history_scale; /* flow: 0 vertical, 1 horizontal */
    GtkWidget *fullscreen, *fullscreen_drawing;
    GtkWidget *drawing, *mode, *gain, *source;
    GtkWidget *hover_widget;
@@ -734,6 +741,23 @@ static void waterfall_flow_load(char **key, unsigned *flow,
    g_free(*key);
    *key = waterfall_view_key(gain_key, kind, "flow");
    *flow = waterfall_pref(*key, 0, 1);
+}
+static void waterfall_history_scale_load(char **key,unsigned *scale,
+                                         const char *gain_key,const char *kind) {
+   g_free(*key);
+   *key=waterfall_view_key(gain_key,kind,"2d-history-scale");
+   *scale=waterfall_pref(*key,0,3);
+}
+static GtkWidget *waterfall_history_scale_menu(unsigned *scale,const char *key,
+                                         GtkWidget *drawing,GtkWidget **fullscreen) {
+   static const char *const labels[]={
+      "Accurate (2 px / row)","Relaxed (4 px / row)",
+      "Sparse (8 px / row)","Classic stretch (48 AF / 32 RF rows)"
+   };
+   GtkWidget *item=gtk_menu_item_new_with_label("2D history scale");
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(item),
+      waterfall_menu(labels,G_N_ELEMENTS(labels),*scale,scale,key,drawing,fullscreen));
+   return item;
 }
 static GtkWidget *waterfall_flow_menu(unsigned *flow, const char *key,
                                       GtkWidget *drawing, GtkWidget **fullscreen) {
@@ -1281,7 +1305,8 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
             uint32_t *scanline=(uint32_t *)(pixels+(size_t)y*stride);
             /* Two display pixels per spectrum row. Expanding reveals
              * older samples instead of stretching a fixed history. */
-            const double age=(double)y/WATERFALL_TIME_ROW_PX;
+            const double pitch=waterfall_2d_pitch(p->history_scale,p->count,available,48);
+            const double age=(double)y/pitch;
             const unsigned current_age=(unsigned)age;
             const unsigned older_age=current_age+1;
             const double blend=age-current_age;
@@ -1661,6 +1686,9 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
       waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_history_scale_menu(&p->history_scale,p->history_scale_key,
+                                   p->drawing,&p->fullscreen_drawing));
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
    GtkWidget *zoom_menu = gtk_menu_new();
    GSList *group = NULL;
@@ -1956,6 +1984,7 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
    waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "af");
+   waterfall_history_scale_load(&p->history_scale_key,&p->history_scale,p->gain_setting_key,"af");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
 
@@ -2044,8 +2073,8 @@ typedef struct {
    char *member;
    char *zoom_setting_key; /* Stable per waterfall, not per SDR or VFO. */
    char *gain_setting_key;
-   char *palette_setting_key, *flow_setting_key;
-   unsigned flow; /* 0 = vertical, 1 = horizontal */
+   char *palette_setting_key, *flow_setting_key, *history_scale_key;
+   unsigned flow, history_scale; /* flow: 0 vertical, 1 horizontal */
    bool grouped, group_ready, owner_required;
    rrclient_vfo_panel_state_t group_state;
    rrclient_vfo_panel_target_t click_target;
@@ -2908,8 +2937,9 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    if (w < 8 || h < 8) return FALSE;
    int plot_h = g.plot_height;
    /* Keep fixed vertical time resolution; only copy visible history. */
+   const double row_pitch=waterfall_2d_pitch(p->history_scale,p->count,plot_h,32);
    int depth = MIN((int)p->count,
-                   MAX(1,(int)ceil(plot_h/WATERFALL_TIME_ROW_PX)));
+                   MAX(1,(int)ceil(plot_h/row_pitch)));
    const rr_bridge_spectrum_row *latest = &p->rows[(p->head + G_N_ELEMENTS(p->rows) - 1) % G_N_ELEMENTS(p->rows)];
    double view_low, view_high;
    rf_view_bounds(p, latest, &view_low, &view_high);
@@ -2951,7 +2981,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    cairo_surface_mark_dirty(surface);
    cairo_save(cr);
    cairo_scale(cr, (double)w / RR_BRIDGE_SPECTRUM_BINS,
-                  WATERFALL_TIME_ROW_PX);
+                  row_pitch);
    cairo_set_source_surface(cr, surface, 0, 0);
    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
    cairo_paint(cr);
@@ -3483,6 +3513,9 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
 
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
       waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_history_scale_menu(&p->history_scale,p->history_scale_key,
+                                   p->drawing,&p->fullscreen_drawing));
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
    GtkWidget *zoom_menu = gtk_menu_new();
    GSList *group = NULL;
@@ -3735,6 +3768,7 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.rf.gain-db", -40.0, 40.0);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "rf");
    waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "rf");
+   waterfall_history_scale_load(&p->history_scale_key,&p->history_scale,p->gain_setting_key,"rf");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
    p->dimension_setting_key=waterfall_view_key(p->gain_setting_key,"rf","dimension");
@@ -3903,6 +3937,7 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(af->palette_setting_key);
       af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
       waterfall_flow_load(&af->flow_setting_key, &af->flow, af->gain_setting_key, "af");
+      waterfall_history_scale_load(&af->history_scale_key,&af->history_scale,af->gain_setting_key,"af");
       af->palette_index = waterfall_palette_load(af->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
       af->display_gain_db = waterfall_gain_load(af->gain_setting_key,
                                                 "ui.waterfall.af.gain-db", -40.0, 60.0);
@@ -3926,6 +3961,7 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(rf->palette_setting_key);
       rf->palette_setting_key = waterfall_palette_key(rf->gain_setting_key, "rf");
       waterfall_flow_load(&rf->flow_setting_key, &rf->flow, rf->gain_setting_key, "rf");
+      waterfall_history_scale_load(&rf->history_scale_key,&rf->history_scale,rf->gain_setting_key,"rf");
       rf->palette_index = waterfall_palette_load(rf->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
       g_free(rf->dimension_setting_key);
       g_free(rf->perspective_angle_key);
