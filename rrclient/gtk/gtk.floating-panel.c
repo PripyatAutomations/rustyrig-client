@@ -3681,6 +3681,13 @@ static void panel_chrome(RRFloatPanel *p) {
          gtk_widget_queue_draw(p->content_scroller);
       }
    }
+   /* Compact widgets normally keep the header hidden. When rolled up,
+    * the face (including its overflow button) disappears, so expose the
+    * header overflow to leave a way to roll down again. */
+   if (p->compact_menu_button && p->header) {
+      gtk_widget_set_no_show_all(p->header, !p->rolled);
+      gtk_widget_set_visible(p->header, p->rolled);
+   }
    /* The resize grip belongs to the expanded panel only. */
    panel_resize_targets_visibility(p);
 
