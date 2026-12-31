@@ -2005,7 +2005,10 @@ static void populate(void) {
    if (directory_primary_iter(&old_model, &old_iter)) {
       gtk_tree_model_get(old_model, &old_iter, COL_URL, &url, -1);
    }
-   GtkTreeModel *previous_model = gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree));
+   /* The tree holds the sorted model's last reference in normal operation.
+    * Keep it alive explicitly across the detached batch rebuild. */
+   GtkTreeModel *previous_model = g_object_ref(
+      gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree)));
    GHashTable *expanded = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    GtkTreeIter previous;
    gboolean had_groups = gtk_tree_model_get_iter_first(previous_model, &previous);
@@ -2231,6 +2234,7 @@ static void populate(void) {
    /* Restore special groups and any explicitly expanded continents/countries.
     * Opening the directory does not expand geographic groups automatically. */
    gtk_tree_view_set_model(GTK_TREE_VIEW(directory_tree), previous_model);
+   g_object_unref(previous_model);
    GtkTreeModel *view = gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree));
    char *connected_preference = rrclient_database_setting_get("receiver-directory.connected-expanded");
    gboolean connected_open = connected_preference ? strcmp(connected_preference, "0") != 0 : !had_groups;
