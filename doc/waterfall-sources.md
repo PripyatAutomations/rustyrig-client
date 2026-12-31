@@ -64,6 +64,26 @@ scrolling, resize/fullscreen behavior and axis/marker alignment in both
 modes. Check `glxinfo -B` (where available) for the actual Mesa renderer;
 hardware presence in `lspci` alone does not prove hardware GL is active.
 
+### 3D complexity controls
+
+Both AF and RF perspective views expose **3D complexity** from the right-click
+menu. The setting is saved per viewer and controls *presentation only*; FFT
+resolution, receiver zoom, sample rates, network spectrum data and retained
+history are unchanged.
+
+| Preset | Maximum frequency columns | Draw every Nth history row |
+| --- | ---: | ---: |
+| Potato (fastest) | 48 | 4 |
+| Low | 96 | 2 |
+| Balanced (default) | 160 | 1 |
+| High detail | 256 | 1 |
+
+The independent **3D history depth** control continues to select how many
+existing FFT rows are eligible for display (AF 16/32/48, RF 8/16/32).
+Complexity then skips rendering intermediate rows, always including the newest
+row. GPU and Cairo fallbacks use the same geometry budget; users with old
+hardware can select Potato or Low, including when GPU acceleration is absent.
+
 The OpenGL implementation is intentionally a basic first pass: it uploads
 only sampled 3D ridge geometry, does no shader-side FFT and does not change
 the source's actual frequency resolution. Treat it as unverified until a
