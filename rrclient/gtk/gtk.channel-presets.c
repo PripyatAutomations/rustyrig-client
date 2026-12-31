@@ -647,6 +647,44 @@ static void apply_clicked(GtkButton *button, gpointer user) {
    g_free((char *)profile);
    g_free((char *)vfo);
 }
+/* A double-click tunes the current receiver, never the stale target
+ * fields left in this editor from a previous session. Load the persisted
+ * row by identity rather than applying unsaved form edits. Group headers
+ * remain expansion-only and do not represent tuneable channels. */
+static void memory_row_activated(GtkTreeView *tree,GtkTreePath *path,
+                                  GtkTreeViewColumn *column,gpointer user) {
+   (void)column;
+   PresetUI *ui=user;
+   GtkTreeModel *model=gtk_tree_view_get_model(tree);
+   GtkTreeIter row,parent;
+   if(!gtk_tree_model_get_iter(model,&row,path) ||
+      !gtk_tree_model_iter_parent(model,&parent,&row))return;
+   gchar *group=NULL;
+   guint slot=G_MAXUINT;
+   gtk_tree_model_get(model,&row,P_GROUP,&group,P_SLOT,&slot,-1);
+   rr_channel_preset_t preset={0};
+   const gboolean loaded=group && slot!=G_MAXUINT &&
+      rr_channel_preset_load(group,slot,&preset);
+   g_free(group);
+   if(!loaded) {
+      preset_status(ui,"Unable to load selected channel memory.");
+      return;
+   }
+   /* Match the existing Use Current Receiver action: active chat room,
+    * server connection and active VFO; do not apply stored TX power. */
+   const char *room=gtk_chat_controls_room();
+   if(!room || !*room) {
+      preset_status(ui,"Select an active receiver before tuning a memory.");
+      return;
+   }
+   const char *profile=!g_ascii_strcasecmp(room,"&local-sdr") ?
+      NULL : rrclient_selected_server();
+   const char *vfo=vfo_state_get_active()=='B' ? "B" : "A";
+   if(rr_channel_preset_request_apply(&preset,profile,room,vfo))
+      preset_status(ui,"Tuning requested for active receiver (TX power unchanged).");
+   else
+      preset_status(ui,"Unable to tune active receiver; verify room and connection.");
+}
 static void import_export(GtkButton *button, gpointer user) {
    PresetUI *ui = user;
    gboolean importing = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "import"));
@@ -783,6 +821,7 @@ void gtk_channel_presets_show(void) {
    gtk_container_add(GTK_CONTAINER(scroll), ui->tree);
    gtk_box_pack_start(GTK_BOX(main), scroll, TRUE, TRUE, 0);
    g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(ui->tree)), "changed", G_CALLBACK(select_changed), ui);
+   g_signal_connect(ui->tree,"row-activated",G_CALLBACK(memory_row_activated),ui);
    g_signal_connect(ui->tree, "button-press-event", G_CALLBACK(group_tree_context), ui);
    gtk_drag_source_set(ui->tree, GDK_BUTTON1_MASK,
                        memory_drag_targets, G_N_ELEMENTS(memory_drag_targets),
