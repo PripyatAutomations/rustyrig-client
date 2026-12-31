@@ -1539,6 +1539,15 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                         &p->perspective_quality,p->perspective_quality_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
+      if(p->perspective_quality==WATERFALL_3D_AUTO) {
+         const char *const levels[]={"Potato","Low","Balanced","High detail"};
+         char *label=g_strdup_printf("Auto currently: %s",
+            levels[waterfall_3d_quality(p->perspective_quality,&p->auto_quality)]);
+         GtkWidget *status=gtk_menu_item_new_with_label(label);
+         gtk_widget_set_sensitive(status,FALSE);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),status);
+         g_free(label);
+      }
    }
    GtkWidget *style_item = gtk_menu_item_new_with_label("Display style");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(style_item),
@@ -3307,6 +3316,15 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                         &p->perspective_quality,p->perspective_quality_key,
                         p->drawing,&p->fullscreen_drawing));
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
+      if(p->perspective_quality==WATERFALL_3D_AUTO) {
+         const char *const levels[]={"Potato","Low","Balanced","High detail"};
+         char *label=g_strdup_printf("Auto currently: %s",
+            levels[waterfall_3d_quality(p->perspective_quality,&p->auto_quality)]);
+         GtkWidget *status=gtk_menu_item_new_with_label(label);
+         gtk_widget_set_sensitive(status,FALSE);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),status);
+         g_free(label);
+      }
    }
 
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
