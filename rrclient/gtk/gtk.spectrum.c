@@ -361,9 +361,9 @@ static gboolean waterfall_origin_reverse_3d(unsigned origin) {
 static void wf_3d_point(unsigned origin,double height,double peak_max,double x,double base,double peak,double *out_x,double *out_y) {
    const gboolean sideways=origin>=WF_ORIGIN_LEFT;
    *out_x=x+(sideways?peak:0.);
-   *out_y=waterfall_origin_reverse_3d(origin) ?
-      (sideways?height-base:peak_max+height-base-peak) :
-      base-(sideways?0.:peak);
+   *out_y=sideways ?
+      (origin==WF_ORIGIN_LEFT ? base : height-base) :
+      (origin==WF_ORIGIN_TOP ? peak_max+height-base-peak : base-peak);
 }
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
@@ -3054,6 +3054,11 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
    cairo_surface_mark_dirty(surface);
    cairo_save(cr);
+   /* Clip to the history viewport before reversing time. In sideways
+    * views a full cairo_paint otherwise spills across the frequency axis
+    * (and negative-scale source pattern extends beyond the history rows). */
+   cairo_rectangle(cr,0.,0.,w,plot_h);
+   cairo_clip(cr);
    if(waterfall_origin_reverse_2d(waterfall_origin_active(p->dimension,p->origin_2d,p->origin_3d))) {
       cairo_translate(cr,0.,plot_h);
       cairo_scale(cr,1.,-1.);
@@ -3062,7 +3067,8 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
                   row_pitch);
    cairo_set_source_surface(cr, surface, 0, 0);
    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
-   cairo_paint(cr);
+   cairo_rectangle(cr,0.,0.,RR_BRIDGE_SPECTRUM_BINS,depth);
+   cairo_fill(cr);
    cairo_restore(cr);
    cairo_surface_destroy(surface);
    }
