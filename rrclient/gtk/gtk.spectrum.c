@@ -1301,11 +1301,10 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
                  af_fractional_bin(p,0.,raster_width))*.5;
          for(int x=0;x<raster_width;x++)
             indices[x]=af_fractional_bin(p,x+.5,raster_width);
+         /* Scale changes the visible time window, never the retained FFT. */
+         const double pitch=waterfall_2d_pitch(p->history_scale,p->count,available,48);
          for(int y=0;y<available;y++) {
             uint32_t *scanline=(uint32_t *)(pixels+(size_t)y*stride);
-            /* Two display pixels per spectrum row. Expanding reveals
-             * older samples instead of stretching a fixed history. */
-            const double pitch=waterfall_2d_pitch(p->history_scale,p->count,available,48);
             const double age=(double)y/pitch;
             const unsigned current_age=(unsigned)age;
             const unsigned older_age=current_age+1;
