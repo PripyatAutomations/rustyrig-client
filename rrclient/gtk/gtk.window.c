@@ -80,7 +80,7 @@ static GtkWidget *rr_debug_menu_with_gl(void) {
    GtkWidget *gtk_debug_menu_button_new(void);
    GtkWidget *button=gtk_debug_menu_button_new();
    if(GTK_IS_MENU_BUTTON(button)) {
-      GtkWidget *menu=gtk_menu_button_get_popup(GTK_MENU_BUTTON(button));
+      GtkMenu *menu=gtk_menu_button_get_popup(GTK_MENU_BUTTON(button));
       if(GTK_IS_MENU(menu)) {
          GtkWidget *section=gtk_menu_item_new_with_label("OpenGL");
          gtk_menu_item_set_submenu(GTK_MENU_ITEM(section),rr_debug_gl_menu_new());
