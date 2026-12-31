@@ -5462,35 +5462,56 @@ static void rx_pcm_clear(rx_route_t *route);
 static void audio_room_transport_id(const char *uuid, bool tx, char out[64]) {
    g_snprintf(out, 64, "room.audio.%.36s.%s", uuid ? uuid : "", tx ? "tx" : "rx");
 }
-static char *audio_room_transport_route_key(const char *uuid) {
-   if (!uuid || !*uuid || strlen(uuid) > 36) return NULL;
-   return g_strdup_printf("audio.graph.room-transport.%s.rx.route", uuid);
-}
-static char audio_room_transport_saved_route(const char *uuid) {
-   char *key = audio_room_transport_route_key(uuid);
-   char *saved = key ? rrclient_database_setting_get(key) : NULL;
-   g_free(key);
-   /* New room RX is disconnected until explicitly wired. Persist even
-    * that muted state so reconnects and direct/relay swaps never unmute it. */
-   if (saved && saved[0] && !saved[1] && strchr("LRSM", saved[0])) {
-      char route = saved[0];
-      g_free(saved);
-      return route;
-   }
-   g_free(saved);
-   const char initial = 'M'; /* new room RX starts disconnected */
-   /* The stored route is the operator's single source of truth from now on. */
-   key = audio_room_transport_route_key(uuid);
-   if (!key) return 'M';
-   const char value[2] = {initial, 0};
-   bool stored = rrclient_database_setting_set(key, value);
-   g_free(key);
-   if (!stored) {
-      Log(LOG_WARN, "audio.routing",
-          "Unable to save initial room RX patch for %.36s", uuid);
+/* Graph wiring is the single persistent authority for room monitor PCM.
+ * The headless core reads the same stable block/pin intents as the editor,
+ * so reconnects work without constructing or opening a GTK Routing page.
+ * Other PCM consumers (modems, waterfalls, ICs) are independent of this
+ * direct listening-mixer subscription. */
+#define AUDIO_GRAPH_TOPOLOGY_KEY "audio.graph.saved-topology.v1"
+static char audio_graph_monitor_route(const char *source, unsigned rate) {
+   if (!source || !*source) return 'M';
+   char *text = rrclient_database_setting_get(AUDIO_GRAPH_TOPOLOGY_KEY);
+   if (!text || !*text || strlen(text) > 512 * 1024) {
+      g_free(text);
       return 'M';
    }
-   return initial;
+   GKeyFile *graph = g_key_file_new();
+   if (!g_key_file_load_from_data(graph,text,-1,G_KEY_FILE_NONE,NULL)) {
+      g_key_file_unref(graph);
+      g_free(text);
+      return 'M';
+   }
+   g_free(text);
+   const char *bus = rate > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
+   const int count = g_key_file_get_integer(graph,"intents","count",NULL);
+   unsigned mask=0;
+   if (count >= 0 && count <= RR_AUDIO_GRAPH_MAX_LINKS)
+      for (int i=0;i<count;i++) {
+         char section[32];
+         g_snprintf(section,sizeof(section),"intent.%d",i);
+         if (g_key_file_get_integer(graph,section,"kind",NULL)!=RR_AG_NORMAL ||
+             g_key_file_get_integer(graph,section,"signal_type",NULL)!=RR_SIGNAL_PCM)
+            continue;
+         char *from=g_key_file_get_string(graph,section,"from",NULL);
+         char *to=g_key_file_get_string(graph,section,"to",NULL);
+         if (from && to && !strcmp(from,source) && !strcmp(to,bus)) {
+            const int channels=g_key_file_get_integer(graph,section,"dst_channels",NULL);
+            if (channels > 0 && channels <= RR_AG_CHANNEL_STEREO)
+               mask |= (unsigned)channels;
+         }
+         g_free(from);
+         g_free(to);
+      }
+   g_key_file_unref(graph);
+   return mask==RR_AG_CHANNEL_STEREO ? 'S' :
+          mask==RR_AG_CHANNEL_LEFT ? 'L' :
+          mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'M';
+}
+static char audio_room_transport_graph_route(const char *uuid, unsigned rate) {
+   if (!uuid || !*uuid || strlen(uuid)>36) return 'M';
+   char id[64];
+   audio_room_transport_id(uuid,false,id);
+   return audio_graph_monitor_route(id,rate);
 }
 static rx_route_t *audio_room_transport_selected(const char *uuid) {
    if (!uuid || !*uuid || strlen(uuid) > 36) return NULL;
@@ -5678,7 +5699,8 @@ static void audio_room_transport_reconcile(void) {
          /* A paused alternate path can become the selected attachment. */
          rr_audio_engine_reset_stream(owner, logical);
       }
-      const char next = audio_room_transport_saved_route(r->uuid);
+      const char next = audio_room_transport_graph_route(
+          r->uuid, rr_audio_engine_sample_rate(owner));
       if (status.route != next) {
          rr_audio_engine_route(owner, logical, next);
          if (next == 'M') rr_audio_engine_reset_stream(owner, logical);
@@ -5690,14 +5712,16 @@ static void audio_room_transport_reconcile(void) {
    }
 }
 static bool audio_room_transport_set_route(const char *uuid, char output) {
-   if (!uuid || !strchr("LRSM", output) || !output) return false;
-   char *key = audio_room_transport_route_key(uuid);
-   char choice[2] = {output, 0};
-   bool ok = key && rrclient_database_setting_set(key, choice);
-   g_free(key);
-   if (!ok) return false;
-   audio_room_transport_reconcile();
-   event_emit("client.audio.route.changed", NULL, NULL);
+   if (!uuid || !*uuid || strlen(uuid)>36 ||
+       !output || !strchr("LRSM",output)) return false;
+   /* This request executes a graph wire edit. It is not a second saved
+    * route preference; the topology's typed wires are persisted separately. */
+   char id[64];
+   audio_room_transport_id(uuid,false,id);
+   rr_audio_engine_t *owner=audio_stream_engine(id);
+   if (owner && !rr_audio_engine_route(owner,id,output)) return false;
+   if (owner && output=='M') rr_audio_engine_reset_stream(owner,id);
+   event_emit("client.audio.route.changed",NULL,NULL);
    return true;
 }
 
@@ -5789,7 +5813,7 @@ bool audio_roomvoice_room_open(const char *room) {
       g_mutex_unlock(&m->mutex);
       return false;
    }
-   const char route = audio_room_transport_saved_route(m->token);
+   const char route = audio_room_transport_graph_route(m->token,48000);
    rr_audio_engine_route(hq_engine, m->id, route);
    rr_audio_engine_t *mixer = rr_audio_engine_new_rate(48000, audio_voice_room_output, m);
    if (!mixer) {
@@ -9508,7 +9532,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_set_pcm_rates(graph, room->id, 48000, 48000);
          rr_audio_graph_set_health(graph, room->id,
             g_atomic_int_get(&room->active) ? RR_AG_HEALTHY : RR_AG_STOPPED);
-         const char route = audio_room_transport_saved_route(room->token);
+         const char route = audio_room_transport_graph_route(room->token,48000);
          rr_audio_graph_set_route(graph, room->id, route);
          const unsigned channels = route == 'L' ? RR_AG_CHANNEL_LEFT :
                                    route == 'R' ? RR_AG_CHANNEL_RIGHT :
