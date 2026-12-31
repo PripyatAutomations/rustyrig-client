@@ -23320,6 +23320,61 @@ static void routing_mixer_rate_dialog(void) {
       g_object_unref(speakers);
    }
 }
+/* AF waterfall is a passive PCM sink. Auto follows each input's actual
+ * producer clock; a fixed clock accepts matching PCM only, never silently
+ * inserts a resampler. The view/popup remains a separate Show action. */
+static gboolean routing_af_waterfall_properties(unsigned slot) {
+   rr_audio_utility_info_t info={0};
+   if(!rr_audio_utility_get(slot,&info) ||
+      info.kind!=RR_UTILITY_AF_VIEW)return FALSE;
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("AF Waterfall Properties",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),10);
+   gtk_box_pack_start(GTK_BOX(body),grid,FALSE,FALSE,0);
+   GtkWidget *rate=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"auto",
+                             "Auto (follow input PCM)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"16000","16 kHz");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"44100","44.1 kHz");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"48000","48 kHz");
+   char chosen[16];
+   g_snprintf(chosen,sizeof(chosen),"%u",info.rate_hz);
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate),
+                                  info.rate_auto?"auto":chosen))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate),"auto");
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("PCM sample rate:"),0,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),rate,1,0,1,1);
+   GtkWidget *note=gtk_label_new(
+      "Auto uses the actual upstream clock. Fixed rate accepts matching "
+      "PCM only; no resampling is inserted. L/R input cables are preserved.");
+   gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(note),48);
+   gtk_label_set_xalign(GTK_LABEL(note),0.);
+   gtk_grid_attach(GTK_GRID(grid),note,0,1,2,1);
+   gtk_widget_show_all(body);
+   const gboolean accept=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas)
+                          ==GTK_RESPONSE_ACCEPT;
+   if(accept) {
+      const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
+      if(choice) {
+         rr_audio_utility_request_t req={.action='P',.slot=slot,
+            .value=!strcmp(choice,"auto")?0.f:
+                    (float)g_ascii_strtoull(choice,NULL,10)};
+         g_strlcpy(req.property,"rate_hz",sizeof(req.property));
+         rr_audio_utility_request(&req);
+         routing_queue();
+      }
+   }
+   gtk_widget_destroy(dialog);
+   return TRUE;
+}
 /* Utility blocks use a regular core event request. A selected PCM source
  * is connected at creation; unlike cosmetic graph nodes the source PCM
  * travels through the actual utility DSP host. This dialog also edits an
@@ -23364,6 +23419,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    }
    if (rr_audio_utility_radio_view(kind)) {
       if (existing) {
+         if(kind==RR_UTILITY_AF_VIEW)
+            return routing_af_waterfall_properties(existing);
          gtk_radio_widget_present(existing, kind);
          return TRUE;
       }
