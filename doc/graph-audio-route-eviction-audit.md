@@ -1,19 +1,20 @@
 # Remaining implicit audio routing: eviction audit (v1.2.1-pre)
 
-Status: **audit / migration required**. Do not delete mixer engines or change RX/TX routing blindly: several are the current execution backends for graph blocks.
+Status: **SDR duplicate route state evicted on v1.2.1-pre; other sources pending**. This is an active implementation checklist, not a claim that all legacy route machinery is gone. Mixer engines remain graph execution backends.
 
 ## Finding
 
 The client has graph-visible mixer blocks and typed ports, but *also* a parallel **route-selection state model** (single characters L/R/S/M) stored by source. This is not proof of a second audio callback path outside the graph. It **is** a second authority for mixer subscriptions, and is responsible for SDR status disagreeing with actual patchbay audio.
 
-### SDR route state and synthetic edges
+### SDR cleanup implemented (unbuilt / tester verification pending)
 
-- `rrclient/audio.c:audio_local_sdr_route_for_rate()` reads `audio.graph.local-sdr.<source>.route` and `.route-hq` with implicit `M` fallback.
-- `audio_local_rx_start_format_locked()` applies that state using `rr_audio_engine_route()` on stream registration/migration.
-- `audio_set_output()` persists L/R/S/M and changes the engine's source-to-mixer subscription.
-- `audio_graph_publish()` (SDR source inventory) constructs mixer channel links from the same saved route; `audio_local_sdr_publish_saved()` creates offline source/link placeholders from LQ settings.
-- `audio_graph_deferred_sdr_snapshot()` adds inactive, visual-only LQ links for HQ sources and greys out downstream paths.
-- `audio_streams()` assigns `stream->output` from route state; GTK translates `M` to a mute-like status, which incorrectly suggests the source's typed MUTE pin is asserted even when an explicit graph connection carries PCM.
+- Removed the `audio.graph.local-sdr.*.route` and `.route-hq` readers/writers and the `audio_local_sdr_route_for_rate`, `audio_local_sdr_save_route`, and `audio_local_sdr_publish_saved` helpers. Existing user graph wiring was **not** migrated or overwritten because it is already graph wiring.
+- Removed implicit SDR mixer edges generated from route settings and phantom offline LQ wires. Real incompatible PCM links can still be marked inactive.
+- Graph-wire intent editing now stores the actual SDR→mixer edge, deriving L/R from the connected wire instead of treating source MUTE as a channel route.
+- The SDR engine mixer subscribes to L/R only as an executor for the graph's explicit wire intent. Live execution subscriptions are published back as *observed* graph edges; they are not separate persistent route preferences.
+- SDR source MUTE status now reflects its Boolean graph mute control, not which mixer lane is connected. Clock-domain migration drops the old mixer subscription until compatible graph wires are reactivated.
+
+**Critical follow-up:** Verify offline SDR slots preserve graph wiring, GUI reconnects the correct lane/mixer after restart, and reconnect works without opening the Routing tab. The current saved-wire reconciling code lives in the GTK editor; graph persistence and execution should ultimately be host-neutral for GTK/TUI/headless.
 
 ### Other remaining source-to-mixer selectors (separate migrations)
 
@@ -32,13 +33,13 @@ The client has graph-visible mixer blocks and typed ports, but *also* a parallel
 5. Offline wires remain visible, but visual-only synthetic links cannot be mistaken for executable connections.
 6. Modem taps, FX, recording, chat, TUI and headless hosts share the same graph semantics.
 
-## Safe migration order
+## Remaining eviction work
 
-1. **SDR:** inventory every reader/writer of `audio.graph.local-sdr.*.route*`. Define graph-edge persistence for former direct monitor L/R/S subscriptions. Import existing saved preferences **once**, without overwriting already-edited graph wires. Do not force defaults to 'S' or silently create listening paths.
-2. Reconcile engine mixer subscriptions from the committed graph wire set on connect, disconnect, source clock change and restart; do not drive them from route letters. Keep subscriptions present for downstream explicit taps regardless of monitor routing.
-3. Remove the SDR route keys, `audio_local_sdr_save_route`, `audio_local_sdr_route_for_rate`, `audio_local_sdr_publish_saved`, and the synthetic inactive-LQ snapshot logic once the graph reconciler handles active/offline wires.
-4. Make node status reflect actual MUTE control plus source health; display `Unconnected` separately when no outbound wire exists.
-5. Repeat by functional group for remote RX, microphones, chat/playback, and utility source routes. Do not remove `rr_audio_engine_route()` wholesale before moving its mixer execution semantics into the graph executor.
+1. Move any outstanding graph-wire reconciliation owned by GTK into the shared graph host so the TUI, headless client and server activate the same saved edges.
+2. Remove independent route preferences and execution decisions for room RX, microphone/TX, chat, playback, soundboard, utility source and device mixer families, replacing them with persisted typed wires. Do so in coherent source-specific groups, preserving PTT interlocks.
+3. Eliminate legacy L/R/S/M *as a separate persisted source property* everywhere; it may remain an internal representation of a stereo mixer subscription **derived from wires**, never a second source of truth.
+4. Confirm graph-only MUTE and monitor-gate semantics are consistent for all sources, including a disconnected source with an active PCM publisher.
+5. Remove compatibility route command paths after all their GUI and script callers have been converted to graph wire operations.
 
 ## Tester checklist (user performs builds)
 
