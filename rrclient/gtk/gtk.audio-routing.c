@@ -10702,7 +10702,7 @@ static void routing_capture_trunk_wire(guint index, cairo_t *cr, gpointer user) 
 }
 static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    gpointer unused, gboolean projection_only) {
-   gint64 draw_started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
+   gint64 draw_started = g_get_monotonic_time();
    (void)widget;
    (void)unused;
 
@@ -12206,9 +12206,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
    }
    cairo_restore(cr);
-   if (draw_started) {
-      rr_gtk_profile_slow("routing-graph.draw", draw_started);
-   }
+   const gint64 draw_elapsed_us=g_get_monotonic_time()-draw_started;
+   if(draw_elapsed_us>=250000)
+      Log(LOG_WARN,"gtk.audio-routing",
+          "Slow routing graph %s: %" G_GINT64_FORMAT " ms, %u nodes, %u links",
+          projection_only?"projection":"draw",draw_elapsed_us/1000,
+          g->node_count,g->link_count);
+   if(rr_gtk_profile_enabled())
+      rr_gtk_profile_slow("routing-graph.draw",draw_started);
 
    return FALSE;
 }
@@ -14419,6 +14424,7 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
       return;
    }
    const rr_audio_graph_snapshot_t *incoming = message->payload;
+   const gint64 snapshot_started=g_get_monotonic_time();
 
    if (incoming->node_count > RR_AUDIO_GRAPH_MAX_NODES || incoming->link_count > RR_AUDIO_GRAPH_MAX_LINKS ||
        incoming->typed_port_count > RR_AUDIO_GRAPH_MAX_TYPED_PORTS ||
@@ -14757,6 +14763,12 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    graph_canvas_update_size();
    routing_schematic_refresh_schedule();
    graph_profile_update_buttons();
+   const gint64 snapshot_elapsed_us=g_get_monotonic_time()-snapshot_started;
+   if(snapshot_elapsed_us>=250000)
+      Log(LOG_WARN,"gtk.audio-routing",
+          "Slow routing graph snapshot merge: %" G_GINT64_FORMAT
+          " ms, %u nodes, %u links",
+          snapshot_elapsed_us/1000,incoming->node_count,incoming->link_count);
 }
 
 /* The isolated fwdsp worker remains the only executor. GStreamer is used in rrclient's GTK editor for graph composition and property inspection. */
