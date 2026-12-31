@@ -341,6 +341,22 @@ static double waterfall_2d_pitch(unsigned scale,unsigned count,int height,
    return WATERFALL_TIME_ROW_PX*(1u<<MIN(scale,2));
 }
 #define WATERFALL_3D_ROW_PX 3.0
+/* Each viewer retains distinct 2D/3D history origins. */
+enum { WF_ORIGIN_TOP, WF_ORIGIN_BOTTOM, WF_ORIGIN_LEFT, WF_ORIGIN_RIGHT };
+static unsigned waterfall_origin_active(unsigned dimension,unsigned origin_2d,unsigned origin_3d) {
+   return dimension ? origin_3d : origin_2d;
+}
+static unsigned waterfall_origin_flow(unsigned dimension,unsigned origin_2d,unsigned origin_3d) {
+   return waterfall_origin_active(dimension,origin_2d,origin_3d)>=WF_ORIGIN_LEFT;
+}
+/* Logical time runs downward. 2D's newest row starts at 0, while
+ * perspective 3D starts at the far end of its plotting area. */
+static gboolean waterfall_origin_reverse_2d(unsigned origin) {
+   return origin==WF_ORIGIN_BOTTOM || origin==WF_ORIGIN_LEFT;
+}
+static gboolean waterfall_origin_reverse_3d(unsigned origin) {
+   return origin==WF_ORIGIN_TOP || origin==WF_ORIGIN_RIGHT;
+}
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
 #define SPECTRUM_HOVER_FONT 20
@@ -550,8 +566,9 @@ typedef struct {
    char *server, *room;
    char *member;
    char *gain_setting_key;
-   char *palette_setting_key, *flow_setting_key, *history_scale_key;
-   unsigned flow, history_scale; /* flow: 0 vertical, 1 horizontal */
+   char *palette_setting_key, *history_scale_key;
+   char *origin_2d_key, *origin_3d_key;
+   unsigned origin_2d, origin_3d, history_scale;
    GtkWidget *fullscreen, *fullscreen_drawing;
    GtkWidget *drawing, *mode, *gain, *source;
    GtkWidget *hover_widget;
@@ -736,11 +753,21 @@ static GtkWidget *waterfall_menu(const char *const *names, unsigned count, unsig
    return menu;
 }
 
-static void waterfall_flow_load(char **key, unsigned *flow,
-                                const char *gain_key, const char *kind) {
+static void waterfall_origin_load(char **key,unsigned *origin,
+                                  const char *gain_key,const char *kind,
+                                  const char *mode,unsigned fallback) {
    g_free(*key);
-   *key = waterfall_view_key(gain_key, kind, "flow");
-   *flow = waterfall_pref(*key, 0, 1);
+   *key=waterfall_view_key(gain_key,kind,mode);
+   *origin=waterfall_pref(*key,fallback,WF_ORIGIN_RIGHT);
+}
+static GtkWidget *waterfall_origin_menu(unsigned *origin,const char *key,
+                                        const char *mode,GtkWidget *drawing,
+                                        GtkWidget **fullscreen) {
+   static const char *const names[]={"Top","Bottom","Left","Right"};
+   GtkWidget *item=gtk_menu_item_new_with_label(mode);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(item),
+      waterfall_menu(names,G_N_ELEMENTS(names),*origin,origin,key,drawing,fullscreen));
+   return item;
 }
 static void waterfall_history_scale_load(char **key,unsigned *scale,
                                          const char *gain_key,const char *kind) {
@@ -759,15 +786,6 @@ static GtkWidget *waterfall_history_scale_menu(unsigned *scale,const char *key,
       waterfall_menu(labels,G_N_ELEMENTS(labels),*scale,scale,key,drawing,fullscreen));
    return item;
 }
-static GtkWidget *waterfall_flow_menu(unsigned *flow, const char *key,
-                                      GtkWidget *drawing, GtkWidget **fullscreen) {
-   static const char *const directions[] = {"Vertical (down)", "Horizontal (left)"};
-   GtkWidget *item = gtk_menu_item_new_with_label("Waterfall flow");
-   gtk_menu_item_set_submenu(GTK_MENU_ITEM(item),
-      waterfall_menu(directions, G_N_ELEMENTS(directions), *flow, flow, key, drawing, fullscreen));
-   return item;
-}
-
 static const char *const af_styles[] = {"Spectrum + Waterfall", "Spectrum", "Waterfall", "Bars", "Waterfall + Bars"};
 
 static const char *const rf_styles[] = {"Waterfall", "Spectrum", "Spectrum + Waterfall"};
@@ -939,7 +957,7 @@ static gboolean af_motion(GtkWidget *widget, GdkEventMotion *event, gpointer dat
    p->hover_x = event->x;
    p->hover_y = event->y;
    if (p->dragging && (event->state & GDK_BUTTON1_MASK)) {
-      const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+      const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
       af_pan_move(p, rr_waterfall_frequency_x(&g, event->x, event->y), g.width);
    }
    gtk_widget_queue_draw(widget);
@@ -963,7 +981,7 @@ static gboolean af_release(GtkWidget *widget, GdkEventButton *event, gpointer da
    if (event->button != 1 || !p->dragging) {
       return FALSE;
    }
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    af_pan_move(p, rr_waterfall_frequency_x(&g, event->x, event->y), g.width);
    p->dragging = false;
    if (p->drag_moved) {
@@ -1079,7 +1097,7 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
    }
    if (event->type == GDK_BUTTON_PRESS && event->button == 1) {
       p->dragging = p->drag_moved = false;
-      const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+      const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
       if (!rr_waterfall_plot_contains(&g, event->x, event->y)) return TRUE;
       p->dragging = true;
       p->drag_start_x = rr_waterfall_frequency_x(&g, event->x, event->y);
@@ -1224,14 +1242,14 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
 static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
    spectrum_panel_t *p = data;
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    int width = g.width, height = g.height;
 
    if (width < 8 || height < 8) {
       return FALSE;
    }
-   const gboolean gpu=waterfall_perspective_enabled(p->dimension,p->flow,
-                      widget) && p->flow==0 && waterfall_gpu_active(widget);
+   const gboolean gpu=waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),
+                      widget) && waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)==0 && waterfall_gpu_active(widget);
    if(!gpu) {
       cairo_set_source_rgb(cr, 0.05, 0.085, 0.13);
       cairo_paint(cr);
@@ -1239,7 +1257,7 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    spectrum_geometry_begin(cr, &g);
    int mode = (int)p->style;
    const bool three_d=waterfall_perspective_enabled(p->dimension,
-                                                     p->flow,widget);
+                                                     waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget);
    bool bars = !three_d && (mode == 3 || mode == 4);
    bool trace = !three_d && (mode == 0 || mode == 1 || bars);
    bool waterfall = !three_d && (mode == 0 || mode == 2 || mode == 4);
@@ -1553,7 +1571,8 @@ static void destroy_panel(gpointer data) {
    g_free(p->member);
    g_free(p->gain_setting_key);
    g_free(p->palette_setting_key);
-   g_free(p->flow_setting_key);
+   g_free(p->origin_2d_key);
+   g_free(p->origin_3d_key);
    g_free(p->history_scale_key);
    g_free(p->span_setting_key);
    g_free(p->pan_setting_key);
@@ -1685,7 +1704,11 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), style_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
-      waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
+      waterfall_origin_menu(&p->origin_2d,p->origin_2d_key,
+                            "2D origin",p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_origin_menu(&p->origin_3d,p->origin_3d_key,
+                            "3D origin",p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
       waterfall_history_scale_menu(&p->history_scale,p->history_scale_key,
                                    p->drawing,&p->fullscreen_drawing));
@@ -1983,7 +2006,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->perspective_quality=waterfall_pref(p->perspective_quality_key,WATERFALL_3D_AUTO,WATERFALL_3D_AUTO);
    af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
-   waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "af");
+   waterfall_origin_load(&p->origin_2d_key,&p->origin_2d,p->gain_setting_key,"af","origin-2d",WF_ORIGIN_TOP);
+   waterfall_origin_load(&p->origin_3d_key,&p->origin_3d,p->gain_setting_key,"af","origin-3d",WF_ORIGIN_BOTTOM);
    waterfall_history_scale_load(&p->history_scale_key,&p->history_scale,p->gain_setting_key,"af");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
@@ -2073,8 +2097,9 @@ typedef struct {
    char *member;
    char *zoom_setting_key; /* Stable per waterfall, not per SDR or VFO. */
    char *gain_setting_key;
-   char *palette_setting_key, *flow_setting_key, *history_scale_key;
-   unsigned flow, history_scale; /* flow: 0 vertical, 1 horizontal */
+   char *palette_setting_key, *history_scale_key;
+   char *origin_2d_key, *origin_3d_key;
+   unsigned origin_2d, origin_3d, history_scale;
    bool grouped, group_ready, owner_required;
    rrclient_vfo_panel_state_t group_state;
    rrclient_vfo_panel_target_t click_target;
@@ -2849,7 +2874,7 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
    scene.row_pitch_px=WATERFALL_3D_ROW_PX;
    if(is_rf) {
       rf_strip_t *p=owner;
-      if(p->dimension!=1 || p->flow!=0 || !p->rf_enabled ||
+      if(p->dimension!=1 || waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)!=0 || !p->rf_enabled ||
          !p->count || g_get_monotonic_time()-p->received_at>3000000)
          return TRUE; /* Software path covers inactive or rotated views. */
       const rr_bridge_spectrum_row *row=
@@ -2872,7 +2897,7 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       scene.peak_height=p->perspective_height;
    } else {
       spectrum_panel_t *p=owner;
-      if(p->dimension!=1 || p->flow!=0 || !p->count)return TRUE;
+      if(p->dimension!=1 || waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)!=0 || !p->count)return TRUE;
       source.af=p;
       const unsigned quality=waterfall_3d_quality(p->perspective_quality,&p->auto_quality);
       const unsigned columns=waterfall_3d_columns(geom.width,quality);
@@ -2915,10 +2940,10 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
 static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
    rf_strip_t *p = data;
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    int w = g.width, h = g.height;
-   const gboolean gpu=waterfall_perspective_enabled(p->dimension,p->flow,
-                      widget) && p->flow==0 && waterfall_gpu_active(widget);
+   const gboolean gpu=waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),
+                      widget) && waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d)==0 && waterfall_gpu_active(widget);
    if(!gpu) {
       cairo_set_source_rgb(cr, .06, .08, .11);
       cairo_paint(cr);
@@ -2944,7 +2969,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    double view_low, view_high;
    rf_view_bounds(p, latest, &view_low, &view_high);
    spectrum_geometry_begin(cr, &g);
-   if(waterfall_perspective_enabled(p->dimension,p->flow,widget)) {
+   if(waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget)) {
       if(!gpu)rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
    } else {
    /* Build one tightly packed ARGB32 image; avoid thousands of Cairo state changes/fills on the audio client's GTK main thread. */
@@ -3041,7 +3066,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    }
 
    cairo_restore(cr);
-   if(waterfall_perspective_enabled(p->dimension,p->flow,widget) && !gpu &&
+   if(waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget) && !gpu &&
       waterfall_3d_quality_sample(p->perspective_quality,&p->auto_quality,
                                   g_get_monotonic_time()-draw_started_us))
       waterfall_gpu_queue(widget);
@@ -3060,7 +3085,7 @@ static gboolean rf_hover(GtkWidget *widget, GdkEventMotion *event, gpointer data
    p->hover_y = event->y;
 
    if (p->dragging && (event->state & GDK_BUTTON1_MASK) && p->count) {
-      const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+      const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
       const double x = rr_waterfall_frequency_x(&g, event->x, event->y);
       if (fabs(x - p->drag_x) > 4.) {
          p->drag_moved = true;
@@ -3354,7 +3379,7 @@ static gboolean rf_release(GtkWidget *widget, GdkEventButton *event, gpointer us
       return FALSE;
    }
    p->dragging = false;
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    const double x = rr_waterfall_frequency_x(&g, event->x, event->y);
    if (fabs(x - p->drag_x) > 4.) {
       p->drag_moved = true;
@@ -3512,7 +3537,11 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
    }
 
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
-      waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
+      waterfall_origin_menu(&p->origin_2d,p->origin_2d_key,
+                            "2D origin",p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_origin_menu(&p->origin_3d,p->origin_3d_key,
+                            "3D origin",p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
       waterfall_history_scale_menu(&p->history_scale,p->history_scale_key,
                                    p->drawing,&p->fullscreen_drawing));
@@ -3569,7 +3598,7 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
       if (event->type == GDK_2BUTTON_PRESS) rf_fullscreen_toggle(p);
       return TRUE;
    }
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    const double x = CLAMP(rr_waterfall_frequency_x(&g, event->x, event->y), 0., MAX(0., g.width - 1.));
    if (event->type == GDK_BUTTON_PRESS) {
       p->dragging = p->drag_moved = false;
@@ -3697,7 +3726,8 @@ static void rf_destroy(gpointer data) {
    g_free(p->zoom_setting_key);
    g_free(p->gain_setting_key);
    g_free(p->palette_setting_key);
-   g_free(p->flow_setting_key);
+   g_free(p->origin_2d_key);
+   g_free(p->origin_3d_key);
    g_free(p->history_scale_key);
    g_free(p->dimension_setting_key);
    g_free(p->perspective_angle_key);
@@ -3768,7 +3798,8 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
       p->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.rf.gain-db", -40.0, 40.0);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "rf");
-   waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "rf");
+   waterfall_origin_load(&p->origin_2d_key,&p->origin_2d,p->gain_setting_key,"rf","origin-2d",WF_ORIGIN_TOP);
+   waterfall_origin_load(&p->origin_3d_key,&p->origin_3d,p->gain_setting_key,"rf","origin-3d",WF_ORIGIN_BOTTOM);
    waterfall_history_scale_load(&p->history_scale_key,&p->history_scale,p->gain_setting_key,"rf");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
@@ -3937,7 +3968,8 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       af->perspective_quality=waterfall_pref(af->perspective_quality_key,WATERFALL_3D_AUTO,WATERFALL_3D_AUTO);
       g_free(af->palette_setting_key);
       af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
-      waterfall_flow_load(&af->flow_setting_key, &af->flow, af->gain_setting_key, "af");
+      waterfall_origin_load(&af->origin_2d_key,&af->origin_2d,af->gain_setting_key,"af","origin-2d",WF_ORIGIN_TOP);
+      waterfall_origin_load(&af->origin_3d_key,&af->origin_3d,af->gain_setting_key,"af","origin-3d",WF_ORIGIN_BOTTOM);
       waterfall_history_scale_load(&af->history_scale_key,&af->history_scale,af->gain_setting_key,"af");
       af->palette_index = waterfall_palette_load(af->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
       af->display_gain_db = waterfall_gain_load(af->gain_setting_key,
@@ -3961,7 +3993,8 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
          rf->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
       g_free(rf->palette_setting_key);
       rf->palette_setting_key = waterfall_palette_key(rf->gain_setting_key, "rf");
-      waterfall_flow_load(&rf->flow_setting_key, &rf->flow, rf->gain_setting_key, "rf");
+      waterfall_origin_load(&rf->origin_2d_key,&rf->origin_2d,rf->gain_setting_key,"rf","origin-2d",WF_ORIGIN_TOP);
+      waterfall_origin_load(&rf->origin_3d_key,&rf->origin_3d,rf->gain_setting_key,"rf","origin-3d",WF_ORIGIN_BOTTOM);
       waterfall_history_scale_load(&rf->history_scale_key,&rf->history_scale,rf->gain_setting_key,"rf");
       rf->palette_index = waterfall_palette_load(rf->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
       g_free(rf->dimension_setting_key);
