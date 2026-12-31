@@ -2418,6 +2418,10 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
       if (!rr_audio_engine_migrate_streams_formats(existing, target, ids, format, 1))
          goto failed;
       existing = target;
+      /* A changed PCM clock cannot inherit the former bus subscription.
+       * Graph wire-intent reconciliation will attach only compatible edges. */
+      if (audio_local_sdr_source_id(id))
+         rr_audio_engine_route(target,id,'M');
    }
    rr_pcm_stream_format_t previous = {0};
    const bool previously_registered = existing &&
