@@ -10747,8 +10747,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       /* A local SDR receiver is expected to disappear while its hardware
        * or server-side worker is restarting. Keep its saved faceplate and
        * wiring INACTIVE, not MISSING (which is reserved for lost providers). */
+      /* Room-owned PTT and TX transport providers are created on room join.
+       * Their absence before joining is normal inactivity, not a missing
+       * installation or unavailable loadable module. */
+      const gboolean room_runtime_inactive = graph_missing_since[i] &&
+         (g_str_has_prefix(n->id, "room.audio.") ||
+          g_str_has_prefix(n->id, "room.ptt."));
       const gboolean missing_provider = graph_missing_since[i] &&
-         !audio_local_sdr_source_id(n->id);
+         !audio_local_sdr_source_id(n->id) && !room_runtime_inactive;
       gboolean source = n->type == RR_AG_SOURCE;
       /* Canonical IDs are already present in the graph. Display no alternate
        * identity: user labels remain a separate optional annotation. */
@@ -10929,7 +10935,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
                                                                                        : "Audio source",
-                               .detail = missing_provider ? "MISSING — runtime provider unavailable; saved routing retained"
+                               .detail = room_runtime_inactive ?
+                                            (g_str_has_prefix(n->id, "room.ptt.") ?
+                                             "INACTIVE — join the room to activate PTT" :
+                                             "INACTIVE — join the room to activate its transport")
+                                         : missing_provider ? "MISSING — runtime provider unavailable; saved routing retained"
                                          : (!strcmp(n->id, "local.transport.tx.lq") ||
                                             !strcmp(n->id, "local.transport.tx.hq")) ?
                                              (n->health == RR_AG_HEALTHY ? "IDLE — TX ready, awaiting PTT"
@@ -10943,20 +10953,21 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                              "MISSING — loadable processor unavailable; saved block and wires retained"
                                          : n->health == RR_AG_FAILED ? "Audio device failed"
                                          : routing_modem_slot_id(n->id) ? "" : format_details[i],
-                               .failed = n->health == RR_AG_FAILED,
+                               .failed = n->health == RR_AG_FAILED && !room_runtime_inactive,
                                /* The renderer's red inactive outline applies to
                                 * both missing and stopped sources; keep the
                                 * runtime LED to distinguish stopped from absent. */
                                .stale = graph_missing_since[i] != 0 || n->health == RR_AG_STOPPED,
                                .deleted = missing_provider,
-                               .runtime_led = missing_provider || n->health == RR_AG_FAILED ? 3
+                               .runtime_led = room_runtime_inactive ? 4
+                                            : missing_provider || n->health == RR_AG_FAILED ? 3
                                             : n->health == RR_AG_STARTING ? 2
                                             : n->health == RR_AG_STOPPED ? 4 : 1,
                                /* Green only for observed healthy PCM; red for actual
                                 * failure or excessive queue latency. A source
                                 * prematurely reduced to 16k and queued/drop
                                 * stress merit a yellow performance warning. */
-                               .health_icon = missing_provider || n->health == RR_AG_STOPPED ? 4
+                               .health_icon = room_runtime_inactive || missing_provider || n->health == RR_AG_STOPPED ? 4
                                             : n->health == RR_AG_FAILED || n->queued_ms >= 250 ? 3
                                             : n->health == RR_AG_STARTING ||
                                               n->dropped_frames || n->starvation_events ||
@@ -11095,14 +11106,18 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       /* PCM diagnostics are part of the shared block face, not gain-slider
        * decoration. Scripted DSP with typed AUDIO ports gets the same row. */
-      nodes[i].pcm_stats = n->rate_hz || n->downstream_rate_hz;
+      const gboolean ui_sound_source =
+         !strcmp(n->id, "local.ui.sounds") ||
+         !strcmp(n->id, "local.ui.sounds.hq");
+      nodes[i].pcm_stats = !ui_sound_source &&
+         (n->rate_hz || n->downstream_rate_hz);
       for(guint p=0; !nodes[i].pcm_stats && nodes[i].ports &&
                        p<nodes[i].port_count; p++)
          if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             nodes[i].pcm_stats=TRUE;
-      nodes[i].pcm_stats_known=n->pcm_telemetry_valid;
-      nodes[i].pcm_input_frames_known=n->pcm_input_frames_known;
-      nodes[i].pcm_output_frames_known=n->pcm_output_frames_known;
+      nodes[i].pcm_stats_known=n->pcm_telemetry_valid && !ui_sound_source;
+      nodes[i].pcm_input_frames_known=n->pcm_input_frames_known && !ui_sound_source;
+      nodes[i].pcm_output_frames_known=n->pcm_output_frames_known && !ui_sound_source;
       nodes[i].pcm_input_frames=n->pcm_input_frames;
       nodes[i].pcm_output_frames=n->pcm_output_frames;
       nodes[i].pcm_stats |= n->pcm_input_frames_known || n->pcm_output_frames_known;
