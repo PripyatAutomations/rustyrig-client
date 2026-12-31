@@ -639,15 +639,25 @@ static void af_view_set_span(spectrum_panel_t *p, unsigned span) {
    af_view_redraw(p);
 }
 
-static unsigned af_source_bin(const spectrum_panel_t *p, unsigned x_bin) {
+/* Sample at a *screen* pixel, not the next integer FFT bin. This
+ * prevents stair-step spectrum peaks and checkerboard waterfall columns
+ * without doing another FFT or adding PCM-side work. Frequency axes and
+ * clicks retain the same source-Nyquist/zoom mapping. */
+static double af_fractional_bin(const spectrum_panel_t *p,
+                                double x, int width) {
    double low, high;
    af_view_bounds(p, &low, &high);
-   double hz = low + (high - low) * x_bin / (RR_AF_BINS - 1.);
-
-   const double nyquist = p->fft_rate_hz ? p->fft_rate_hz / 2. : RR_AF_MAX_HZ;
-   return (unsigned)CLAMP(round(hz * (RR_AF_BINS - 1.) / nyquist), 0., RR_AF_BINS - 1.);
+   const double nyquist=p->fft_rate_hz ? p->fft_rate_hz*.5 : RR_AF_MAX_HZ;
+   const double hz=low+(high-low)*CLAMP(x/MAX(1.,width-1.),0.,1.);
+   return CLAMP(hz*(RR_AF_BINS-1.)/MAX(1.,nyquist),
+                0.,RR_AF_BINS-1.);
 }
-
+static double af_sample_db(const float *bins,double index) {
+   const unsigned first=(unsigned)index;
+   const unsigned second=MIN(first+1,RR_AF_BINS-1);
+   const double part=index-first;
+   return bins[first]*(1.-part)+bins[second]*part;
+}
 static double af_hz_to_x(const spectrum_panel_t *p, unsigned hz, int width) {
    double low, high;
    af_view_bounds(p, &low, &high);
@@ -873,90 +883,106 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    int trace_height = trace ? (waterfall ? MIN(plot_height, MAX(34, plot_height / 4)) : plot_height) : 0;
 
    if (trace && p->count) {
-      cairo_set_line_width(cr, 1.1);
-      cairo_set_source_rgb(cr, 0.43, 0.79, 0.99);
-
-      for (unsigned i = 0; i < RR_AF_BINS; i++) {
-         /* Trace and waterfall must sample the same visible zoomed bins. */
-         unsigned source_bin = af_source_bin(p, i);
-         double x = (double)i * (width - 1) / (RR_AF_BINS - 1);
-         double y = trace_height - 3 - level(p->current[source_bin], p->display_gain_db) * (trace_height - 6);
-
-         if (bars) {
-            double bar_width = MAX(1.0, width / (double)RR_AF_BINS - 1);
-
-            if (waterfall) {
-               cairo_set_source_rgba(cr, .43, .79, .99, .72);
-               cairo_rectangle(cr, x, y, bar_width, trace_height - y);
-               cairo_fill(cr);
-               cairo_set_source_rgb(cr, .43, .79, .99);
-            } else {
-               cairo_rectangle(cr, x, y, bar_width, trace_height - y);
-            }
-         } else if (i == 0) {
-            cairo_move_to(cr, x, y);
-         } else {
-            cairo_line_to(cr, x, y);
-         }
+      cairo_save(cr);
+      cairo_set_antialias(cr,CAIRO_ANTIALIAS_BEST);
+      cairo_set_line_join(cr,CAIRO_LINE_JOIN_ROUND);
+      cairo_set_line_width(cr,1.35);
+      /* Draw a single filled contour instead of thousands of 1px bars.
+       * It retains narrow peaks, gives lower-level signals continuity,
+       * and avoids the comb-shaped outline when the viewer is scaled. */
+      const double bottom=trace_height-1.;
+      cairo_move_to(cr,0.,bottom);
+      for(int x=0;x<width;x++) {
+         const double index=af_fractional_bin(p,x+.5,width);
+         const double strength=level(af_sample_db(p->current,index),
+                                     p->display_gain_db);
+         const double y=trace_height-3.-strength*(trace_height-6.);
+         cairo_line_to(cr,x,y);
       }
-
+      cairo_line_to(cr,width-1.,bottom);
+      cairo_close_path(cr);
       if (bars) {
-         cairo_fill(cr);
-      } else {
-         cairo_stroke(cr);
+         cairo_set_source_rgba(cr,.31,.66,.91,waterfall?.58:.78);
+         cairo_fill_preserve(cr);
       }
+      cairo_set_source_rgb(cr,.51,.83,1.);
+      cairo_stroke(cr);
+      cairo_restore(cr);
    }
 
    if (waterfall) {
       int top = trace_height + (trace ? 2 : 0);
       int available = MAX(1, plot_height - top);
-      /* One small ARGB image per redraw instead of thousands of individual Cairo rectangle/fill calls on the GTK/network main loop. */
-      cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, RR_AF_BINS, available);
-
-      if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-         unsigned char *pixels = cairo_image_surface_get_data(surface);
-         int stride = cairo_image_surface_get_stride(surface);
-
-         for (int y = 0; y < available; y++) {
-            uint32_t *scanline = (uint32_t *)(pixels + (size_t)y * stride);
-            unsigned age = (unsigned)((uint64_t)y * HISTORY / (unsigned)available);
-            const float *row = age < p->count ? p->rows[(p->head + HISTORY - 1 - age) % HISTORY] : NULL;
-
-            for (unsigned bin = 0; bin < RR_AF_BINS; bin++) {
-               unsigned source_bin = af_source_bin(p, bin);
-               double normalized = row ? level(row[MIN(source_bin, RR_AF_BINS - 1)], p->display_gain_db) : 0.0;
-               const unsigned palette = p->palette_index == AF_STEREO_PALETTE ? 0 : p->palette_index;
-               scanline[bin] = row ? palette_pixel(normalized, palette) : 0xff0d1621u;
-
-               if (row && p->stereo) {
-                  unsigned offset = (p->head + HISTORY - 1 - age) % HISTORY;
-                  unsigned idx = MIN(source_bin, RR_AF_BINS - 1);
-                  double l = level(p->left[offset][idx], p->display_gain_db);
-                  double r = level(p->right[offset][idx], p->display_gain_db);
-                  normalized = MAX(l, r);
-                  if (p->palette_index == AF_STEREO_PALETTE) {
-                     /* Additive cyan (L) / amber (R), explicitly selected. */
-                     unsigned red = (unsigned)(255 * CLAMP(.04 + .12 * l + .96 * r, 0., 1.));
-                     unsigned green = (unsigned)(255 * CLAMP(.06 + .80 * l + .50 * r, 0., 1.));
-                     unsigned blue = (unsigned)(255 * CLAMP(.10 + .94 * l + .06 * r, 0., 1.));
-                     scanline[bin] = 0xff000000u | (red << 16) | (green << 8) | blue;
-                  } else {
-                     scanline[bin] = palette_pixel(normalized, palette);
+      /* Render in viewport pixels to avoid nearest-neighbor zoom blocks.
+       * Blend adjacent FFT frames along time for smooth scrolling; keep
+       * input FFT bins and the palette's full dynamic range intact. */
+      const int raster_width=MIN(width,4096);
+      cairo_surface_t *surface=cairo_image_surface_create(
+         CAIRO_FORMAT_ARGB32,raster_width,available);
+      if (cairo_surface_status(surface)==CAIRO_STATUS_SUCCESS) {
+         unsigned char *pixels=cairo_image_surface_get_data(surface);
+         const int stride=cairo_image_surface_get_stride(surface);
+         const unsigned palette=p->palette_index==AF_STEREO_PALETTE ?
+            0:p->palette_index;
+         /* Frequency mapping is stable for an entire redraw. */
+         double *indices=g_new(double,raster_width);
+         for(int x=0;x<raster_width;x++)
+            indices[x]=af_fractional_bin(p,x+.5,raster_width);
+         for(int y=0;y<available;y++) {
+            uint32_t *scanline=(uint32_t *)(pixels+(size_t)y*stride);
+            const double age=(double)y*HISTORY/available;
+            const unsigned current_age=(unsigned)age;
+            const unsigned older_age=current_age+1;
+            const double blend=age-current_age;
+            const gboolean fresh=current_age<p->count;
+            const gboolean older=older_age<p->count;
+            const unsigned latest=(p->head+HISTORY-1-current_age)%HISTORY;
+            const unsigned previous=(p->head+HISTORY-1-older_age%HISTORY)%HISTORY;
+            const float *now=fresh?p->rows[latest]:NULL;
+            const float *before=older?p->rows[previous]:NULL;
+            const float *left=fresh?p->left[latest]:NULL;
+            const float *right=fresh?p->right[latest]:NULL;
+            const float *old_left=older?p->left[previous]:NULL;
+            const float *old_right=older?p->right[previous]:NULL;
+            for(int x=0;x<raster_width;x++) {
+               if(!now) {
+                  scanline[x]=0xff0d1621u;
+                  continue;
+               }
+               const double index=indices[x];
+               double db=af_sample_db(now,index);
+               if(before)db=db*(1.-blend)+
+                  af_sample_db(before,index)*blend;
+               double normalized=level(db,p->display_gain_db);
+               if(p->stereo) {
+                  double l=af_sample_db(left,index);
+                  double r=af_sample_db(right,index);
+                  if(old_left && old_right) {
+                     l=l*(1.-blend)+af_sample_db(old_left,index)*blend;
+                     r=r*(1.-blend)+af_sample_db(old_right,index)*blend;
+                  }
+                  l=level(l,p->display_gain_db);
+                  r=level(r,p->display_gain_db);
+                  normalized=MAX(l,r);
+                  if(p->palette_index==AF_STEREO_PALETTE) {
+                     const unsigned red=(unsigned)(255*CLAMP(.04+.12*l+.96*r,0.,1.));
+                     const unsigned green=(unsigned)(255*CLAMP(.06+.80*l+.50*r,0.,1.));
+                     const unsigned blue=(unsigned)(255*CLAMP(.10+.94*l+.06*r,0.,1.));
+                     scanline[x]=0xff000000u|(red<<16)|(green<<8)|blue;
+                     continue;
                   }
                }
-
-               /* The selected palette owns the entire waterfall, including
-                * bright bins in the combined waterfall/bars presentation. */
+               scanline[x]=palette_pixel(normalized,palette);
             }
          }
-
+         g_free(indices);
          cairo_surface_mark_dirty(surface);
          cairo_save(cr);
-         cairo_translate(cr, 0, top);
-         cairo_scale(cr, (double)width / RR_AF_BINS, 1.0);
-         cairo_set_source_surface(cr, surface, 0, 0);
-         cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
-         cairo_rectangle(cr, 0, 0, RR_AF_BINS, available);
+         cairo_translate(cr,0,top);
+         cairo_scale(cr,(double)width/raster_width,1.);
+         cairo_set_source_surface(cr,surface,0,0);
+         cairo_pattern_set_filter(cairo_get_source(cr),CAIRO_FILTER_BILINEAR);
+         cairo_rectangle(cr,0,0,raster_width,available);
          cairo_fill(cr);
          cairo_restore(cr);
       }
