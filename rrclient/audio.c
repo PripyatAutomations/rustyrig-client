@@ -2396,6 +2396,9 @@ void audio_tci_iq_receive(unsigned slot,unsigned receiver,unsigned epoch,
    g_free(samples);
 }
 
+/* Defined with the graph topology reader below; this executes only
+ * subscriptions derived from persisted PCM wires. */
+static char audio_graph_monitor_route(const char *source, unsigned rate);
 static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stream_format_t *format) {
    /* 16 kHz and lower sources share one narrowband mixer; wider sources feed the HQ bus directly, retaining their original bandwidth. */
    if (!id || !format || !rr_pcm_stream_format_valid(format)) {
@@ -2418,10 +2421,8 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
       if (!rr_audio_engine_migrate_streams_formats(existing, target, ids, format, 1))
          goto failed;
       existing = target;
-      /* A changed PCM clock cannot inherit the former bus subscription.
-       * Graph wire-intent reconciliation will attach only compatible edges. */
-      if (audio_local_sdr_source_id(id))
-         rr_audio_engine_route(target,id,'M');
+      /* The correct SDR mixer link is derived from the graph wires
+       * after migration, below. No old LQ subscription is inherited. */
    }
    rr_pcm_stream_format_t previous = {0};
    const bool previously_registered = existing &&
@@ -2457,6 +2458,13 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
    }
    if (!previously_registered)
       audio_input_gain_load(target, id);
+   if (audio_local_sdr_source_id(id)) {
+      /* The SDR's PCM output is always published. Its optional speaker
+       * mixer subscription is restored from actual persisted graph wires,
+       * not from a separate listening-route setting or GTK opening. */
+      const char route=audio_graph_monitor_route(id,format->sample_rate_hz);
+      if (!rr_audio_engine_route(target,id,route)) goto failed;
+   }
    audio_source_mute_apply_one(id);
    /* Stage inline FX rate boundaries before this stream publishes its
     * first PCM. Never allocate FIR history from an audio callback. */
