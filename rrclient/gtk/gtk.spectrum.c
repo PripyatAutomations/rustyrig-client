@@ -1387,6 +1387,29 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                              waterfall_menu(af_styles, G_N_ELEMENTS(af_styles), p->style, &p->style, "waterfall.af.style", p->drawing, &p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), style_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
+   GtkWidget *dimension_item=gtk_menu_item_new_with_label("Waterfall view (2D / 3D)");
+   const char *const dimensions[]={"2D Waterfall","3D Perspective Waterfall"};
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(dimension_item),
+      waterfall_menu(dimensions,G_N_ELEMENTS(dimensions),p->dimension,
+                     &p->dimension,p->dimension_setting_key,
+                     p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   if(p->dimension==1) {
+      GtkWidget *angle=gtk_menu_item_new_with_label("3D viewing angle");
+      const char *const angles[]={"Shallow","Standard","Deep"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle),
+         waterfall_menu(angles,G_N_ELEMENTS(angles),p->perspective_angle,
+                        &p->perspective_angle,p->perspective_angle_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle);
+      GtkWidget *height=gtk_menu_item_new_with_label("3D peak height");
+      const char *const heights[]={"Low","Normal","High"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(height),
+         waterfall_menu(heights,G_N_ELEMENTS(heights),p->perspective_height,
+                        &p->perspective_height,p->perspective_height_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),height);
+   }
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
       waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
@@ -1780,7 +1803,8 @@ typedef struct {
    double hover_x, hover_y;
    double display_gain_db;
    bool rf_enabled;
-   unsigned palette_index, style;
+   unsigned palette_index, style, dimension, perspective_angle, perspective_height;
+   char *dimension_setting_key, *perspective_angle_key, *perspective_height_key;
    unsigned zoom;             /* Effective upstream native receiver zoom. */
    bool zoom_initialized;
    double zoom_fraction;      /* Local fractional display crop, < 1 octave. */
@@ -2311,6 +2335,114 @@ static void rf_view_bounds(const rf_strip_t *p, const rr_bridge_spectrum_row *ro
    *high = start + span;
 }
 
+/* Perspective RF uses the original receiver power rows. Each ridge maps
+ * the current display crop into that row's own frequency limits, so zoom,
+ * pan and receiver changes do not silently shift old samples. */
+static void rf_draw_perspective(cairo_t *cr,const rf_strip_t *p,
+                                double low,double high,int width,int height) {
+   const unsigned columns=(unsigned)MIN(256,MAX(64,width/4));
+   const unsigned depth=MIN(p->count,G_N_ELEMENTS(p->rows));
+   const double lean[]={.055,.12,.20};
+   const double slopes[]={.40,.57,.70};
+   const double peaks[]={.23,.36,.49};
+   const double side=MAX(5.,width*.012);
+   const double skew=width*lean[MIN(p->perspective_angle,2)];
+   const double retreat=height*slopes[MIN(p->perspective_angle,2)];
+   const double span_width=MAX(1.,width-skew-side*2.);
+   const double floor_y=height-5.;
+   const double amplitude=height*peaks[MIN(p->perspective_height,2)];
+   double values[257];
+   cairo_save(cr);
+   cairo_rectangle(cr,0,0,width,height);
+   cairo_clip(cr);
+   cairo_set_antialias(cr,CAIRO_ANTIALIAS_BEST);
+   cairo_set_source_rgba(cr,.42,.62,.75,.20);
+   cairo_set_line_width(cr,1.);
+   for(unsigned i=0;i<=6;i++) {
+      const double d=i/6.;
+      cairo_move_to(cr,side+d*skew,floor_y-d*retreat);
+      cairo_line_to(cr,side+d*skew+span_width,floor_y-d*retreat);
+   }
+   for(unsigned i=0;i<=8;i++) {
+      const double x=side+span_width*i/8.;
+      cairo_move_to(cr,x,floor_y);
+      cairo_line_to(cr,x+skew,floor_y-retreat);
+   }
+   cairo_stroke(cr);
+   for(int age=(int)depth-1;age>=0;age--) {
+      const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
+                            G_N_ELEMENTS(p->rows);
+      const rr_bridge_spectrum_row *row=&p->rows[index];
+      const double fraction=(double)age/MAX(1,depth-1);
+      const double x0=side+skew*fraction;
+      const double baseline=floor_y-retreat*fraction;
+      const double scale=amplitude*(1.-fraction*.38);
+      const double row_span=(double)row->high_hz-row->low_hz;
+      for(unsigned i=0;i<=columns;i++) {
+         const double hz=low+(high-low)*i/columns;
+         const double bin_index=row_span>0. ?
+            (hz-row->low_hz)*RR_BRIDGE_SPECTRUM_BINS/row_span-.5 : -1.;
+         double strength=0.;
+         if(bin_index>=0. && bin_index<RR_BRIDGE_SPECTRUM_BINS) {
+            /* Peak-preserving reduction when several RF bins share a
+             * screen column, linear interpolation only when magnified. */
+            const double half=(high-low)*RR_BRIDGE_SPECTRUM_BINS/
+                                MAX(1.,row_span)/columns*.5;
+            const int first=MAX(0,(int)ceil(bin_index-half));
+            const int last=MIN(RR_BRIDGE_SPECTRUM_BINS-1,
+                               (int)floor(bin_index+half));
+            double power=0.;
+            if(first<=last) {
+               for(int b=first;b<=last;b++)
+                  power=MAX(power,(double)row->power[b]);
+            } else {
+               const unsigned a=(unsigned)bin_index;
+               const unsigned b=MIN(a+1,RR_BRIDGE_SPECTRUM_BINS-1);
+               const double t=bin_index-a;
+               power=row->power[a]*(1.-t)+row->power[b]*t;
+            }
+            strength=CLAMP(power/255.+p->display_gain_db/80.,0.,1.);
+         }
+         values[i]=strength;
+      }
+      for(unsigned i=0;i<columns;i++) {
+         const double x1=x0+span_width*i/columns;
+         const double x2=x0+span_width*(i+1)/columns;
+         const uint32_t rgb=palette_pixel(MAX(values[i],values[i+1]),
+                                           p->palette_index);
+         cairo_new_path(cr);
+         cairo_move_to(cr,x1,baseline);
+         cairo_line_to(cr,x1,baseline-values[i]*scale);
+         cairo_line_to(cr,x2,baseline-values[i+1]*scale);
+         cairo_line_to(cr,x2,baseline);
+         cairo_close_path(cr);
+         cairo_set_source_rgba(cr,((rgb>>16)&255)/255.,
+                                 ((rgb>>8)&255)/255.,
+                                 (rgb&255)/255.,.24+.37*(1.-fraction));
+         cairo_fill(cr);
+      }
+      cairo_new_path(cr);
+      for(unsigned i=0;i<=columns;i++) {
+         const double x=x0+span_width*i/columns;
+         const double y=baseline-values[i]*scale;
+         if(i==0)cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+      }
+      cairo_set_source_rgba(cr,.76,.92,1.,.30+.63*(1.-fraction));
+      cairo_set_line_width(cr,age==0?1.7:.8);
+      cairo_stroke(cr);
+      /* RF rows can span different VFOs. Preserve the existing boundary
+       * marker as an explicit ridge break rather than blending spectra. */
+      if(p->vfo_boundary[index]) {
+         cairo_set_source_rgba(cr,1.,.7,.25,.9);
+         cairo_move_to(cr,x0,baseline+1.);
+         cairo_line_to(cr,x0+span_width,baseline+1.);
+         cairo_set_line_width(cr,1.4);
+         cairo_stroke(cr);
+      }
+   }
+   cairo_restore(cr);
+}
 static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
    rf_strip_t *p = data;
@@ -2335,6 +2467,10 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    const rr_bridge_spectrum_row *latest = &p->rows[(p->head + G_N_ELEMENTS(p->rows) - 1) % G_N_ELEMENTS(p->rows)];
    double view_low, view_high;
    rf_view_bounds(p, latest, &view_low, &view_high);
+   spectrum_geometry_begin(cr, &g);
+   if(p->dimension==1) {
+      rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
+   } else {
    /* Build one tightly packed ARGB32 image; avoid thousands of Cairo state changes/fills on the audio client's GTK main thread. */
    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, RR_BRIDGE_SPECTRUM_BINS, depth);
 
@@ -2367,7 +2503,6 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    }
 
    cairo_surface_mark_dirty(surface);
-   spectrum_geometry_begin(cr, &g);
    cairo_save(cr);
    cairo_scale(cr, (double)w / RR_BRIDGE_SPECTRUM_BINS, (double)plot_h / depth);
    cairo_set_source_surface(cr, surface, 0, 0);
@@ -2375,6 +2510,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    cairo_paint(cr);
    cairo_restore(cr);
    cairo_surface_destroy(surface);
+   }
    /* Tune marker is display-only. The frequency and RF span come from generic bridge state/rows, never Kiwi-specific arithmetic. */
    rr_local_bridge_ui_state_t marker_state = {0};
    uint64_t tuned_hz = 0;
@@ -3024,6 +3160,9 @@ static void rf_destroy(gpointer data) {
    g_free(p->gain_setting_key);
    g_free(p->palette_setting_key);
    g_free(p->flow_setting_key);
+   g_free(p->dimension_setting_key);
+   g_free(p->perspective_angle_key);
+   g_free(p->perspective_height_key);
    g_free(p->member);
    g_free(p);
 }
@@ -3091,6 +3230,12 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "rf");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
+   p->dimension_setting_key=waterfall_view_key(p->gain_setting_key,"rf","dimension");
+   p->perspective_angle_key=waterfall_view_key(p->gain_setting_key,"rf","3d-angle");
+   p->perspective_height_key=waterfall_view_key(p->gain_setting_key,"rf","3d-height");
+   p->dimension=waterfall_pref(p->dimension_setting_key,0,1);
+   p->perspective_angle=waterfall_pref(p->perspective_angle_key,1,2);
+   p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
    GtkWidget *overlay = gtk_overlay_new();
    GtkWidget *drawing = waterfall_drawing_new();
    p->drawing = drawing;
@@ -3229,6 +3374,15 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(af->gain_setting_key);
       af->gain_setting_key = af_gain_key(af);
       af_view_settings_load(af);
+      g_free(af->dimension_setting_key);
+      g_free(af->perspective_angle_key);
+      g_free(af->perspective_height_key);
+      af->dimension_setting_key=waterfall_view_key(af->gain_setting_key,"af","dimension");
+      af->perspective_angle_key=waterfall_view_key(af->gain_setting_key,"af","3d-angle");
+      af->perspective_height_key=waterfall_view_key(af->gain_setting_key,"af","3d-height");
+      af->dimension=waterfall_pref(af->dimension_setting_key,0,1);
+      af->perspective_angle=waterfall_pref(af->perspective_angle_key,1,2);
+      af->perspective_height=waterfall_pref(af->perspective_height_key,1,2);
       g_free(af->palette_setting_key);
       af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
       waterfall_flow_load(&af->flow_setting_key, &af->flow, af->gain_setting_key, "af");
@@ -3256,6 +3410,15 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       rf->palette_setting_key = waterfall_palette_key(rf->gain_setting_key, "rf");
       waterfall_flow_load(&rf->flow_setting_key, &rf->flow, rf->gain_setting_key, "rf");
       rf->palette_index = waterfall_palette_load(rf->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
+      g_free(rf->dimension_setting_key);
+      g_free(rf->perspective_angle_key);
+      g_free(rf->perspective_height_key);
+      rf->dimension_setting_key=waterfall_view_key(rf->gain_setting_key,"rf","dimension");
+      rf->perspective_angle_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-angle");
+      rf->perspective_height_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-height");
+      rf->dimension=waterfall_pref(rf->dimension_setting_key,0,1);
+      rf->perspective_angle=waterfall_pref(rf->perspective_angle_key,1,2);
+      rf->perspective_height=waterfall_pref(rf->perspective_height_key,1,2);
       rf->display_gain_db = waterfall_gain_load(rf->gain_setting_key,
                                                 "ui.waterfall.rf.gain-db", -40.0, 40.0);
       gtk_range_set_value(GTK_RANGE(rf->gain), rf->display_gain_db);
