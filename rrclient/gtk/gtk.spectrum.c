@@ -758,7 +758,14 @@ static void waterfall_origin_load(char **key,unsigned *origin,
                                   const char *mode,unsigned fallback) {
    g_free(*key);
    *key=waterfall_view_key(gain_key,kind,mode);
-   *origin=waterfall_pref(*key,fallback,WF_ORIGIN_RIGHT);
+   /* Honor the previous per-view flow preference on first use, without
+    * linking the independent 2D and 3D origin choices thereafter. */
+   char *legacy_key=waterfall_view_key(gain_key,kind,"flow");
+   const unsigned legacy_flow=waterfall_pref(legacy_key,0,1);
+   g_free(legacy_key);
+   const unsigned migrated=legacy_flow ?
+      (!strcmp(mode,"origin-2d")?WF_ORIGIN_RIGHT:WF_ORIGIN_LEFT) : fallback;
+   *origin=waterfall_pref(*key,migrated,WF_ORIGIN_RIGHT);
 }
 static GtkWidget *waterfall_origin_menu(unsigned *origin,const char *key,
                                         const char *mode,GtkWidget *drawing,
