@@ -43,6 +43,32 @@ Web-888, OpenWebRX(+), SpyServer FFT and UberSDR spectrum. For
 NovaSDR and other demodulated-audio-only bridges do not presently
 advertise a native RF waterfall.
 
+## GTK 3D waterfall GPU rendering (experimental)
+
+The AF and RF **3D perspective** views can render their geometry using a
+GTK3 `GtkGLArea` and OpenGL 3.2 shader program, with the existing frequency
+axis, hover readout and tuning interaction drawn by GTK/Cairo on top. The
+normal **2D** waterfalls remain Cairo-based. FFT and spectrum rows, source
+frequency mapping, RX/TX control and DSP workers are unchanged.
+
+On native Linux GTK builds, the OpenGL backend is compiled automatically
+when `pkg-config --exists epoxy` succeeds (install `libepoxy-dev` if
+needed). The renderer is activated automatically for 3D when an accelerated
+OpenGL context is available; llvmpipe/softpipe/swrast and failed contexts
+keep the Cairo perspective renderer. No extra dependency is required for
+software-only or Windows builds.
+
+To force the software path for comparisons or diagnosis, launch the GTK
+client with `RR_WATERFALL_SOFTWARE=1` in its environment. Compare CPU load,
+scrolling, resize/fullscreen behavior and axis/marker alignment in both
+modes. Check `glxinfo -B` (where available) for the actual Mesa renderer;
+hardware presence in `lspci` alone does not prove hardware GL is active.
+
+The OpenGL implementation is intentionally a basic first pass: it uploads
+only sampled 3D ridge geometry, does no shader-side FFT and does not change
+the source's actual frequency resolution. Treat it as unverified until a
+user build and visual/performance test on a GL-capable machine.
+
 ## Source model
 
 Each source advertises `source.id` (stable per producing endpoint),
