@@ -11448,9 +11448,17 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             }
          }
          if (far) {
-            if (*far->terminal_pin)
+            /* O0/I0 are backend ordinals, not useful socket labels.
+             * The PCM graph exposes them as L/R pins. */
+            const gboolean pcm_lane=far->signal==RR_SIGNAL_PCM &&
+                (far->terminal_pin[0]=='I' || far->terminal_pin[0]=='O') &&
+                (far->terminal_pin[1]=='0' || far->terminal_pin[1]=='1') &&
+                !far->terminal_pin[2];
+            const char *socket=pcm_lane ?
+                (far->channel ? "R" : "L") : far->terminal_pin;
+            if (*socket)
                g_snprintf(pin->label,sizeof(pin->label),"%s:%s",
-                          far->terminal,far->terminal_pin);
+                          far->terminal,socket);
             else
                g_strlcpy(pin->label,far->terminal,sizeof(pin->label));
          } else {
@@ -11460,6 +11468,26 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       if (!rr_gtk_graph_trunk_node(&shapes[shown], &all[g->node_count + shown], &ports[shown * RRS_PATCH_MAX_PORTS], RRS_PATCH_MAX_PORTS)) {
          continue;
+      }
+      /* Pin lane is independent of printed remote endpoint captions.
+       * These rows have the same PCM L/R colors as the actual peer pins. */
+      for (guint pi=0;far_face && pi<shapes[shown].count;pi++) {
+         rr_gtk_graph_port_t *port=
+             &ports[shown * RRS_PATCH_MAX_PORTS + pi];
+         if (shapes[shown].pins[pi].spare ||
+             port->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO) continue;
+         for (guint wi=0;routing_trunk_wires &&
+                         wi<routing_trunk_wires->len;wi++) {
+            const routing_trunk_wire_t *wire=
+                g_ptr_array_index(routing_trunk_wires,wi);
+            if (wire->signal==RR_SIGNAL_PCM &&
+                !strcmp(wire->trunk,far_face) &&
+                !strcmp(wire->pin,shapes[shown].pins[pi].id) &&
+                routing_trunk_wire_exists(wire)) {
+               port->pcm_lane=wire->channel==1 ? 2 : 1;
+               break;
+            }
+         }
       }
       rr_gtk_graph_node_t *visual=&all[g->node_count + shown];
       if (shapes[shown].compound) {
