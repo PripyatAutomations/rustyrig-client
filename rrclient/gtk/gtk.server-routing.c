@@ -5230,11 +5230,18 @@ static void server_audio_view_build(server_audio_view_t *v) {
             (remote_pair || remote_in || remote_out)?
               audio_remote_trunk_observe(addon->id):NULL;
          const guint8 peer_led=peer_state?peer_state->led:0u;
-         rr_remote_audio_profile_t audio_profile={0};
+         rr_remote_audio_config_t audio_config={0};
          const gboolean profile_valid=!remote_pair ||
-            rr_remote_audio_profile_from_trunk(addon,&audio_profile);
-         const gboolean media_selected=remote_pair && profile_valid &&
-            audio_profile.codec!=RR_REMOTE_AUDIO_OFF;
+            rr_remote_audio_config_from_trunk(addon,&audio_config);
+         const gboolean lq_selected=remote_pair && profile_valid &&
+            audio_config.lq.codec!=RR_REMOTE_AUDIO_OFF;
+         const gboolean hq_selected=remote_pair && profile_valid &&
+            audio_config.hq.codec!=RR_REMOTE_AUDIO_OFF;
+         const gboolean media_selected=lq_selected || hq_selected;
+         const gboolean single_lane=media_selected && !(lq_selected && hq_selected);
+         const rr_remote_audio_profile_t *audio_profiles[2]={
+            &audio_config.lq,&audio_config.hq
+         };
          const char *peer_text=peer_led==1?"MESSAGE connected":
             peer_led==2?"connecting":
             peer_led==3?"disconnected":
@@ -5252,23 +5259,31 @@ static void server_audio_view_build(server_audio_view_t *v) {
           * raw PCM bandwidth has fractional kbit/s at 44.1 kHz. */
          gchar *media_caps=NULL;
          if(remote_pair) {
-            if(!profile_valid)
-               media_caps=g_strdup("Invalid stored audio profile");
-            else if(!media_selected)
-               media_caps=g_strdup("Audio: OFF (MESSAGE only)");
-            else {
-               const char *codec=rr_remote_audio_codec_name(audio_profile.codec);
-               const gboolean pcm=audio_profile.codec==RR_REMOTE_AUDIO_PCM_LQ ||
-                                  audio_profile.codec==RR_REMOTE_AUDIO_PCM_HQ;
-               const double kbps=(double)audio_profile.rate_hz *
-                                 (double)audio_profile.channels * 16./1000.;
-               media_caps=pcm?
-                  g_strdup_printf("Audio requested: %s · %u Hz · %s · raw %.1f kbit/s per direction",
-                     codec,audio_profile.rate_hz,
-                     audio_profile.channels==2?"stereo":"mono",kbps):
-                  g_strdup_printf("Audio requested: %s · %u Hz · %s · codec bitrate unobserved",
-                     codec,audio_profile.rate_hz,
-                     audio_profile.channels==2?"stereo":"mono");
+            if(!profile_valid) {
+               media_caps=g_strdup("Invalid stored LQ/HQ audio profiles");
+            } else {
+               GString *caps=g_string_new(NULL);
+               const char *lane_names[]={"LQ","HQ"};
+               for(guint lane=0;lane<2;lane++) {
+                  const rr_remote_audio_profile_t *profile=audio_profiles[lane];
+                  if(lane)g_string_append(caps,"\n");
+                  if(profile->codec==RR_REMOTE_AUDIO_OFF) {
+                     g_string_append_printf(caps,"%s: OFF",lane_names[lane]);
+                     continue;
+                  }
+                  const char *codec=rr_remote_audio_codec_name(profile->codec);
+                  const gboolean pcm=profile->codec==RR_REMOTE_AUDIO_PCM_LQ ||
+                                     profile->codec==RR_REMOTE_AUDIO_PCM_HQ;
+                  const double kbps=(double)profile->rate_hz *
+                                    (double)profile->channels * 16./1000.;
+                  g_string_append_printf(caps,
+                     "%s requested: %s · %u Hz · %s · ",lane_names[lane],
+                     codec,profile->rate_hz,
+                     profile->channels==2?"stereo":"mono");
+                  if(pcm)g_string_append_printf(caps,"raw %.1f kbit/s per direction",kbps);
+                  else g_string_append(caps,"codec bitrate unobserved");
+               }
+               media_caps=g_string_free(caps,FALSE);
             }
          }
          v->details[n]=native_cv?
@@ -5297,10 +5312,12 @@ static void server_audio_view_build(server_audio_view_t *v) {
          g_free(media_caps);
          rr_gtk_graph_port_t *pins=&v->ports[n*256u];
          guint inputs=0,outputs=0;
-         const guint pcm_channels=remote_pair &&
-            media_selected?audio_profile.channels:0u;
+         const guint pcm_ports=single_lane?
+            2u*audio_profiles[lq_selected?0u:1u]->channels:
+            (lq_selected?2u:0u)+(hq_selected?
+               2u*audio_config.hq.channels:0u);
          const guint port_count=native_slew?2u:native_cv_source?1u:
-            remote_pair?2u+pcm_channels*2u:
+            remote_pair?2u+pcm_ports:
             rpc?2u:message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
          if(rpc) {
@@ -5340,29 +5357,74 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   .x=RR_GTK_GRAPH_NODE_W,.y=98.
                };
             }
-            /* PCM sockets are graph-native. They are shown even when
-             * offline; the media worker remains inactive until both hosts
-             * negotiate an authorized stream and its fwdsp lifecycle. */
-            for(guint ch=0;ch<pcm_channels;ch++) {
-               const char *left=ch?"R":"L";
-               const guint input_index=2u+2u*ch;
-               const guint output_index=input_index+1u;
-               const guint input_socket=ch?RR_MSG_PORT_PCM_IN_R:RR_MSG_PORT_PCM_IN_L;
-               const guint output_socket=ch?RR_MSG_PORT_PCM_OUT_R:RR_MSG_PORT_PCM_OUT_L;
-               v->port_labels[n*256u+input_index]=g_strdup_printf("PCM IN %s",left);
-               pins[input_index]=(rr_gtk_graph_port_t){
-                  .name=v->port_labels[n*256u+input_index],
-                  .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
-                  .allow_inactive_patch=TRUE,.socket_id=input_socket,
-                  .x=0.,.y=152.+48.*ch
-               };
-               v->port_labels[n*256u+output_index]=g_strdup_printf("PCM OUT %s",left);
-               pins[output_index]=(rr_gtk_graph_port_t){
-                  .name=v->port_labels[n*256u+output_index],
-                  .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
-                  .allow_inactive_patch=TRUE,.socket_id=output_socket,
-                  .x=RR_GTK_GRAPH_NODE_W,.y=152.+48.*ch
-               };
+            /* LQ and HQ are independent graph lanes. Legacy single-lane
+             * profiles retain their old socket IDs so saved wires survive;
+             * dual-lane profiles use explicit lane-qualified identities. */
+            guint port=2u,row=0u;
+            if(single_lane) {
+               const rr_remote_audio_profile_t *profile=
+                  audio_profiles[lq_selected?0u:1u];
+               for(guint ch=0;ch<profile->channels;ch++) {
+                  const char *side=ch?"R":"L";
+                  const guint input_socket=ch?RR_MSG_PORT_PCM_IN_R:RR_MSG_PORT_PCM_IN_L;
+                  const guint output_socket=ch?RR_MSG_PORT_PCM_OUT_R:RR_MSG_PORT_PCM_OUT_L;
+                  v->port_labels[n*256u+port]=g_strdup_printf("PCM IN %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+                     .allow_inactive_patch=TRUE,.socket_id=input_socket,
+                     .x=0.,.y=152.+36.*row
+                  };
+                  port++;
+                  v->port_labels[n*256u+port]=g_strdup_printf("PCM OUT %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+                     .allow_inactive_patch=TRUE,.socket_id=output_socket,
+                     .x=RR_GTK_GRAPH_NODE_W,.y=152.+36.*row
+                  };
+                  port++;row++;
+               }
+            } else {
+               if(lq_selected) {
+                  v->port_labels[n*256u+port]=g_strdup("LQ PCM IN");
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+                     .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_PCM_LQ_IN,
+                     .x=0.,.y=152.+36.*row
+                  };
+                  port++;
+                  v->port_labels[n*256u+port]=g_strdup("LQ PCM OUT");
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+                     .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_PCM_LQ_OUT,
+                     .x=RR_GTK_GRAPH_NODE_W,.y=152.+36.*row
+                  };
+                  port++;row++;
+               }
+               if(hq_selected)for(guint ch=0;ch<audio_config.hq.channels;ch++) {
+                  const char *side=ch?"R":"L";
+                  const guint input_socket=ch?RR_MSG_PORT_PCM_HQ_IN_R:RR_MSG_PORT_PCM_HQ_IN_L;
+                  const guint output_socket=ch?RR_MSG_PORT_PCM_HQ_OUT_R:RR_MSG_PORT_PCM_HQ_OUT_L;
+                  v->port_labels[n*256u+port]=g_strdup_printf("HQ PCM IN %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+                     .allow_inactive_patch=TRUE,.socket_id=input_socket,
+                     .x=0.,.y=152.+36.*row
+                  };
+                  port++;
+                  v->port_labels[n*256u+port]=g_strdup_printf("HQ PCM OUT %s",side);
+                  pins[port]=(rr_gtk_graph_port_t){
+                     .name=v->port_labels[n*256u+port],
+                     .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+                     .allow_inactive_patch=TRUE,.socket_id=output_socket,
+                     .x=RR_GTK_GRAPH_NODE_W,.y=152.+36.*row
+                  };
+                  port++;row++;
+               }
             }
          }
          if(native_cv) {
