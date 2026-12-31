@@ -265,7 +265,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 120. :
                        (u->info.kind == 'J' || u->info.kind == 'Z') &&
                        pins[i].bit == RR_UTILITY_CONTROL ? 10. : pins[i].high;
-         p->step = (pins[i].bit == RR_UTILITY_CONTROL && u->info.kind != 'F') ||
+         p->step = pins[i].bit == RR_UTILITY_SENSITIVITY ? .1 :
+                   (pins[i].bit == RR_UTILITY_CONTROL && u->info.kind != 'F') ||
                    pins[i].bit == RR_UTILITY_THRESHOLD ? .05 : 1.;
          /* A mixer or explicit resampler accepts producer-native PCM and
           * converts once at its own output boundary. Declaring its input
