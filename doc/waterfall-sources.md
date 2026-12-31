@@ -130,6 +130,16 @@ arrives. It does **not** expand the existing few rows to occupy the space.
 The same principle applies to the 3D perspective: approximately 3 pixels
 per historical step in the projected depth direction. The older 2D code
 stretched a fixed 48-row AF ring and a 32-row RF surface to any height.
+
+Each AF/RF viewer now has a persistent **2D history scale** submenu in its
+context menu: **Accurate (2 px/row, default)**, **Relaxed (4 px/row)**,
+**Sparse (8 px/row)**, or **Classic stretch**. Classic stretches the most
+recent 48 AF / 32 RF rows to fill the time axis, reproducing the older
+appearance on tall 4K panels. Only viewport mapping changes: every mode
+retains 1024 actual samples and changing the scale does not reset history.
+The setting is per viewer, including newly assigned floating-panel identities,
+and applies to either 2D time-flow orientation. The independent 3D history
+depth/geometry is unchanged.
 Increasing history capacity affects only local client memory, never receiver
 FFT settings or server bandwidth.
 
