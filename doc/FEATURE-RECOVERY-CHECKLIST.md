@@ -499,10 +499,10 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   required. No builds/tests/CI executed.
 
 ## Batch C — real Remote Trunk PCM (15 small tasks)
-- [ ] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
+- [x] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
 - [ ] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
 - [ ] C03 Display short peer hostname, connected/inactive/error status and useful tooltip.
-- [ ] C04 Establish graph PCM send/receive pins on both host types.
+- [x] C04 Establish graph PCM send/receive pins on both host types (shared typed pin contract + server routing snapshot; regression coverage added).
 - [ ] C05 Negotiate codec or native PCM and visible bandwidth estimate.
 - [ ] C06 Keep LQ 16k and HQ 44.1/48k independent; do not hardcode 48k.
 - [ ] C07 Keep GStreamer encoder/decoder entirely behind fwdsp.
@@ -680,3 +680,5 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   Follow-up `librustyaxe` `ca99cf62`: explicit splice/fanout/fanin branches now force orthogonal routing even when the user's general wire style is Curved; ordinary non-splice cables retain the selected style.
 
 - **MAP-14 / listening-path distance label decluttering (Dec 31; IMPLEMENTED / VERIFY):** `rrclient/gtk/gtk.map.c` `1a7d88e8` + `e88dd1d3` now scores candidate labels against nearby active receiver hubs and the already-drawn, sampled great-circle paths. This favors the quieter remote end when multiple paths converge around a receiver, while preserving existing label collision, spot endpoint, and map-edge checks. The route samples are taken from the same projected arc used to draw each path (not a straight endpoint chord). No build/tests/CI run; verify dense multi-spot maps, multiple receivers, and paths near map edges. Labels may be omitted when both ends are genuinely crowded.
+
+- **C04 / Remote Trunk PCM graph pins (Dec 31; IMPLEMENTED / VERIFY):** The shared route model already exposes profile-gated `PCM IN L/R` and `PCM OUT L/R` sockets via `rr_audio_route_remote_pcm_pin()` and validates exact typed endpoint cables/rates in `ic_link_validate()`. The server-routing graph snapshot renders those sockets for mono/stereo profiles and draws persisted native cables by exact endpoint/pin identity. Added LQ mono TX/RX, HQ stereo L/R TX/RX, and wrong-clock rejection coverage in `librustyrig/tests/message.route.c` (`9bb792cc`), plus client UI source-contract guards (`rustyrig-client` `ffcca8a5`). This establishes graph pin representation and validation only; no live PCM transport/worker is implied. **No builds/tests/CI run.**
