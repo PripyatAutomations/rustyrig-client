@@ -40,6 +40,9 @@ typedef struct {
 /* Prevent an unresponsive GTK thread from accumulating unbounded log rows. */
 #define GTK_LOG_QUEUE_LIMIT 2048
 static volatile gint gtk_log_pending, gtk_log_dropped;
+static GMutex gtk_log_queue_lock;
+static GQueue gtk_log_queue = G_QUEUE_INIT;
+static gboolean gtk_log_queue_scheduled;
 static gint64 gtk_log_last_report;
 static GThread *gtk_log_owner;
 static gboolean gtk_queued_log_deliver(gpointer data) {
@@ -72,6 +75,24 @@ static void gtk_queued_log_free(gpointer data) {
    g_free(entry);
 }
 
+/* One idle source serves the queue in bounded batches. The previous
+ * one-GSource-per-entry design could execute thousands of GTK list-store
+ * appends in one main-loop idle drain after increasing log verbosity. */
+static gboolean gtk_log_queue_drain(gpointer unused) {
+   (void)unused;
+   for(unsigned i=0;i<64;i++) {
+      g_mutex_lock(&gtk_log_queue_lock);
+      GtkQueuedLog *entry=g_queue_pop_head(&gtk_log_queue);
+      if(!entry)
+         gtk_log_queue_scheduled=FALSE;
+      g_mutex_unlock(&gtk_log_queue_lock);
+      if(!entry)return G_SOURCE_REMOVE;
+      gtk_queued_log_deliver(entry);
+      gtk_queued_log_free(entry);
+   }
+   return G_SOURCE_CONTINUE;
+}
+
 static void gtk_log_submit(gboolean host, const char *source, logpriority_t level, const char *subsys, const char *message) {
    GtkQueuedLog *entry = g_new0(GtkQueuedLog, 1);
    entry->host = host;
@@ -94,10 +115,16 @@ static void gtk_log_submit(gboolean host, const char *source, logpriority_t leve
    }
    entry->counted = TRUE;
    entry->queued_us = g_get_monotonic_time();
-   GSource *source_idle = g_idle_source_new();
-   g_source_set_callback(source_idle, gtk_queued_log_deliver, entry, gtk_queued_log_free);
-   g_source_attach(source_idle, g_main_context_default());
-   g_source_unref(source_idle);
+   g_mutex_lock(&gtk_log_queue_lock);
+   g_queue_push_tail(&gtk_log_queue,entry);
+   if(!gtk_log_queue_scheduled) {
+      gtk_log_queue_scheduled=TRUE;
+      GSource *source_idle=g_idle_source_new();
+      g_source_set_callback(source_idle,gtk_log_queue_drain,NULL,NULL);
+      g_source_attach(source_idle,g_main_context_default());
+      g_source_unref(source_idle);
+   }
+   g_mutex_unlock(&gtk_log_queue_lock);
 }
 
 static void host_log_frame_handler(const char *event, const void *data, size_t len, rrconn_t *connection, void *user) {
