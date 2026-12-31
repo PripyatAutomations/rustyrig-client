@@ -43,6 +43,15 @@ The client has graph-visible mixer blocks and typed ports, but *also* a parallel
 5. Offline wires remain visible, but visual-only synthetic links cannot be mistaken for executable connections.
 6. Modem taps, FX, recording, chat, TUI and headless hosts share the same graph semantics.
 
+## TUI recovery batch (unbuilt)
+
+- Core now exports `audio_graph_monitor_wire_set(source,bus,mask)`, editing only that pair of typed PCM wire intents in `audio.graph.saved-topology.v1`; no independent L/R/S/M setting is written.
+- TUI graphical patchbay connects and disconnects SDR/room RX directly to LQ/HQ listening mixers through this shared API. L/R/Both/Mute keyboard shortcuts and Routing form actions use the same path (Mute here means *disconnect monitoring wires*, **not** assert the source MUTE pin).
+- TUI Details now shows graph-derived mixer connectivity and independent Boolean source MUTE state.
+- Mixer subscriptions on source registration and room reconnect are reconstructed in the audio core from saved typed wires even when GTK has not opened.
+- The **full wire store/editor remains partly GTK-owned** for other signal families. TUI parity still needs typed pin/connection support for arbitrary processor chains, remote trunks, TUI offline ghost wires and server-owned routing graphs.
+- Test: create SDR/room RX L and R connections in TUI, disconnect each lane, restart without GTK, open GTK and check connections persisted without duplication; verify actual source MUTE pin doesn't remove patch cables.
+
 ## Remaining eviction work
 
 1. Move graph-wire serialization/editing ownership out of GTK into the shared graph host; core reconnection now uses persisted source-to-mixer typed wire intents, but other graph edge families still have GTK-specific reactivation paths.
