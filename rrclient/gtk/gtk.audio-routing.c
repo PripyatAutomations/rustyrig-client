@@ -28074,6 +28074,37 @@ static gboolean routing_trunk_resolve_channel(const char *trunk, const char *pin
       return FALSE;
    }
    const rr_ag_view_node_t *target = &graph_snapshot->nodes[dst];
+   /* The trunk's two ends already identify the exact PCM sockets. An
+    * AF waterfall is a passive, rate-aware graph sink with independent
+    * L/R inputs. Do not reinterpret a finished cross-page wire as a
+    * cursor drop: that loses the selected input ordinal and can bind
+    * one lane twice while leaving the other AF trace empty. */
+   unsigned af_slot = 0;
+   char af_tail = 0;
+   rr_audio_utility_info_t af_info = {0};
+   if (source->signal == RR_SIGNAL_PCM && dest->signal == RR_SIGNAL_PCM &&
+       sscanf(target->id, "proc.utility.%u%c", &af_slot, &af_tail) == 1 &&
+       af_slot > 0 && rr_audio_utility_get(af_slot, &af_info) &&
+       af_info.kind == RR_UTILITY_AF_VIEW) {
+      if (dest->channel > 1 ||
+          routing_trunk_port_signal(dst, (gint)dest->channel, TRUE, NULL) != RR_SIGNAL_PCM ||
+          routing_trunk_port_signal(src, (gint)source->channel, FALSE, NULL) != RR_SIGNAL_PCM) {
+         Log(LOG_WARN,"gtk.routing",
+             "Rejected trunk AF PCM circuit %s:%s -> %s:%s: invalid socket ordinal",
+             source->terminal,source->terminal_pin,dest->terminal,dest->terminal_pin);
+         return FALSE;
+      }
+      rr_audio_utility_request_t req={.slot=af_slot,
+                                      .action=dest->channel ? 'J' : 'I'};
+      g_strlcpy(req.source,source->terminal,sizeof(req.source));
+      rr_audio_utility_request(&req);
+      Log(LOG_INFO,"gtk.routing",
+          "Trunk AF PCM circuit %s:%s -> %s:%s (AF %c, circuit %s)",
+          source->terminal,source->terminal_pin,dest->terminal,
+          dest->terminal_pin,req.action,pin);
+      routing_queue();
+      return TRUE;
+   }
    const double x = routing_node_x(target) + dest->offset_x;
    const double y = routing_node_y(target) + dest->offset_y;
    routing_trunk_resolving = TRUE;
