@@ -4285,6 +4285,7 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
     * for unregistered sources and let rate changes propagate naturally.
     * One lookup per dispatch, not once for every AF viewer. */
    unsigned source_rate=0;
+   bool source_rate_checked=false;
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       utility_t *u = &utilities[slot - 1];
       if (!u->info.active || u->info.kind != RR_UTILITY_AF_VIEW)
@@ -4293,8 +4294,10 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       const gboolean right = !strcmp(u->info.source_b, source);
       if (!left && !right) continue;
       if (u->info.rate_auto) {
-         if (!source_rate)
+         if (!source_rate_checked) {
             source_rate=audio_modem_capture_source_rate(source);
+            source_rate_checked=true;
+         }
          if (source_rate && format->sample_rate_hz!=source_rate)
             continue; /* Ignore a compatibility copy of this PCM source. */
       } else if (format->sample_rate_hz!=u->info.rate_hz)
