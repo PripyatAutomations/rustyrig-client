@@ -2010,6 +2010,11 @@ static void populate(void) {
    GtkTreeIter previous;
    gboolean had_groups = gtk_tree_model_get_iter_first(previous_model, &previous);
    directory_expansion_walk(previous_model, NULL, NULL, expanded, FALSE);
+   /* Detach the TreeView while rebuilding thousands of sorted/filterable
+    * rows. Otherwise each insert drives visible model notifications, sorting,
+    * refiltering and layout work on the GTK thread. The filter/sort models
+    * remain alive; reattach before restoring saved expansion/selection. */
+   gtk_tree_view_set_model(GTK_TREE_VIEW(directory_tree), NULL);
    /* Mutating GtkTreeStore implicitly collapses rows. That is not an
     * operator collapse and must not change Connected expansion prefs. */
    directory_restoring_expansion = TRUE;
@@ -2225,6 +2230,7 @@ static void populate(void) {
    g_ptr_array_unref(custom_user_groups);
    /* Restore special groups and any explicitly expanded continents/countries.
     * Opening the directory does not expand geographic groups automatically. */
+   gtk_tree_view_set_model(GTK_TREE_VIEW(directory_tree), previous_model);
    GtkTreeModel *view = gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree));
    char *connected_preference = rrclient_database_setting_get("receiver-directory.connected-expanded");
    gboolean connected_open = connected_preference ? strcmp(connected_preference, "0") != 0 : !had_groups;
