@@ -887,6 +887,33 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
       g_object_unref(item);
    }
 }
+/* Presets offer discoverable sizing; freehand border resizing remains
+ * available and all dimensions use the floating panel's persisted state. */
+static void rr_resource_meter_size_activate(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   static const gint sizes[][2]={{208,248},{320,340},{480,480}};
+   guint choice=GPOINTER_TO_UINT(user);
+   if(choice>=G_N_ELEMENTS(sizes) || !rr_resource_meter.panel)return;
+   rr_floating_panel_set_dimensions(rr_resource_meter.panel,
+                                    sizes[choice][0],sizes[choice][1]);
+   if(rr_resource_meter.canvas)
+      gtk_widget_queue_draw(rr_resource_meter.canvas);
+}
+static GtkWidget *rr_resource_meter_size_menu(void) {
+   GtkWidget *root=gtk_menu_item_new_with_label("Meter size");
+   GtkWidget *submenu=gtk_menu_new();
+   static const char *const labels[]={
+      "Compact (208 × 248)","Medium (320 × 340)","Large (480 × 480)"};
+   for(guint i=0;i<G_N_ELEMENTS(labels);i++) {
+      GtkWidget *item=gtk_menu_item_new_with_label(labels[i]);
+      g_signal_connect(item,"activate",
+                       G_CALLBACK(rr_resource_meter_size_activate),
+                       GUINT_TO_POINTER(i));
+      gtk_menu_shell_append(GTK_MENU_SHELL(submenu),item);
+   }
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(root),submenu);
+   return root;
+}
 static void rr_resource_meter_create(GtkOverlay *overlay, GtkNotebook *tabs) {
    RRResourceMeter *m = &rr_resource_meter;
    if (m->panel) return;
@@ -920,6 +947,10 @@ static void rr_resource_meter_create(GtkOverlay *overlay, GtkNotebook *tabs) {
    g_free(saved_scale);
    g_signal_connect(m->scale_mode, "toggled", G_CALLBACK(rr_meter_scale_changed), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(m->menu), m->scale_mode);
+   GtkWidget *size_item=rr_resource_meter_size_menu();
+   gtk_widget_set_tooltip_text(size_item,
+      "Choose a starting size, then drag any floating-panel edge or corner.");
+   gtk_menu_shell_append(GTK_MENU_SHELL(m->menu),size_item);
    m->canvas = gtk_drawing_area_new();
    gtk_widget_set_size_request(m->canvas, 36, 94);
    gtk_widget_set_vexpand(m->canvas, TRUE);
@@ -975,6 +1006,7 @@ static void rr_resource_meter_create(GtkOverlay *overlay, GtkNotebook *tabs) {
     * content requisition. Reuse explicit user sizing when available. */
    rr_floating_panel_set_never_scroll(m->panel);
    rr_floating_panel_set_default_dimensions(m->panel, 208, 248);
+   rr_floating_panel_set_resizable(m->panel, TRUE);
    rr_floating_panel_set_content_fill_width(m->panel, TRUE);
    rr_floating_panel_set_initial_bottom_right(m->panel, 32, 46);
    gtk_widget_show_all(body);
