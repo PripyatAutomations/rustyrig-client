@@ -2518,6 +2518,111 @@ static void rf_draw_perspective(cairo_t *cr,const rf_strip_t *p,
    }
    cairo_restore(cr);
 }
+
+#ifdef RR_WATERFALL_GPU_GL
+typedef struct {
+   const spectrum_panel_t *af;
+   const rf_strip_t *rf;
+   double low,high,half_bin;
+} waterfall_gpu_source_t;
+static double waterfall_gpu_af_sample(const void *user,unsigned age,
+                                       unsigned col,unsigned columns) {
+   const waterfall_gpu_source_t *src=user;
+   const spectrum_panel_t *p=src->af;
+   const unsigned index=(p->head+HISTORY-1-age)%HISTORY;
+   const double bin=af_fractional_bin(p,
+      (double)col*(columns-1)/columns,columns);
+   return level(af_pixel_db(p->rows[index],bin,src->half_bin),
+                p->display_gain_db);
+}
+static double waterfall_gpu_rf_sample(const void *user,unsigned age,
+                                       unsigned col,unsigned columns) {
+   const waterfall_gpu_source_t *src=user;
+   const rf_strip_t *p=src->rf;
+   const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
+                         G_N_ELEMENTS(p->rows);
+   const rr_bridge_spectrum_row *row=&p->rows[index];
+   const double span=(double)row->high_hz-row->low_hz;
+   if(span<=0.)return 0.;
+   const double hz=src->low+(src->high-src->low)*col/columns;
+   const double bin=(hz-row->low_hz)*RR_BRIDGE_SPECTRUM_BINS/span-.5;
+   if(bin<0. || bin>=RR_BRIDGE_SPECTRUM_BINS)return 0.;
+   const double half=(src->high-src->low)*RR_BRIDGE_SPECTRUM_BINS/
+                      span/columns*.5;
+   double power;
+   if(half>.5) {
+      const int first=MAX(0,(int)ceil(bin-half));
+      const int last=MIN(RR_BRIDGE_SPECTRUM_BINS-1,(int)floor(bin+half));
+      power=row->power[(unsigned)bin];
+      for(int i=first;i<=last;i++)
+         power=MAX(power,(double)row->power[i]);
+   } else {
+      const unsigned i=(unsigned)bin;
+      const unsigned j=MIN(i+1,RR_BRIDGE_SPECTRUM_BINS-1);
+      const double part=bin-i;
+      power=row->power[i]*(1.-part)+row->power[j]*part;
+   }
+   return CLAMP(power/255.+p->display_gain_db/80.,0.,1.);
+}
+static gboolean waterfall_gpu_rf_boundary(const void *user,unsigned age) {
+   const rf_strip_t *p=((const waterfall_gpu_source_t *)user)->rf;
+   const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
+                         G_N_ELEMENTS(p->rows);
+   return p->vfo_boundary[index];
+}
+static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
+                                     gpointer unused) {
+   (void)context;(void)unused;
+   if(gtk_gl_area_get_error(area))return TRUE;
+   const gboolean is_rf=GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(area),"rr-wf-rf"));
+   void *owner=g_object_get_data(G_OBJECT(area),"rr-wf-owner");
+   if(!owner)return TRUE;
+   GtkWidget *drawing=g_object_get_data(G_OBJECT(area),"rr-wf-drawing");
+   const rr_waterfall_geometry geom=spectrum_geometry(GTK_WIDGET(area),0);
+   waterfall_gpu_source_t source={0};
+   rr_wf_gl_scene_t scene={0};
+   scene.source=&source;
+   scene.plot_height=geom.plot_height;
+   if(is_rf) {
+      const rf_strip_t *p=owner;
+      if(p->dimension!=1 || p->flow!=0 || !p->rf_enabled ||
+         !p->count || g_get_monotonic_time()-p->received_at>3000000)
+         return TRUE; /* Software path covers inactive or rotated views. */
+      const rr_bridge_spectrum_row *row=
+         &p->rows[(p->head+G_N_ELEMENTS(p->rows)-1)%G_N_ELEMENTS(p->rows)];
+      source.rf=p;
+      rf_view_bounds(p,row,&source.low,&source.high);
+      const unsigned maximum[]={8,16,32};
+      scene.rows=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      scene.sample=waterfall_gpu_rf_sample;
+      scene.boundary=waterfall_gpu_rf_boundary;
+      scene.palette=p->palette_index;
+      scene.angle=p->perspective_angle;
+      scene.peak_height=p->perspective_height;
+   } else {
+      const spectrum_panel_t *p=owner;
+      if(p->dimension!=1 || p->flow!=0 || !p->count)return TRUE;
+      source.af=p;
+      const unsigned columns=(unsigned)MIN(256,MAX(64,geom.width/4));
+      source.half_bin=fabs(af_fractional_bin(p,1.,columns)-
+                           af_fractional_bin(p,0.,columns))*.5;
+      const unsigned maximum[]={16,32,HISTORY};
+      scene.rows=MIN(p->count,maximum[MIN(p->perspective_depth,2)]);
+      scene.sample=waterfall_gpu_af_sample;
+      scene.palette=p->palette_index==AF_STEREO_PALETTE?0:p->palette_index;
+      scene.angle=p->perspective_angle;
+      scene.peak_height=p->perspective_height;
+   }
+   rr_wf_gl_state_t *state=g_object_get_data(
+      G_OBJECT(area),"rr-wf-gl-state");
+   const gboolean previously_ready=state && state->ready;
+   const gboolean success=rr_wf_gl_draw(area,&scene,palette_pixel);
+   if(success && !previously_ready && drawing)
+      gtk_widget_queue_draw(drawing); /* Remove the initial Cairo fallback. */
+   return TRUE;
+}
+#endif
 static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
    rf_strip_t *p = data;
