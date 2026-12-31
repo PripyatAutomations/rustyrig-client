@@ -3437,6 +3437,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          if(automatic!=u->info.rate_auto || fixed!=u->info.rate_hz) {
             u->info.rate_auto=automatic;
             u->info.rate_hz=fixed;
+            for(unsigned lane=0;lane<2;lane++) {
+               g_atomic_int_set(&u->af_auto_packet_rate[lane],0);
+               g_atomic_int_set(&u->af_auto_last_high_sec[lane],0);
+            }
             if(automatic)util_save(slot,"rate","auto");
             else util_save_num(slot,"rate",(float)fixed);
             rr_af_spectrum_forget(id);
