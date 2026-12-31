@@ -357,6 +357,14 @@ static gboolean waterfall_origin_reverse_2d(unsigned origin) {
 static gboolean waterfall_origin_reverse_3d(unsigned origin) {
    return origin==WF_ORIGIN_TOP || origin==WF_ORIGIN_RIGHT;
 }
+/* Orientation affects the history plane, never the direction of peak height. */
+static void wf_3d_point(unsigned origin,double height,double peak_max,double x,double base,double peak,double *out_x,double *out_y) {
+   const gboolean sideways=origin>=WF_ORIGIN_LEFT;
+   *out_x=x+(sideways?peak:0.);
+   *out_y=waterfall_origin_reverse_3d(origin) ?
+      (sideways?height-base:peak_max+height-base-peak) :
+      base-(sideways?0.:peak);
+}
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
 #define SPECTRUM_HOVER_FONT 20
@@ -1144,7 +1152,7 @@ static unsigned waterfall_3d_visible_rows(unsigned count,unsigned limit,
  * from its measured frequency bin; a single max-per-row color obscures
  * weak adjacent signals and looks nothing like an SDR relief display. */
 static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
-                                int width,int height) {
+                                int width,int height,unsigned origin) {
    const int columns=(int)waterfall_3d_columns(width,waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
    const unsigned stride=waterfall_3d_row_stride(waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
    const unsigned max_rows[]={48,160,HISTORY};
@@ -1167,6 +1175,10 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
    const unsigned palette=p->palette_index==AF_STEREO_PALETTE ?
                           0:p->palette_index;
    double values[257];
+#define WF_MOVE(X,Y) do { double xx,yy; wf_3d_point(origin,height,relief,(X),(Y),0.,&xx,&yy); cairo_move_to(cr,xx,yy); } while(0)
+#define WF_LINE(X,Y) do { double xx,yy; wf_3d_point(origin,height,relief,(X),(Y),0.,&xx,&yy); cairo_line_to(cr,xx,yy); } while(0)
+#define WF_PEAK_MOVE(X,B,P) do { double xx,yy; wf_3d_point(origin,height,relief,(X),(B),(P),&xx,&yy); cairo_move_to(cr,xx,yy); } while(0)
+#define WF_PEAK_LINE(X,B,P) do { double xx,yy; wf_3d_point(origin,height,relief,(X),(B),(P),&xx,&yy); cairo_line_to(cr,xx,yy); } while(0)
    cairo_save(cr);
    cairo_rectangle(cr,0,0,width,height);
    cairo_clip(cr);
@@ -1177,13 +1189,13 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
    for(int i=0;i<=6;i++) {
       const double d=i/6.;
       const double x=side+d*skew, y=floor_y-d*depth_y;
-      cairo_move_to(cr,x,y);
-      cairo_line_to(cr,x+front_width,y);
+      WF_PEAK_MOVE(x,baseline,values[i]*scale);
+      WF_LINE(x+front_width,y);
    }
    for(int i=0;i<=8;i++) {
       const double x=side+front_width*i/8.;
-      cairo_move_to(cr,x,floor_y);
-      cairo_line_to(cr,x+skew,floor_y-depth_y);
+      WF_MOVE(x,floor_y);
+      WF_LINE(x+skew,floor_y-depth_y);
    }
    cairo_stroke(cr);
    /* Oldest first for painter-correct occlusion; newest ridge on top. */
@@ -1211,10 +1223,10 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
          const double g=((rgb>>8)&255)/255.;
          const double b=(rgb&255)/255.;
          cairo_new_path(cr);
-         cairo_move_to(cr,x1,baseline);
-         cairo_line_to(cr,x1,baseline-v0*scale);
-         cairo_line_to(cr,x2,baseline-v1*scale);
-         cairo_line_to(cr,x2,baseline);
+         WF_MOVE(x1,baseline);
+         WF_PEAK_LINE(x1,baseline,v0*scale);
+         WF_PEAK_LINE(x2,baseline,v1*scale);
+         WF_LINE(x2,baseline);
          cairo_close_path(cr);
          /* Slope-dependent lighting gives the relief readable facets,
           * while the palette continues to encode actual signal strength. */
@@ -1229,8 +1241,8 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
       for(int i=0;i<=columns;i++) {
          const double x=x0+front_width*i/columns;
          const double y=baseline-values[i]*scale;
-         if(!i)cairo_move_to(cr,x,y);
-         else cairo_line_to(cr,x,y);
+         if(!i)WF_PEAK_MOVE(x,baseline,values[i]*scale);
+         else WF_PEAK_LINE(x,baseline,values[i]*scale);
       }
       if(age==0) {
          cairo_set_source_rgba(cr,0.,0.,0.,.85);
@@ -1245,6 +1257,10 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
       cairo_stroke(cr);
    }
    cairo_restore(cr);
+#undef WF_MOVE
+#undef WF_LINE
+#undef WF_PEAK_MOVE
+#undef WF_PEAK_LINE
 }
 static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
@@ -1274,11 +1290,7 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
    if(three_d && p->count && !gpu) {
       cairo_save(cr);
-      if(waterfall_origin_reverse_3d(p->origin_3d)) {
-         cairo_translate(cr,0.,plot_height);
-         cairo_scale(cr,1.,-1.);
-      }
-      af_draw_perspective(cr,p,width,plot_height);
+      af_draw_perspective(cr,p,width,plot_height,p->origin_3d);
       cairo_restore(cr);
    }
 
@@ -2677,7 +2689,7 @@ static void rf_view_bounds(const rf_strip_t *p, const rr_bridge_spectrum_row *ro
  * the current display crop into that row's own frequency limits, so zoom,
  * pan and receiver changes do not silently shift old samples. */
 static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
-                                double low,double high,int width,int height) {
+                                double low,double high,int width,int height,unsigned origin) {
    const unsigned columns=waterfall_3d_columns(width,waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
    const unsigned stride=waterfall_3d_row_stride(waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
    const unsigned max_rows[]={32,128,RF_HISTORY};
@@ -2696,6 +2708,10 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
    const double floor_y=height-5.;
    const double amplitude=height*peaks[MIN(p->perspective_height,2)];
    double values[257];
+#define WF_MOVE(X,Y) do { double xx,yy; wf_3d_point(origin,height,amplitude,(X),(Y),0.,&xx,&yy); cairo_move_to(cr,xx,yy); } while(0)
+#define WF_LINE(X,Y) do { double xx,yy; wf_3d_point(origin,height,amplitude,(X),(Y),0.,&xx,&yy); cairo_line_to(cr,xx,yy); } while(0)
+#define WF_PEAK_MOVE(X,B,P) do { double xx,yy; wf_3d_point(origin,height,amplitude,(X),(B),(P),&xx,&yy); cairo_move_to(cr,xx,yy); } while(0)
+#define WF_PEAK_LINE(X,B,P) do { double xx,yy; wf_3d_point(origin,height,amplitude,(X),(B),(P),&xx,&yy); cairo_line_to(cr,xx,yy); } while(0)
    cairo_save(cr);
    cairo_rectangle(cr,0,0,width,height);
    cairo_clip(cr);
@@ -2704,13 +2720,13 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
    cairo_set_line_width(cr,1.);
    for(unsigned i=0;i<=6;i++) {
       const double d=i/6.;
-      cairo_move_to(cr,side+d*skew,floor_y-d*retreat);
-      cairo_line_to(cr,side+d*skew+span_width,floor_y-d*retreat);
+      WF_MOVE(side+d*skew,floor_y-d*retreat);
+      WF_LINE(side+d*skew+span_width,floor_y-d*retreat);
    }
    for(unsigned i=0;i<=8;i++) {
       const double x=side+span_width*i/8.;
-      cairo_move_to(cr,x,floor_y);
-      cairo_line_to(cr,x+skew,floor_y-retreat);
+      WF_MOVE(x,floor_y);
+      WF_LINE(x+skew,floor_y-retreat);
    }
    cairo_stroke(cr);
    for(int ridge=(int)ridges-1;ridge>=0;ridge--) {
@@ -2756,10 +2772,10 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
          const uint32_t rgb=palette_pixel(MAX(values[i],values[i+1]),
                                            p->palette_index);
          cairo_new_path(cr);
-         cairo_move_to(cr,x1,baseline);
-         cairo_line_to(cr,x1,baseline-values[i]*scale);
-         cairo_line_to(cr,x2,baseline-values[i+1]*scale);
-         cairo_line_to(cr,x2,baseline);
+         WF_MOVE(x1,baseline);
+         WF_PEAK_LINE(x1,baseline,values[i]*scale);
+         WF_PEAK_LINE(x2,baseline,values[i+1]*scale);
+         WF_LINE(x2,baseline);
          cairo_close_path(cr);
          const double light=CLAMP(.78-(values[i+1]-values[i])*.72,.52,1.12);
          cairo_set_source_rgba(cr,
@@ -2772,8 +2788,8 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
       for(unsigned i=0;i<=columns;i++) {
          const double x=x0+span_width*i/columns;
          const double y=baseline-values[i]*scale;
-         if(i==0)cairo_move_to(cr,x,y);
-         else cairo_line_to(cr,x,y);
+         if(i==0)WF_PEAK_MOVE(x,baseline,values[i]*scale);
+         else WF_PEAK_LINE(x,baseline,values[i]*scale);
       }
       if(age==0) {
          cairo_set_source_rgba(cr,0.,0.,0.,.85);
@@ -2790,13 +2806,17 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
        * marker as an explicit ridge break rather than blending spectra. */
       if(p->vfo_boundary[index]) {
          cairo_set_source_rgba(cr,1.,.7,.25,.9);
-         cairo_move_to(cr,x0,baseline+1.);
-         cairo_line_to(cr,x0+span_width,baseline+1.);
+         WF_MOVE(x0,baseline+1.);
+         WF_LINE(x0+span_width,baseline+1.);
          cairo_set_line_width(cr,1.4);
          cairo_stroke(cr);
       }
    }
    cairo_restore(cr);
+#undef WF_MOVE
+#undef WF_LINE
+#undef WF_PEAK_MOVE
+#undef WF_PEAK_LINE
 }
 
 #ifdef RR_WATERFALL_GPU_GL
@@ -2997,11 +3017,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    if(waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget)) {
       if(!gpu) {
          cairo_save(cr);
-         if(waterfall_origin_reverse_3d(p->origin_3d)) {
-            cairo_translate(cr,0.,plot_h);
-            cairo_scale(cr,1.,-1.);
-         }
-         rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
+         rf_draw_perspective(cr,p,view_low,view_high,w,plot_h,p->origin_3d);
          cairo_restore(cr);
       }
    } else {
