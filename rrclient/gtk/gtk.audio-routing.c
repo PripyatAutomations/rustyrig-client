@@ -5095,8 +5095,13 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
                  RR_GTK_GRAPH_SHAPE_RECT : RR_GTK_GRAPH_SHAPE_UTILITY;
       if(info.kind=='F') face.notch_status=TRUE;
    }
-   face.pcm_stats = node->rate_hz || node->downstream_rate_hz;
-   for(guint i=0; !face.pcm_stats && face.ports && i<face.port_count; i++)
+   const gboolean ui_sound_source =
+      !strcmp(node->id, "local.ui.sounds") ||
+      !strcmp(node->id, "local.ui.sounds.hq");
+   face.pcm_stats = !ui_sound_source &&
+      (node->rate_hz || node->downstream_rate_hz);
+   for(guint i=0; !face.pcm_stats && !ui_sound_source &&
+                  face.ports && i<face.port_count; i++)
       if(face.ports[i].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
          face.pcm_stats=TRUE;
    return rr_gtk_graph_node_height(&face);
