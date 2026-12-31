@@ -4301,17 +4301,20 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       const gboolean left = !strcmp(u->info.source_a, source);
       const gboolean right = !strcmp(u->info.source_b, source);
       if (!left && !right) continue;
+      gboolean feed_left=left,feed_right=right;
       if (u->info.rate_auto) {
          /* Each stereo pin can follow its own source clock. A larger
           * observed clock wins while fresh; after its packets stop the
           * viewer can recover from a lower-rate-only connection. */
-         gboolean accept=FALSE;
          for(unsigned lane=0;lane<2;lane++) {
             if(!(lane ? right : left))continue;
             const gint selected=g_atomic_int_get(&u->af_auto_packet_rate[lane]);
             const gint last_high=g_atomic_int_get(&u->af_auto_last_high_sec[lane]);
-            if(!selected || packet_rate>=selected ||
-               now_sec-last_high>3) {
+            const gboolean eligible=!selected || packet_rate>=selected ||
+                                    now_sec-last_high>3;
+            if(lane)feed_right=eligible;
+            else feed_left=eligible;
+            if(eligible) {
                if(packet_rate!=selected) {
                   g_atomic_int_set(&u->af_auto_packet_rate[lane],packet_rate);
                   Log(LOG_INFO,"audio.graph.rate",
@@ -4319,28 +4322,27 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
                       slot,lane?"R":"L",(unsigned)packet_rate,source);
                }
                g_atomic_int_set(&u->af_auto_last_high_sec[lane],now_sec);
-               accept=TRUE;
             }
          }
-         if(!accept)continue;
+         if(!feed_left && !feed_right)continue;
       } else if (format->sample_rate_hz!=u->info.rate_hz)
          continue; /* Fixed-rate AF view must not imply upstream SRC. */
       char id[64];
       util_id(slot, id, sizeof(id));
       /* L-only is mono. An interleaved producer contributes L and R only
        * to the independently connected destination pins. */
-      if (left) {
+      if (feed_left) {
          rr_audio_graph_pcm_account(id, FALSE, frames);
          util_af_push_lane(id, pcm, frames, format->sample_rate_hz,
                            format->channels, 0);
          count++;
       }
-      if (right) {
+      if (feed_right) {
          char right_id[80];
          g_snprintf(right_id, sizeof(right_id), "%s:right", id);
          /* A stereo buffer is one frame per time step, not two samples.
           * Separate right-only sources still contribute real input frames. */
-         if (!left) {
+         if (!feed_left) {
             rr_audio_graph_pcm_account(id, FALSE, frames);
          }
          util_af_push_lane(right_id, pcm, frames, format->sample_rate_hz,
