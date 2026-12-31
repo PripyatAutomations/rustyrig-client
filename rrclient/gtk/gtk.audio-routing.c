@@ -15358,16 +15358,16 @@ static void routing_compact_apply_widget(routing_compact_control_t *control);
 static void routing_compact_adopt_utility_pin(routing_compact_control_t *control,
                                                const rr_audio_utility_port_t *meta) {
    if (!control || !meta) return;
-   if (meta->has_range && isfinite(meta->minimum) && isfinite(meta->maximum) &&
-       meta->maximum > meta->minimum) {
-      control->hint_min = meta->minimum;
-      control->hint_max = meta->maximum;
-   }
-   if (isfinite(meta->step) && meta->step > 0.)
-      control->hint_step = meta->step;
+   const gboolean default_title = !control->title[0] ||
+      !strcmp(control->title, control->label);
+   control->hint_min = meta->has_range && isfinite(meta->minimum) ? meta->minimum : 0.;
+   control->hint_max = meta->has_range && isfinite(meta->maximum) ? meta->maximum : 0.;
+   control->hint_step = isfinite(meta->step) && meta->step > 0. ? meta->step : 0.;
    if (!control->has_label && meta->name[0]) {
       g_strlcpy(control->label, meta->name, sizeof(control->label));
       control->has_label = TRUE;
+      if (default_title)
+         g_strlcpy(control->title, meta->name, sizeof(control->title));
       if (control->panel)
          rr_floating_panel_set_title(control->panel, control->title[0] ? control->title : control->label);
    }
@@ -15397,6 +15397,7 @@ static void routing_compact_bind_utility(routing_compact_control_t *control) {
       g_snprintf(req.source, sizeof(req.source), "control.%s", control->uuid);
       routing_compact_numeric_publish(control, 'S');
       rr_audio_utility_request(&req);
+      routing_compact_save(control);
       return;
    }
 }
