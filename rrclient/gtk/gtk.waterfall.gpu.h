@@ -131,7 +131,7 @@ static rr_wf_gl_vertex_t rr_wf_gl_peak_vertex(const rr_wf_gl_scene_t *scene,
       double x,double base,double peak,double amplitude,
       double r,double g,double b,double a,double w,double h) {
    if(scene->horizontal) {
-      const double time=scene->reverse_time?base:scene->plot_height-base;
+      const double time=scene->reverse_time?scene->plot_height-base:base;
       return rr_wf_gl_vertex(time,h-x-peak,r,g,b,a,w,h);
    }
    const double y=scene->reverse_time ? amplitude+scene->plot_height-base-peak : base-peak;
