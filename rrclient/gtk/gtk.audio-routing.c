@@ -20848,51 +20848,23 @@ static const routing_trunk_wire_t *routing_trunk_wire_hover(double x,double y) {
    const routing_painted_wire_t *wire = routing_pick_painted_wire(x, y, ROUTING_WIRE_TRUNK, TRUE);
    return wire ? routing_painted_trunk(wire) : NULL;
 }
+/* Hover labels are deliberately compact: the detailed A/Z endpoint
+ * inventory belongs in Properties, not a screen-wide tooltip. */
 static gchar *routing_trunk_hover_details(const char *id) {
    if (!routing_trunk_graph || !id) return NULL;
    rrui_trunk_block_t shape;
    if (!rrui_trunk_block(routing_trunk_graph,id,&shape)) return NULL;
    const char *label=rrs_patch_trunk_label(routing_trunk_graph,id);
-   GString *text=g_string_new(label && *label ? label : id);
-   g_string_append_printf(text,"\n%s · A: Page %u   Z: Page %u\n",
-                          id,shape.is_a?shape.page_id:shape.peer_page_id,
-                          shape.is_a?shape.peer_page_id:shape.page_id);
-   g_string_append(text,"Pin  Type       A endpoint  /  Z endpoint\n");
-   unsigned populated=0;
-   gboolean has_negotiable_spare=FALSE;
-   for (size_t pin=0;pin<shape.count;pin++) {
-      const rrui_trunk_pin_t *port=&shape.pins[pin];
-      if (port->spare) {
-         if (!port->type) has_negotiable_spare=TRUE;
-         continue;
-      }
-      const char *a=NULL,*z=NULL,*a_pin=NULL,*z_pin=NULL;
-      unsigned type=port->type;
-      for (guint j=0;routing_trunk_wires && j<routing_trunk_wires->len;j++) {
-         const routing_trunk_wire_t *w=g_ptr_array_index(routing_trunk_wires,j);
-         if (strcmp(w->pin,port->id) || !routing_trunk_wire_exists(w)) continue;
-         const char *peer=rrs_patch_trunk_peer(routing_trunk_graph,id);
-         if (strcmp(w->trunk,id) && (!peer || strcmp(w->trunk,peer))) continue;
-         if (rrs_patch_trunk_is_a(routing_trunk_graph,w->trunk)) {
-            a=w->terminal; a_pin=w->terminal_pin;
-         } else {
-            z=w->terminal; z_pin=w->terminal_pin;
-         }
-         if (!type) type=w->signal;
-      }
-      gchar *a_name=a && a_pin && *a_pin ? g_strdup_printf("%s:%s",a,a_pin) : g_strdup(a?a:"");
-      gchar *z_name=z && z_pin && *z_pin ? g_strdup_printf("%s:%s",z,z_pin) : g_strdup(z?z:"");
-      rrui_gtk_wire_line(text,(unsigned)pin+1,rrui_gtk_wire_type(type),a_name,z_name);
-      g_free(a_name);
-      g_free(z_name);
-      populated++;
+   unsigned assigned=0,spares=0;
+   for(size_t i=0;i<shape.count;i++) {
+      if(shape.pins[i].spare) spares++;
+      else assigned++;
    }
-   if (!populated) g_string_append(text,"No assigned circuits\n");
-   if (has_negotiable_spare)
-      g_string_append(text,
-         "Orange spare: accepts a supported signal type on attachment; "
-         "the paired circuit then uses that one type, not a mixed feed.\n");
-   return g_string_free(text,FALSE);
+   return g_strdup_printf("%s\\nA: Page %u · Z: Page %u\\n%u circuit%s · %u spare%s",
+      label && *label ? label : "Trunk",
+      shape.is_a?shape.page_id:shape.peer_page_id,
+      shape.is_a?shape.peer_page_id:shape.page_id,
+      assigned,assigned==1?"":"s",spares,spares==1?"":"s");
 }
 /* Describe the exact registered socket, rather than the parent block's
  * general health. Read from the same descriptor geometry used for dragging. */
