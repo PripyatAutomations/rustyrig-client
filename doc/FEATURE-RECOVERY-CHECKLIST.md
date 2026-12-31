@@ -678,3 +678,5 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   reconnection to the same source identity, and branches from/to L/R splice dots.
 
   Follow-up `librustyaxe` `ca99cf62`: explicit splice/fanout/fanin branches now force orthogonal routing even when the user's general wire style is Curved; ordinary non-splice cables retain the selected style.
+
+- **MAP-14 / listening-path distance label decluttering (Dec 31; IMPLEMENTED / VERIFY):** `rrclient/gtk/gtk.map.c` `1a7d88e8` + `e88dd1d3` now scores candidate labels against nearby active receiver hubs and the already-drawn, sampled great-circle paths. This favors the quieter remote end when multiple paths converge around a receiver, while preserving existing label collision, spot endpoint, and map-edge checks. The route samples are taken from the same projected arc used to draw each path (not a straight endpoint chord). No build/tests/CI run; verify dense multi-spot maps, multiple receivers, and paths near map edges. Labels may be omitted when both ends are genuinely crowded.
