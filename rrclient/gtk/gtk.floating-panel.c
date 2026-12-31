@@ -3863,10 +3863,21 @@ static void panel_close(GtkButton *button, gpointer data) {
       }
    }
 }
-/* Double-clicking the ellipsis is a shortcut for Close/Hide.
- * Defer the action until GTK has finished dispatching the second press:
- * an on_close callback may destroy the panel and its menu button. Hold
- * the frame, and resolve its still-live owner rather than retaining p. */
+/* The first click must NOT open the popover immediately: GtkPopover
+ * grabs input on presentation, so the second click otherwise never
+ * reaches the menu button. Defer only the single-click menu action until
+ * the configured GTK double-click interval has expired. */
+#define PANEL_MENU_CLICK_TIMER "rr-panel-menu-click-timer"
+#define PANEL_MENU_DOUBLE_DONE "rr-panel-menu-double-done"
+static gboolean panel_menu_open_delayed(gpointer data) {
+   GtkWidget *button=GTK_WIDGET(data);
+   g_object_set_data(G_OBJECT(button),PANEL_MENU_CLICK_TIMER,NULL);
+   if(!gtk_widget_in_destruction(button) && gtk_widget_get_mapped(button))
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button),TRUE);
+   return G_SOURCE_REMOVE;
+}
+/* Closing from a mouse press can destroy the widget currently dispatching
+ * the event. Hold its frame and resolve the live owner at idle time. */
 static gboolean panel_menu_double_close_idle(gpointer data) {
    GtkWidget *frame=GTK_WIDGET(data);
    if(!gtk_widget_in_destruction(frame)) {
@@ -3883,13 +3894,72 @@ static gboolean panel_menu_double_close_idle(gpointer data) {
 static gboolean panel_menu_double_press(GtkWidget *widget,
                                         GdkEventButton *event,gpointer data) {
    RRFloatPanel *p=data;
-   (void)widget;
-   if(!p || !p->closable || event->button!=GDK_BUTTON_PRIMARY ||
-      event->type!=GDK_2BUTTON_PRESS)return FALSE;
-   if(p->menu)gtk_popover_popdown(GTK_POPOVER(p->menu));
-   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,panel_menu_double_close_idle,
-      g_object_ref(p->frame),(GDestroyNotify)g_object_unref);
+   if(!p || !event || event->button!=GDK_BUTTON_PRIMARY)return FALSE;
+   if(event->type!=GDK_BUTTON_PRESS && event->type!=GDK_2BUTTON_PRESS)
+      return FALSE;
+   /* Swallow the extra PRESS GTK can send alongside 2BUTTON_PRESS;
+    * it must not enqueue another single-click popover. */
+   if(g_object_get_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE))
+      return TRUE;
+   guint pending=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER));
+   if(pending) {
+      g_source_remove(pending);
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER,NULL);
+   }
+   if(event->type==GDK_2BUTTON_PRESS) {
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE,
+                        GINT_TO_POINTER(1));
+      if(p->closable) {
+         if(GTK_IS_POPOVER(p->menu))
+            gtk_popover_popdown(GTK_POPOVER(p->menu));
+         g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,panel_menu_double_close_idle,
+            g_object_ref(p->frame),(GDestroyNotify)g_object_unref);
+      }
+      return TRUE;
+   }
+   if(!pending) {
+      gint delay=400;
+      GtkSettings *settings=gtk_widget_get_settings(widget);
+      if(settings)
+         g_object_get(settings,"gtk-double-click-time",&delay,NULL);
+      guint id=g_timeout_add_full(G_PRIORITY_DEFAULT,
+         CLAMP(delay,150,1000),panel_menu_open_delayed,
+         g_object_ref(widget),(GDestroyNotify)g_object_unref);
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER,
+                        GUINT_TO_POINTER(id));
+   }
    return TRUE;
+}
+static gboolean panel_menu_double_release(GtkWidget *widget,
+                                          GdkEventButton *event,gpointer data) {
+   (void)data;
+   if(event && event->button==GDK_BUTTON_PRIMARY &&
+      g_object_get_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE)) {
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE,NULL);
+      return TRUE;
+   }
+   /* PRESS was handled here rather than by GtkButton; let the ordinary
+    * release finish without activating GtkMenuButton a second time. */
+   return event && event->button==GDK_BUTTON_PRIMARY;
+}
+static void panel_menu_button_unrealize_cancel(GtkWidget *widget,gpointer unused) {
+   (void)unused;
+   guint pending=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER));
+   if(pending) {
+      g_source_remove(pending);
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER,NULL);
+   }
+}
+static void panel_menu_double_click_bind(GtkWidget *button,RRFloatPanel *p) {
+   gtk_widget_add_events(button,GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK);
+   g_signal_connect(button,"button-press-event",
+                    G_CALLBACK(panel_menu_double_press),p);
+   g_signal_connect(button,"button-release-event",
+                    G_CALLBACK(panel_menu_double_release),p);
+   g_signal_connect(button,"unrealize",
+                    G_CALLBACK(panel_menu_button_unrealize_cancel),NULL);
 }
 
 /* A dock is armed by intentionally pushing the panel's unbounded drag
@@ -4739,8 +4809,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
     * during a GtkButton::clicked handler made this menu fail to open. */
    GtkWidget *menu_button = gtk_menu_button_new();
    p->menu_button = menu_button;
-   g_signal_connect(menu_button,"button-press-event",
-                    G_CALLBACK(panel_menu_double_press),p);
+   panel_menu_double_click_bind(menu_button,p);
    p->close_button = rr_icon_button("close");
    g_signal_connect(p->close_button, "clicked", G_CALLBACK(panel_close), p);
    gtk_widget_set_tooltip_text(p->close_button, "Close panel");
@@ -5756,8 +5825,7 @@ void rr_floating_panel_set_compact(RRFloatPanel *p, GtkWidget *drag_handle) {
                                      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
       g_object_unref(css);
       gtk_overlay_add_overlay(GTK_OVERLAY(p->face_overlay),menu);
-      g_signal_connect(menu,"button-press-event",
-                       G_CALLBACK(panel_menu_double_press),p);
+      panel_menu_double_click_bind(menu,p);
       g_signal_connect(menu,"map",G_CALLBACK(panel_menu_button_map),p);
       g_signal_connect(menu,"unmap",G_CALLBACK(panel_menu_button_unmap),p);
       gtk_widget_show(menu);
