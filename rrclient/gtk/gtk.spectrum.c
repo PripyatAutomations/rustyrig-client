@@ -599,11 +599,23 @@ typedef struct {
    char source_id[64];
    char source_mode;
    gint64 streams_requested_at;
-   double display_gain_db;
+   double display_gain_db, exaggeration;
+   char *exaggeration_key;
    unsigned modem_rx_hz, modem_tx_hz;
    GtkWidget *modem_rx_spin, *modem_tx_spin;
 } spectrum_panel_t;
 static GList *af_viewers;
+/* Display-only contrast around a low-level pivot; 1x is unchanged. */
+static double waterfall_exaggerate(double v,double factor) {
+   return CLAMP(.20+(v-.20)*CLAMP(factor,1.,5.),0.,1.);
+}
+static double waterfall_exaggeration_load(const char *key) {
+   char *saved=rrclient_database_setting_get(key),*end=NULL;
+   double n=saved?g_ascii_strtod(saved,&end):1.;
+   if(!saved || end==saved || *end || !isfinite(n))n=1.;
+   g_free(saved);
+   return CLAMP(n,1.,5.);
+}
 static double level(float db, double gain_db) {
    /* The FFT normalization uses 8192, half the signed 16-bit full scale. Correct the reference, then show a fixed -90..-30 dBFS window. */
    return CLAMP((db + 30.0 + gain_db) / 60.0, 0.0, 1.0);
@@ -723,6 +735,46 @@ static void waterfall_option_free(gpointer data, GClosure *closure) {
    g_free(opt);
 }
 
+typedef struct {
+   double *value;
+   char *key;
+   GtkWidget *drawing;
+   GtkWidget **fullscreen;
+} wf_exaggeration_control_t;
+static void wf_exaggeration_changed(GtkRange *range,gpointer user) {
+   wf_exaggeration_control_t *control=user;
+   *control->value=CLAMP(gtk_range_get_value(range),1.,5.);
+   waterfall_gain_save(control->key,*control->value);
+   waterfall_gpu_queue(control->drawing);
+   if(control->fullscreen && *control->fullscreen)
+      waterfall_gpu_queue(*control->fullscreen);
+}
+static void wf_exaggeration_free(gpointer data,GClosure *closure) {
+   (void)closure;
+   wf_exaggeration_control_t *control=data;
+   g_free(control->key);
+   g_free(control);
+}
+static GtkWidget *waterfall_exaggeration_item(double *value,const char *key,
+      GtkWidget *drawing,GtkWidget **fullscreen) {
+   GtkWidget *item=gtk_menu_item_new();
+   GtkWidget *box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+   GtkWidget *label=gtk_label_new("Exaggeration");
+   GtkWidget *scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,1.,5.,.1);
+   gtk_scale_set_digits(GTK_SCALE(scale),1);
+   gtk_widget_set_size_request(scale,150,-1);
+   gtk_range_set_value(GTK_RANGE(scale),*value);
+   gtk_box_pack_start(GTK_BOX(box),label,FALSE,FALSE,8);
+   gtk_box_pack_start(GTK_BOX(box),scale,TRUE,TRUE,8);
+   gtk_container_add(GTK_CONTAINER(item),box);
+   wf_exaggeration_control_t *control=g_new0(wf_exaggeration_control_t,1);
+   control->value=value;control->key=g_strdup(key);
+   control->drawing=drawing;control->fullscreen=fullscreen;
+   g_signal_connect_data(scale,"value-changed",G_CALLBACK(wf_exaggeration_changed),
+      control,wf_exaggeration_free,0);
+   gtk_widget_set_tooltip_text(scale,"Display-only contrast: 1.0x unchanged, 5.0x pronounced peaks.");
+   return item;
+}
 static GtkWidget *waterfall_menu(const char *const *names, unsigned count, unsigned selected, unsigned *value, const char *key, GtkWidget *drawing, GtkWidget **fullscreen) {
    GtkWidget *menu = gtk_menu_new();
    GSList *group = NULL;
@@ -1197,7 +1249,7 @@ static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
       for(int i=0;i<=columns;i++) {
          const double b=af_fractional_bin(p,(double)i*(columns-1)/columns,
                                           columns);
-         values[i]=level(af_pixel_db(bins,b,half_bin),p->display_gain_db);
+         values[i]=waterfall_exaggerate(level(af_pixel_db(bins,b,half_bin),p->display_gain_db),p->exaggeration);
       }
       /* Thin filled segment walls retain per-frequency palette detail.
        * Avoid per-pixel image allocation or filtering the FFT itself. */
@@ -1296,8 +1348,8 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
       cairo_move_to(cr,0.,bottom);
       for(int x=0;x<width;x++) {
          const double index=af_fractional_bin(p,x+.5,width);
-         const double strength=level(af_pixel_db(p->current,index,trace_bin_half_span),
-                                     p->display_gain_db);
+         const double strength=waterfall_exaggerate(level(af_pixel_db(p->current,index,trace_bin_half_span),
+                                     p->display_gain_db),p->exaggeration);
          const double y=trace_height-3.-strength*(trace_height-6.);
          cairo_line_to(cr,x,y);
       }
@@ -1362,7 +1414,7 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
                double db=af_pixel_db(now,index,waterfall_bin_half_span);
                if(before)db=db*(1.-blend)+
                   af_pixel_db(before,index,waterfall_bin_half_span)*blend;
-               double normalized=level(db,p->display_gain_db);
+               double normalized=waterfall_exaggerate(level(db,p->display_gain_db),p->exaggeration);
                if(p->stereo) {
                   double l=af_pixel_db(left,index,waterfall_bin_half_span);
                   double r=af_pixel_db(right,index,waterfall_bin_half_span);
@@ -1370,8 +1422,8 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
                      l=l*(1.-blend)+af_pixel_db(old_left,index,waterfall_bin_half_span)*blend;
                      r=r*(1.-blend)+af_pixel_db(old_right,index,waterfall_bin_half_span)*blend;
                   }
-                  l=level(l,p->display_gain_db);
-                  r=level(r,p->display_gain_db);
+                  l=waterfall_exaggerate(level(l,p->display_gain_db),p->exaggeration);
+                  r=waterfall_exaggerate(level(r,p->display_gain_db),p->exaggeration);
                   normalized=MAX(l,r);
                   if(p->palette_index==AF_STEREO_PALETTE) {
                      const unsigned red=(unsigned)(255*CLAMP(.04+.12*l+.96*r,0.,1.));
@@ -1586,6 +1638,7 @@ static void destroy_panel(gpointer data) {
    }
    g_free(p->member);
    g_free(p->gain_setting_key);
+   g_free(p->exaggeration_key);
    g_free(p->palette_setting_key);
    g_free(p->origin_2d_key);
    g_free(p->origin_3d_key);
@@ -1668,6 +1721,7 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                      &p->dimension,p->dimension_setting_key,
                      p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_exaggeration_item(&p->exaggeration,p->exaggeration_key,p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_gpu_policy_menu());
    /* Keep 3D settings discoverable even in 2D mode. The parent items
     * remain visible but insensitive until perspective rendering is selected. */
@@ -2010,6 +2064,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->max_hz = RR_AF_MAX_HZ;
    p->style = waterfall_pref("waterfall.af.style", 0, G_N_ELEMENTS(af_styles) - 1);
    p->gain_setting_key = af_gain_key(p);
+   p->exaggeration_key=waterfall_view_key(p->gain_setting_key,"af","exaggeration");
+   p->exaggeration=waterfall_exaggeration_load(p->exaggeration_key);
    p->dimension_setting_key=waterfall_view_key(p->gain_setting_key,"af","dimension");
    p->dimension=waterfall_pref(p->dimension_setting_key,0,1);
    p->perspective_angle_key=waterfall_view_key(p->gain_setting_key,"af","3d-angle");
@@ -2124,7 +2180,8 @@ typedef struct {
    rr_event_token_t local_sdr_row_token, local_sdr_catalog_token;
    bool selector_refreshing;
    double hover_x, hover_y;
-   double display_gain_db;
+   double display_gain_db, exaggeration;
+   char *exaggeration_key;
    bool rf_enabled;
    unsigned palette_index, style, dimension, perspective_angle, perspective_height,
             perspective_depth, perspective_quality;
@@ -2748,7 +2805,7 @@ static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
             }
             strength=CLAMP(power/255.+p->display_gain_db/80.,0.,1.);
          }
-         values[i]=strength;
+         values[i]=waterfall_exaggerate(strength,p->exaggeration);
       }
       for(unsigned i=0;i<columns;i++) {
          const double x1=x0+span_width*i/columns;
@@ -2812,8 +2869,8 @@ static double waterfall_gpu_af_sample(const void *user,unsigned age,
    const unsigned index=(p->head+HISTORY-1-age)%HISTORY;
    const double bin=af_fractional_bin(p,
       (double)col*(columns-1)/columns,columns);
-   return level(af_pixel_db(p->rows[index],bin,src->half_bin),
-                p->display_gain_db);
+   return waterfall_exaggerate(level(af_pixel_db(p->rows[index],bin,src->half_bin),
+                p->display_gain_db),p->exaggeration);
 }
 static double waterfall_gpu_rf_sample(const void *user,unsigned age,
                                        unsigned col,unsigned columns) {
@@ -2842,7 +2899,7 @@ static double waterfall_gpu_rf_sample(const void *user,unsigned age,
       const double part=bin-i;
       power=row->power[i]*(1.-part)+row->power[j]*part;
    }
-   return CLAMP(power/255.+p->display_gain_db/80.,0.,1.);
+   return waterfall_exaggerate(CLAMP(power/255.+p->display_gain_db/80.,0.,1.),p->exaggeration);
 }
 static gboolean waterfall_gpu_rf_boundary(const void *user,unsigned age) {
    const rf_strip_t *p=((const waterfall_gpu_source_t *)user)->rf;
@@ -3025,7 +3082,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
          double span = (double)p->rows[index].high_hz - p->rows[index].low_hz;
          int bin = span > 0 ? (int)((hz - p->rows[index].low_hz) * RR_BRIDGE_SPECTRUM_BINS / span) : -1;
          dest[x] = bin >= 0 && bin < RR_BRIDGE_SPECTRUM_BINS
-                      ? palette_pixel(CLAMP(p->rows[index].power[bin] / 255.0 + p->display_gain_db / 80.0, 0.0, 1.0), p->palette_index)
+                      ? palette_pixel(waterfall_exaggerate(CLAMP(p->rows[index].power[bin] / 255.0 + p->display_gain_db / 80.0, 0.0, 1.0),p->exaggeration), p->palette_index)
                       : 0xff0d1621u;
       }
 
@@ -3526,6 +3583,7 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
                      &p->dimension,p->dimension_setting_key,
                      p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_exaggeration_item(&p->exaggeration,p->exaggeration_key,p->drawing,&p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_gpu_policy_menu());
    /* Keep 3D settings discoverable even in 2D mode. The parent items
     * remain visible but insensitive until perspective rendering is selected. */
@@ -3762,6 +3820,7 @@ static void rf_destroy(gpointer data) {
    rf_zoom_setting_save(p);
    g_free(p->zoom_setting_key);
    g_free(p->gain_setting_key);
+   g_free(p->exaggeration_key);
    g_free(p->palette_setting_key);
    g_free(p->origin_2d_key);
    g_free(p->origin_3d_key);
@@ -3833,6 +3892,8 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    rf_zoom_setting_init(p);
    p->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
       p->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
+   p->exaggeration_key=waterfall_view_key(p->gain_setting_key,"rf","exaggeration");
+   p->exaggeration=waterfall_exaggeration_load(p->exaggeration_key);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.rf.gain-db", -40.0, 40.0);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "rf");
    waterfall_origin_load(&p->origin_2d_key,&p->origin_2d,p->gain_setting_key,"rf","origin-2d",WF_ORIGIN_TOP);
@@ -3986,7 +4047,10 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(af->member);
       af->member = g_strdup(member);
       g_free(af->gain_setting_key);
+      g_free(af->exaggeration_key);
       af->gain_setting_key = af_gain_key(af);
+      af->exaggeration_key=waterfall_view_key(af->gain_setting_key,"af","exaggeration");
+      af->exaggeration=waterfall_exaggeration_load(af->exaggeration_key);
       af_view_settings_load(af);
       g_free(af->dimension_setting_key);
       g_free(af->perspective_angle_key);
@@ -4026,9 +4090,12 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
          rf_zoom_member_key(member) : rf_zoom_standalone_key(rf);
       rf_zoom_setting_load(rf);
       g_free(rf->gain_setting_key);
+      g_free(rf->exaggeration_key);
       rf->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
          rf->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
       g_free(rf->palette_setting_key);
+      rf->exaggeration_key=waterfall_view_key(rf->gain_setting_key,"rf","exaggeration");
+      rf->exaggeration=waterfall_exaggeration_load(rf->exaggeration_key);
       rf->palette_setting_key = waterfall_palette_key(rf->gain_setting_key, "rf");
       waterfall_origin_load(&rf->origin_2d_key,&rf->origin_2d,rf->gain_setting_key,"rf","origin-2d",WF_ORIGIN_TOP);
       waterfall_origin_load(&rf->origin_3d_key,&rf->origin_3d,rf->gain_setting_key,"rf","origin-3d",WF_ORIGIN_BOTTOM);
