@@ -2583,10 +2583,6 @@ static void routing_logic_page_fill(uint32_t select_id) {
                              items, used, select_id);
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
                              "__edit_page__", "Edit Current Page…");
-   if (select_id != 1) {
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
-                                "__delete_page__", "Delete Current Page…");
-   }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
                              "__manage_pages__", "Manage Pages…");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
@@ -2609,13 +2605,11 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
       return;
    }
    if (!strcmp(selected_id, "__edit_page__") ||
-       !strcmp(selected_id, "__delete_page__") ||
        !strcmp(selected_id, "__manage_pages__")) {
       const gboolean manage = !strcmp(selected_id, "__manage_pages__");
-      const gboolean deleting = !strcmp(selected_id, "__delete_page__");
       routing_logic_page_fill(rr_logic_canvas_get_page());
       if (manage) routing_logic_pages_manage(NULL, NULL);
-      else routing_logic_page_edit(NULL, GINT_TO_POINTER(deleting ? 2 : 0));
+      else routing_logic_page_edit(NULL, NULL);
       return;
    }
    const uint32_t wanted = (uint32_t)g_ascii_strtoull(selected_id, NULL, 10);
@@ -2672,6 +2666,9 @@ static void routing_page_background_draw(cairo_t *cr) {
    g_free(key);
 }
 static void routing_logic_history_capture(void);
+static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
+                                       uint32_t target, gboolean delete_confirmed,
+                                       gboolean delete_blocks);
 static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
    (void)item;
    (void)user;
@@ -2689,7 +2686,15 @@ static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
       }
       items[i] = (rrui_gtk_patch_page_item_t){pages[i].id, pages[i].name, pages[i].description};
    }
-   if (!rrui_gtk_patch_pages_manage(graph_canvas, items, count, order)) {
+   unsigned delete_page = 0;
+   gboolean delete_blocks = FALSE;
+   if (!rrui_gtk_patch_pages_manage(graph_canvas, items, count, order,
+                                    &delete_page, &delete_blocks)) {
+      return;
+   }
+   if (delete_page) {
+      routing_logic_page_edit_for(NULL, GINT_TO_POINTER(2),
+                                  delete_page, TRUE, delete_blocks);
       return;
    }
    gboolean changed = FALSE;
@@ -2706,13 +2711,25 @@ static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
       routing_logic_page_fill(rr_logic_canvas_get_page());
    }
 }
-static void routing_logic_page_edit(GtkButton *button, gpointer user) {
+static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
+                                       uint32_t target, gboolean delete_confirmed,
+                                       gboolean delete_blocks) {
    const gboolean create = GPOINTER_TO_INT(user) == 1;
    const gboolean delete_direct = GPOINTER_TO_INT(user) == 2;
    const gint index = routing_logic_pages_combo ?
       gtk_combo_box_get_active(GTK_COMBO_BOX(routing_logic_pages_combo)) : -1;
    rr_page_info_t page = {.id=1};
-   if (!create && (index < 0 || !rr_logic_page_at(index,&page))) return;
+   if (!create) {
+      if (delete_confirmed) {
+         gboolean found = FALSE;
+         for (size_t i = 0; i < rr_logic_page_count(); i++)
+            if (rr_logic_page_at(i, &page) && page.id == target) {
+               found = TRUE;
+               break;
+            }
+         if (!found) return;
+      } else if (index < 0 || !rr_logic_page_at(index, &page)) return;
+   }
    if (delete_direct && page.id == 1) return;
    GtkWidget *owner = GTK_IS_WIDGET(button) ? GTK_WIDGET(button) : graph_canvas;
    char *color_key = routing_page_background_key(page.id);
@@ -2723,7 +2740,9 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
    const gboolean accepted = create ?
       rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
          new_description,sizeof(new_description),&new_type) :
-      delete_direct ? rrui_gtk_patch_page_delete_dialog(owner,&result) :
+      delete_direct ? (delete_confirmed ?
+         (result.delete_requested = TRUE, result.delete_blocks = delete_blocks, TRUE) :
+         rrui_gtk_patch_page_delete_dialog(owner,&result)) :
       rrui_gtk_patch_page_edit_dialog(
          owner,FALSE,page.name,page.description,saved_color,
          RR_PAGES_NAME_MAX-1,RR_PAGES_DESC_MAX-1,page.id != 1,&result);
@@ -2831,6 +2850,9 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
       }
    }
    rrui_gtk_patch_page_edit_result_clear(&result);
+}
+static void routing_logic_page_edit(GtkButton *button, gpointer user) {
+   routing_logic_page_edit_for(button, user, 0, FALSE, FALSE);
 }
 static void routing_snap_checkbox_toggled(GtkToggleButton *button, gpointer unused);
 static void routing_visibility_checkbox_toggled(GtkToggleButton *toggle, gpointer kind);
@@ -17423,11 +17445,6 @@ static void routing_context_add_view_actions(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(routing_context_zoom),
         G_CALLBACK(routing_context_select_filter),
         G_CALLBACK(routing_context_page_properties), NULL);
-   if (rr_logic_canvas_get_page() != 1) {
-      GtkWidget *remove = gtk_menu_item_new_with_label("Delete Current Page…");
-      g_signal_connect(remove, "activate", G_CALLBACK(routing_logic_page_edit), GINT_TO_POINTER(2));
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
-   }
 }
 static void routing_inspect_in_explorer(GtkMenuItem *item,gpointer unused) {
    (void)unused;
