@@ -265,7 +265,12 @@ static GtkWidget *waterfall_camera_button(void) {
    return button;
 }
 
-#define HISTORY 48
+/* Keep enough samples for expanded panels/fullscreen views. The renderer
+ * consumes only the visible portion: retention does not imply extra paints. */
+#define HISTORY 1024
+#define RF_HISTORY 1024
+#define WATERFALL_TIME_ROW_PX 2.0
+#define WATERFALL_3D_ROW_PX 3.0
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
 #define SPECTRUM_HOVER_FONT 20
@@ -1199,7 +1204,9 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
             indices[x]=af_fractional_bin(p,x+.5,raster_width);
          for(int y=0;y<available;y++) {
             uint32_t *scanline=(uint32_t *)(pixels+(size_t)y*stride);
-            const double age=(double)y*HISTORY/available;
+            /* Two display pixels per spectrum row. Expanding reveals
+             * older samples instead of stretching a fixed history. */
+            const double age=(double)y/WATERFALL_TIME_ROW_PX;
             const unsigned current_age=(unsigned)age;
             const unsigned older_age=current_age+1;
             const double blend=age-current_age;
@@ -1990,8 +1997,8 @@ typedef struct {
    gint64 recenter_at;
    uint64_t recenter_low_hz, recenter_high_hz;
    uint64_t last_confirmed_hz; /* recenters only on actual frequency changes */
-   rr_bridge_spectrum_row rows[32];
-   bool vfo_boundary[32];
+   rr_bridge_spectrum_row rows[RF_HISTORY];
+   bool vfo_boundary[RF_HISTORY];
    char last_vfo;
    unsigned head, count;
    gint64 received_at, drawn_at, last_retry_at;
@@ -2784,8 +2791,10 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
       return FALSE;
    }
    if (w < 8 || h < 8) return FALSE;
-   int depth = MIN((int)p->count, 32);
    int plot_h = g.plot_height;
+   /* Keep fixed vertical time resolution; only copy visible history. */
+   int depth = MIN((int)p->count,
+                   MAX(1,(int)ceil(plot_h/WATERFALL_TIME_ROW_PX)));
    const rr_bridge_spectrum_row *latest = &p->rows[(p->head + G_N_ELEMENTS(p->rows) - 1) % G_N_ELEMENTS(p->rows)];
    double view_low, view_high;
    rf_view_bounds(p, latest, &view_low, &view_high);
@@ -2826,7 +2835,8 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
    cairo_surface_mark_dirty(surface);
    cairo_save(cr);
-   cairo_scale(cr, (double)w / RR_BRIDGE_SPECTRUM_BINS, (double)plot_h / depth);
+   cairo_scale(cr, (double)w / RR_BRIDGE_SPECTRUM_BINS,
+                  WATERFALL_TIME_ROW_PX);
    cairo_set_source_surface(cr, surface, 0, 0);
    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
    cairo_paint(cr);
