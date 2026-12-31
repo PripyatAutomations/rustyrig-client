@@ -6334,9 +6334,16 @@ bool audio_set_rx_stream_route(const char *id, char output) {
       return true;
    }
 
-   /* SDR PCM is wired exclusively through the patchbay. Reject the old
-    * one-letter listening selector instead of silently altering its mix. */
-   if (audio_local_sdr_source_id(id)) return false;
+   /* An SDR mixer subscription is an execution detail of a patchbay
+    * connection. The GTK wire-intent reconciler submits the channel mask
+    * from actual saved graph edges; never save a parallel route preference. */
+   if (audio_local_sdr_source_id(id)) {
+      rr_audio_engine_t *owner = audio_stream_engine(id);
+      if (!owner) return false; /* Offline graph intent remains persisted. */
+      if (!rr_audio_engine_route(owner, id, output)) return false;
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return true;
+   }
 
    /* The room's saved RX patch remains editable when nobody is speaking,
     * or when the voice session is offline. Never recreate a removed edge. */
