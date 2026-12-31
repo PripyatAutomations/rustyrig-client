@@ -644,3 +644,14 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   `rustyrig-client` `0cca301f` removes the duplicate standalone Bring to Front
   action from the panel settings menu; it remains under Stacking. The separate
   right-click chrome action is unchanged. **No builds/tests/CI run.**
+
+- **Structured patchbay module logging (Dec 31; IMPLEMENTED / VERIFY):**
+  `rrclient/logic.model.c` now routes logic module startup, activation, generation
+  swaps, scan completion, and failures through `Log()` using `module.logic`
+  (`LOG_INFO` for lifecycle/reload success, `LOG_WARN` for rejected/missing/
+  failed modules). `rrclient/audio.blocks.c` moves all 11 native patchbay
+  module watcher, handoff, activation, and unavailable-provider messages from
+  `audio.plugins` to `module.patchbay`, preserving their INFO/WARN levels.
+  This removes the GLib `g_message()`/`g_warning()` entries seen in the console
+  and makes these events filterable with the normal subsystem logger.
+  Commits: `75215c51`, `e732f2c1`. **No builds/tests/CI run.**
