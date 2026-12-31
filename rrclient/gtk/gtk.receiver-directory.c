@@ -4809,6 +4809,10 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
     * snapshot or first tree click cannot interact with hidden-tab handling.
     * Every toolbar/shortcut activation simply selects this same page. */
    g_object_set_data(G_OBJECT(directory_page), "rr-main-zoom", GINT_TO_POINTER(1));
+   /* Room lifecycle events may add/remove &local-sdr chat tabs asynchronously.
+    * They must not displace this user's actively selected directory page. */
+   g_object_set_data(G_OBJECT(directory_page), "rr-sdr-directory-page",
+                     GINT_TO_POINTER(1));
    GtkWidget *directory_label = gtk_label_new("SDR Directory");
    gtk_tabs_page_set_close_func(directory_page, directory_tab_close);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), directory_page, directory_label);
