@@ -426,6 +426,51 @@ static gboolean spectrum_fullscreen_key(GtkWidget *window, GdkEventKey *event, g
    return FALSE;
 }
 
+/* Auto is stored as 4; explicit levels 0..3 bypass adaptation.
+ * Sampling the actual painter cost avoids GPU-model guessing. */
+#define WATERFALL_3D_AUTO 4u
+typedef struct {
+   unsigned level,slow,fast,samples,gpu_frames;
+   gint64 last_change_us;
+} waterfall_auto_quality_t;
+static unsigned waterfall_3d_quality(unsigned preference,
+                                      waterfall_auto_quality_t *state) {
+   if(preference!=WATERFALL_3D_AUTO)return MIN(preference,3u);
+   if(!state->samples && !state->last_change_us)state->level=2;
+   return MIN(state->level,3u);
+}
+static gboolean waterfall_3d_quality_sample(unsigned preference,
+   waterfall_auto_quality_t *state,gint64 elapsed_us) {
+   if(preference!=WATERFALL_3D_AUTO || elapsed_us<=0)return FALSE;
+   const gint64 now=g_get_monotonic_time();
+   if(!state->samples && !state->last_change_us)state->level=2;
+   state->samples++;
+   /* Lower quickly on repeated >18ms frames; only raise after sustained
+    * <6.5ms frames. Hold every change for 2s to avoid oscillation. */
+   if(elapsed_us>18000) {
+      state->slow++;
+      state->fast=0;
+   } else if(elapsed_us<6500) {
+      state->fast++;
+      if(state->slow)state->slow--;
+   } else {
+      state->slow=state->fast=0;
+   }
+   if(now-state->last_change_us<2000000)return FALSE;
+   if(state->slow>=4 && state->level>0) {
+      state->level--;
+      state->last_change_us=now;
+      state->slow=state->fast=0;
+      return TRUE;
+   }
+   if(state->fast>=30 && state->level<3) {
+      state->level++;
+      state->last_change_us=now;
+      state->slow=state->fast=0;
+      return TRUE;
+   }
+   return FALSE;
+}
 typedef struct {
    char *server, *room;
    char *member;
@@ -940,51 +985,6 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
    return af_context_menu(widget, event, data);
 }
 
-/* Auto is stored as 4; explicit levels 0..3 bypass adaptation.
- * Sampling the actual painter cost avoids GPU-model guessing. */
-#define WATERFALL_3D_AUTO 4u
-typedef struct {
-   unsigned level,slow,fast,samples,gpu_frames;
-   gint64 last_change_us;
-} waterfall_auto_quality_t;
-static unsigned waterfall_3d_quality(unsigned preference,
-                                      waterfall_auto_quality_t *state) {
-   if(preference!=WATERFALL_3D_AUTO)return MIN(preference,3u);
-   if(!state->samples && !state->last_change_us)state->level=2;
-   return MIN(state->level,3u);
-}
-static gboolean waterfall_3d_quality_sample(unsigned preference,
-   waterfall_auto_quality_t *state,gint64 elapsed_us) {
-   if(preference!=WATERFALL_3D_AUTO || elapsed_us<=0)return FALSE;
-   const gint64 now=g_get_monotonic_time();
-   if(!state->samples && !state->last_change_us)state->level=2;
-   state->samples++;
-   /* Lower quickly on repeated >18ms frames; only raise after sustained
-    * <6.5ms frames. Hold every change for 2s to avoid oscillation. */
-   if(elapsed_us>18000) {
-      state->slow++;
-      state->fast=0;
-   } else if(elapsed_us<6500) {
-      state->fast++;
-      if(state->slow)state->slow--;
-   } else {
-      state->slow=state->fast=0;
-   }
-   if(now-state->last_change_us<2000000)return FALSE;
-   if(state->slow>=4 && state->level>0) {
-      state->level--;
-      state->last_change_us=now;
-      state->slow=state->fast=0;
-      return TRUE;
-   }
-   if(state->fast>=30 && state->level<3) {
-      state->level++;
-      state->last_change_us=now;
-      state->slow=state->fast=0;
-      return TRUE;
-   }
-   return FALSE;
-}
 /* A display-only complexity budget: fewer sampled frequency columns and
  * fewer *drawn* history ridges. All source FFT and history data are retained. */
 static unsigned waterfall_3d_columns(int width,unsigned quality) {
