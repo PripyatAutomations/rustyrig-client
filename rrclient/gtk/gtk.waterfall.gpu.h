@@ -157,9 +157,9 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
       grid[grid_count++]=rr_wf_gl_vertex(x+skew,floor_y-retreat,.42,.62,.75,.20,w,h);
    }
    rr_wf_gl_upload(state,grid,grid_count,GL_LINES);
-   for(int ridge=(int)scene->rows-1;ridge>=0;ridge--) {
-      const unsigned age=(unsigned)ridge*MAX(1u,scene->row_step);
-      const double d=(double)ridge/MAX(1,scene->rows-1);
+   for(int row=(int)scene->rows-1;row>=0;row--) {
+      const unsigned age=(unsigned)row*MAX(1u,scene->row_step);
+      const double d=(double)row/MAX(1,scene->rows-1);
       const double x0=side+d*skew,base=floor_y-d*retreat;
       const double amplitude_now=amplitude*(1.-d*.38);
       for(unsigned i=0;i<=columns;i++) {
