@@ -666,3 +666,13 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   asserts that the second route clears the first route's full cable corridor.
   **No builds/tests/CI run.** Verify trunk L/R outputs, overlapping reverse
   routes, crowded graphs, and route behavior after changing edge enumeration.
+
+- **PB-05 / local SDR restart state and square splice leads (Dec 31; IMPLEMENTED / VERIFY):**
+  `rrclient/gtk/gtk.audio-routing.c` now classifies an absent `local.sdr.*`
+  source as INACTIVE rather than MISSING while retaining its saved identity,
+  inactive wire state and reconnect behavior (`1ed194f7`). Other absent
+  providers retain the MISSING state. `librustyaxe` `f2cd6e0c` makes the
+  first/last cable corner at an explicit splice square instead of rounded;
+  renderer regression `1cbd376a` checks both branch departure and arrival.
+  **No builds/tests/CI run.** Verify local.sdr.A after client/server restart,
+  reconnection to the same source identity, and branches from/to L/R splice dots.
