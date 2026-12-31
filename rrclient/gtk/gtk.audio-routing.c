@@ -10750,6 +10750,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
        * lane; it does not turn the network codec into stereo. */
       const char *route = n->route == 'L' ? "L" :
                           n->route == 'R' ? "R" :
+                          n->route == 'M' && g_str_has_prefix(n->id, "local.sdr.") ? "Patchbay output" :
                           n->route == 'M' ? "Muted" :
                           n->channels == 1 ? "Mono -> L/R" : "Stereo";
       char input[20], output[20];
