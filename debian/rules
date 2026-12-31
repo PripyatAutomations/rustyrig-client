@@ -17,6 +17,10 @@ DEB_CODEC_FLAGS := USE_RECORDING_CODECS=$(DEB_WITH_CODECS)
 # feature passed to the inner Make invocation.
 DEB_WITH_NOTIFY := $(if $(filter 1 true yes,$(RRPK_OPT_NOTIFY)),true,false)
 DEB_NOTIFY_FLAGS := USE_LIBNOTIFY=$(DEB_WITH_NOTIFY)
+# rrpk selects the OpenGL build separately from the GTK frontend.
+# Profile is the packaging equivalent of make USE_OPENGL=false.
+DEB_WITH_OPENGL := $(if $(filter pkg.rustyrig.no-opengl,$(DEB_BUILD_PROFILES)),false,true)
+DEB_OPENGL_FLAGS := USE_OPENGL=$(DEB_WITH_OPENGL)
 DEB_CODEC_PACKAGES := $(if $(filter false,$(DEB_WITH_CODECS)),-Nrustyrig-client-codecs,)
 include mk/install-paths.mk
 
@@ -63,7 +67,7 @@ override_dh_auto_clean:
 
 override_dh_auto_build:
 	rm -f bin/rrclient bin/rrclient-gtk.so bin/rrclient-recording-codecs.so bin/rr-time-set-helper
-	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_RRSERVER=false WITH_HAMLIB=no USE_GPIO=false USE_GTK=$(DEB_WITH_GTK) $(DEB_TRANSPORT_FLAGS) $(DEB_RTL_FLAGS) $(DEB_CODEC_FLAGS) $(DEB_NOTIFY_FLAGS)
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_RRSERVER=false WITH_HAMLIB=no USE_GPIO=false USE_GTK=$(DEB_WITH_GTK) $(DEB_TRANSPORT_FLAGS) $(DEB_RTL_FLAGS) $(DEB_CODEC_FLAGS) $(DEB_NOTIFY_FLAGS) $(DEB_OPENGL_FLAGS)
 
 override_dh_auto_install:
 	install -Dm755 bin/rrclient debian/rustyrig-client$(BINDIR)/rrclient
