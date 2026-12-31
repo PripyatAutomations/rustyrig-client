@@ -120,6 +120,11 @@ void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible);
  * including future tabs. Unselected panels are never changed. */
 void rr_floating_panels_show_in_current_view(const char *const *ids,
                                               gsize count, gboolean only_here);
+/* Target a snapshot of the notebook page from the initiating menu click.
+ * The page must still belong to the panel's notebook when applied. */
+void rr_floating_panels_show_in_page(const char *const *ids,
+                                     gsize count, gboolean only_here,
+                                     GtkWidget *page);
 
 /* Transient, GTK-thread-only visibility masks. These never persist panel state, change minimization, or restore panels which were already hidden. */
 #define RR_FLOATING_HIDE_MANUAL (1u << 0)
