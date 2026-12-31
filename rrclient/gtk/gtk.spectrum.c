@@ -73,7 +73,10 @@ static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean 
    GtkWidget *gpu=gtk_gl_area_new();
    gtk_gl_area_set_required_version(GTK_GL_AREA(gpu),3,2);
    gtk_gl_area_set_use_es(GTK_GL_AREA(gpu),FALSE);
-   gtk_gl_area_set_auto_render(GTK_GL_AREA(gpu),FALSE);
+   /* GTK must render at least once even when the FFT is still empty.
+    * Auto rendering also makes initial context probing independent of
+    * the 'GPU-only 3D' checkbox and first PCM frame. */
+   gtk_gl_area_set_auto_render(GTK_GL_AREA(gpu),TRUE);
    gtk_widget_set_hexpand(gpu,TRUE);
    gtk_widget_set_vexpand(gpu,TRUE);
    gtk_widget_set_halign(gpu,GTK_ALIGN_FILL);
@@ -2796,6 +2799,18 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
    void *owner=g_object_get_data(G_OBJECT(area),"rr-wf-owner");
    if(!owner)return TRUE;
    GtkWidget *drawing=g_object_get_data(G_OBJECT(area),"rr-wf-drawing");
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
+   /* Initialize the actual GL context before inspecting data or 3D
+    * preference. The old path returned with !count and never marked the
+    * renderer ready, leaving GPU-only 3D permanently stuck in 2D. */
+   const gboolean was_ready=state && state->ready;
+   if(!state || !rr_wf_gl_init(area,state)) {
+      if(drawing && state && state->failed && !was_ready)
+         gtk_widget_queue_draw(drawing);
+      return TRUE;
+   }
+   if(!was_ready && drawing)
+      gtk_widget_queue_draw(drawing);
    const rr_waterfall_geometry geom=spectrum_geometry(GTK_WIDGET(area),0);
    waterfall_gpu_source_t source={0};
    rr_wf_gl_scene_t scene={0};
@@ -2846,9 +2861,6 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
       scene.angle=p->perspective_angle;
       scene.peak_height=p->perspective_height;
    }
-   rr_wf_gl_state_t *state=g_object_get_data(
-      G_OBJECT(area),"rr-wf-gl-state");
-   const gboolean previously_ready=state && state->ready;
    const gint64 started_us=g_get_monotonic_time();
    const gboolean success=rr_wf_gl_draw(area,&scene,palette_pixel);
    /* GL submission is asynchronous. Sync only one in twelve Auto frames
@@ -2867,8 +2879,6 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
             waterfall_gpu_queue(drawing);
       }
    }
-   if(success && !previously_ready && drawing)
-      gtk_widget_queue_draw(drawing); /* Refresh CPU/GPU presentation choice. */
    return TRUE;
 }
 #endif
