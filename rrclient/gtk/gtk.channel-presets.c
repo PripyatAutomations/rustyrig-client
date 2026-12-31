@@ -177,6 +177,12 @@ static char memory_drag_mime[] = "application/x-rustyrig-channel-memory";
 static GtkTargetEntry memory_drag_targets[] = {
    {memory_drag_mime, GTK_TARGET_SAME_WIDGET, 0}
 };
+/* Allow first presentation to realize the tree before the initial refresh;
+ * panel close/reopen must not be needed to populate saved rows. */
+static gboolean refresh_after_show(gpointer data) {
+   if (active == data) refresh(active);
+   return G_SOURCE_REMOVE;
+}
 static void memory_drag_end(GtkWidget *widget, GdkDragContext *context, gpointer user) {
    (void)widget; (void)context;
    PresetUI *ui = user;
@@ -849,6 +855,7 @@ void gtk_channel_presets_show(void) {
    gtk_box_pack_start(GTK_BOX(main), ui->status, FALSE, FALSE, 0);
    refresh(ui);
    rr_floating_panel_present(ui->panel);
+   g_idle_add(refresh_after_show, ui);
    /* Ignore an old saved top/side dock on an explicit editor launch. */
    rr_floating_panel_move_named("channel-memories", "T", -1, -1);
    /* Subscribe only after the panel is fully constructed and visible.
