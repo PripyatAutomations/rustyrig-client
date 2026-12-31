@@ -1,6 +1,6 @@
 # Remaining implicit audio routing: eviction audit (v1.2.1-pre)
 
-Status: **SDR duplicate route state evicted on v1.2.1-pre; other sources pending**. This is an active implementation checklist, not a claim that all legacy route machinery is gone. Mixer engines remain graph execution backends.
+Status: **SDR duplicate route state and profile-name room route cache evicted on v1.2.1-pre; other sources pending**. This is an active implementation checklist, not a claim that all legacy route machinery is gone. Mixer engines remain graph execution backends.
 
 ## Finding
 
@@ -15,6 +15,14 @@ The client has graph-visible mixer blocks and typed ports, but *also* a parallel
 - SDR source MUTE status now reflects its Boolean graph mute control, not which mixer lane is connected. Clock-domain migration drops the old mixer subscription until compatible graph wires are reactivated.
 
 **Critical follow-up:** Verify offline SDR slots preserve graph wiring, GUI reconnects the correct lane/mixer after restart, and reconnect works without opening the Routing tab. The current saved-wire reconciling code lives in the GTK editor; graph persistence and execution should ultimately be host-neutral for GTK/TUI/headless.
+
+### Room RX follow-on (unbuilt / verification pending)
+
+- Removed the obsolete **server-profile + room-name** `audio.graph.room-route.*` settings and process-local `room_routes` list. These were redundant with stable room UUID identity; existing graph wire records were not touched.
+- Room control lookups now report the actually executing logical UUID transport route, not an offline profile-name preference.
+- Connection-private `client-rx-N` decoder inputs cannot be directly connected to listening mixers by the old source route command. Only the selected logical `room.audio.<uuid>.rx` transport should be graph-routable; alternate decoders remain isolated.
+- **Still outstanding:** The `audio.graph.room-transport.<uuid>.rx.route` persisted L/R/S/M setting and the GTK-owned wire reactivation must be replaced with host-neutral persisted typed graph edges before removing that final logical-room route preference. Do not confuse transport attachment selection (which chooses an actual decoder feeding a UUID source) with user wire routing.
+- Regression checks: direct vs relayed connection, offline saved room wires, RX codec switch, 16 kHz/HQ buses, talkback opt-out, and private decoder isolation.
 
 ### Other remaining source-to-mixer selectors (separate migrations)
 
