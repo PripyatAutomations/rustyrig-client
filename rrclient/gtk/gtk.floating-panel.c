@@ -4702,8 +4702,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(handle, "motion-notify-event", G_CALLBACK(drag_move), p);
    g_signal_connect(handle, "button-release-event", G_CALLBACK(drag_release), p);
    gtk_widget_set_tooltip_text(handle, "Drag to move panel; hold Shift to disable snapping");
-   /* Keep the dedicated Close X beside overflow for one-click dismissal.
-    * Minimize stays in the menu; the Close menu action remains available. */
+   /* Keep roll-up in the header; Close and Minimize live in overflow
+    * so compact control panels do not grow wider for redundant chrome. */
    p->roll = rr_icon_button("rollup");
    g_signal_connect(p->roll, "clicked", G_CALLBACK(panel_roll), p);
    gtk_widget_set_tooltip_text(p->roll, "Roll up panel");
@@ -4737,8 +4737,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
 
    g_object_unref(chrome_css);
    gtk_widget_set_tooltip_text(menu_button, "Panel settings");
-   /* pack_end is reverse visual order: roll  ...  X */
-   gtk_box_pack_end(GTK_BOX(header), p->close_button, FALSE, FALSE, 0);
+   /* pack_end is reverse visual order: roll  ... */
    gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);
    gtk_box_pack_end(GTK_BOX(header), p->roll, FALSE, FALSE, 0);
    /* Keep settings alive across dock/undock; the map/unmap handlers
