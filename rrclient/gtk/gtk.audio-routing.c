@@ -858,8 +858,16 @@ static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
                };
                rr_audio_utility_request(&req);
                routing_queue();
-               disabled=TRUE;
+            } else {
+               /* This trunk leg is orphaned. The source currently bound
+                * to the AF pin (if any) belongs to another cable; leave
+                * it untouched and retire the stale visual leg. */
+               Log(LOG_INFO,"gtk.routing",
+                   "Removing orphaned AF trunk leg %s:%s -> %s (input %c; current source=%s)",
+                   w->trunk,w->pin,sink,channel?'R':'L',
+                   *bound?bound:"(unconnected)");
             }
+            disabled=TRUE;
          }
       }
       /* Do not hide a live executable route merely because a graph
