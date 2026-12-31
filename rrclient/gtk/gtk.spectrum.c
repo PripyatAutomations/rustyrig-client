@@ -30,6 +30,7 @@
 #include "gtk.audio-routing.h"
 #include "gtk.tuning-group.h"
 #include "gtk.waterfall.geometry.h"
+#include "gtk.waterfall.gpu.h"
 
 /* All buttons and RustyScript snapshot requests use this one GTK-thread
  * exporter. A PNG is the displayed pixels, not a reconstructed RF FFT. */
@@ -55,6 +56,62 @@ static GtkWidget *waterfall_drawing_new(void) {
    g_signal_connect(drawing, "realize", G_CALLBACK(waterfall_content_cursor), NULL);
    return drawing;
 }
+#ifdef RR_WATERFALL_GPU_GL
+static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,gpointer unused);
+static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
+   const char *disabled=g_getenv("RR_WATERFALL_SOFTWARE");
+   if(disabled && !strcmp(disabled,"1"))return drawing;
+   GtkWidget *surface=gtk_overlay_new();
+   GtkWidget *gpu=gtk_gl_area_new();
+   gtk_gl_area_set_required_version(GTK_GL_AREA(gpu),3,2);
+   gtk_gl_area_set_use_es(GTK_GL_AREA(gpu),FALSE);
+   gtk_gl_area_set_auto_render(GTK_GL_AREA(gpu),FALSE);
+   gtk_widget_set_hexpand(gpu,TRUE);
+   gtk_widget_set_vexpand(gpu,TRUE);
+   gtk_widget_set_halign(gpu,GTK_ALIGN_FILL);
+   gtk_widget_set_valign(gpu,GTK_ALIGN_FILL);
+   gtk_container_add(GTK_CONTAINER(surface),gpu);
+   gtk_widget_set_hexpand(drawing,TRUE);
+   gtk_widget_set_vexpand(drawing,TRUE);
+   gtk_widget_set_halign(drawing,GTK_ALIGN_FILL);
+   gtk_widget_set_valign(drawing,GTK_ALIGN_FILL);
+   gtk_overlay_add_overlay(GTK_OVERLAY(surface),drawing);
+   rr_wf_gl_state_t *state=g_new0(rr_wf_gl_state_t,1);
+   g_object_set_data_full(G_OBJECT(gpu),"rr-wf-gl-state",state,rr_wf_gl_state_free);
+   g_object_set_data(G_OBJECT(gpu),"rr-wf-owner",owner);
+   g_object_set_data(G_OBJECT(gpu),"rr-wf-rf",GINT_TO_POINTER(rf));
+   g_object_set_data(G_OBJECT(gpu),"rr-wf-drawing",drawing);
+   g_object_set_data(G_OBJECT(drawing),"rr-wf-gl-area",gpu);
+   g_signal_connect(gpu,"render",G_CALLBACK(waterfall_gpu_render),NULL);
+   g_signal_connect(gpu,"unrealize",G_CALLBACK(rr_wf_gl_release),NULL);
+   return surface;
+}
+static gboolean waterfall_gpu_active(GtkWidget *drawing) {
+   GtkWidget *gpu=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(!gpu)return FALSE;
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(gpu),"rr-wf-gl-state");
+   return state && state->ready && !state->failed;
+}
+static void waterfall_gpu_queue(GtkWidget *drawing) {
+   if(!drawing)return;
+   gtk_widget_queue_draw(drawing);
+   GtkWidget *gpu=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(gpu && gtk_widget_get_realized(gpu))
+      gtk_gl_area_queue_render(GTK_GL_AREA(gpu));
+}
+#else
+static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
+   (void)owner;(void)rf;
+   return drawing;
+}
+static gboolean waterfall_gpu_active(GtkWidget *drawing) {
+   (void)drawing;return FALSE;
+}
+static void waterfall_gpu_queue(GtkWidget *drawing) {
+   if(drawing)gtk_widget_queue_draw(drawing);
+}
+#endif
+
 static char *waterfall_safe_field(const char *value) {
    GString *out = g_string_sized_new(48);
    for (const unsigned char *p = (const unsigned char *)(value ? value : ""); *p && out->len < 96; p++) {
@@ -628,9 +685,9 @@ static void af_view_settings_load(spectrum_panel_t *p) {
 }
 
 static void af_view_redraw(spectrum_panel_t *p) {
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -797,7 +854,7 @@ static void af_offset_update(spectrum_panel_t *p, bool tx, unsigned hz) {
    }
 
    if (p->drawing) {
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
    }
 }
 
@@ -819,7 +876,7 @@ static GtkWidget *af_input_new(GtkWidget *drawing, spectrum_panel_t *p) {
    gtk_widget_add_events(input, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
       GDK_POINTER_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
    g_object_set_data(G_OBJECT(input), "rr-af-drawing", drawing);
-   gtk_container_add(GTK_CONTAINER(input), drawing);
+   gtk_container_add(GTK_CONTAINER(input), waterfall_gpu_surface(drawing,p,FALSE));
    g_signal_connect(input, "button-press-event", G_CALLBACK(af_click), p);
    g_signal_connect(input, "button-release-event", G_CALLBACK(af_release), p);
    g_signal_connect(input, "motion-notify-event", G_CALLBACK(af_motion), p);
@@ -992,8 +1049,12 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    if (width < 8 || height < 8) {
       return FALSE;
    }
-   cairo_set_source_rgb(cr, 0.05, 0.085, 0.13);
-   cairo_paint(cr);
+   const gboolean gpu=p->dimension==1 && p->flow==0 &&
+      waterfall_gpu_active(widget);
+   if(!gpu) {
+      cairo_set_source_rgb(cr, 0.05, 0.085, 0.13);
+      cairo_paint(cr);
+   }
    spectrum_geometry_begin(cr, &g);
    int mode = (int)p->style;
    const bool three_d=p->dimension==1;
@@ -1004,7 +1065,7 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    int plot_height = g.plot_height;
    int trace_height = trace ? (waterfall ? MIN(plot_height, MAX(34, plot_height / 4)) : plot_height) : 0;
 
-   if(three_d && p->count)
+   if(three_d && p->count && !gpu)
       af_draw_perspective(cr,p,width,plot_height);
 
    if (trace && p->count) {
@@ -1209,10 +1270,10 @@ static void af_result_event(const rr_event_message_t *message, void *data) {
       if (p->count && g_get_monotonic_time() - p->af_last_ready_at >= G_USEC_PER_SEC) {
          p->head = p->count = 0;
          if (gtk_widget_get_mapped(p->drawing)) {
-            gtk_widget_queue_draw(p->drawing);
+            waterfall_gpu_queue(p->drawing);
          }
          if (p->fullscreen_drawing && gtk_widget_get_mapped(p->fullscreen_drawing)) {
-            gtk_widget_queue_draw(p->fullscreen_drawing);
+            waterfall_gpu_queue(p->fullscreen_drawing);
          }
       }
 
@@ -1242,10 +1303,10 @@ static void af_result_event(const rr_event_message_t *message, void *data) {
    p->head = (p->head + 1) % HISTORY;
    p->count = MIN(p->count + 1, HISTORY);
    if (gtk_widget_get_mapped(p->drawing)) {
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
    }
    if (p->fullscreen_drawing && gtk_widget_get_mapped(p->fullscreen_drawing)) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -1489,7 +1550,7 @@ static void source_changed(GtkComboBox *combo, gpointer data) {
    }
    p->head = p->count = 0;
    p->af_pending = false;
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Source names come from the core-owned audio graph snapshot, never from GTK walking decoder/route lists. This same snapshot drives Audio Graph. */
@@ -1572,7 +1633,7 @@ static void gain_changed(GtkRange *range, gpointer data) {
    spectrum_panel_t *p = data;
    p->display_gain_db = gtk_range_get_value(range);
    waterfall_gain_save(p->gain_setting_key, p->display_gain_db);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Spectrum selectors should not cover the trace when idle. The menu and focused/hovered widget always remain fully opaque and usable. */
@@ -1942,7 +2003,7 @@ static void rf_clear_history(rf_strip_t *p) {
    p->pan_hz = 0;
    p->last_confirmed_hz = 0;
    p->zoom_initialized = false;
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* For grouped RF displays select only a spectrum published by the owning
@@ -2015,8 +2076,8 @@ static void rf_sync_group(rf_strip_t *p) {
    p->group_ready = ready;
    p->group_state = state;
    if (frequency_changed) {
-      gtk_widget_queue_draw(p->drawing);
-      if (p->fullscreen_drawing) gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->drawing);
+      if (p->fullscreen_drawing) waterfall_gpu_queue(p->fullscreen_drawing);
    }
    if (target_changed) {
       p->selected_vfo = local;
@@ -2072,7 +2133,7 @@ static void rf_vfo_changed(GtkComboBox *combo, gpointer data) {
          p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
       }
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 static void rf_refresh_selector(rf_strip_t *p) {
@@ -2199,7 +2260,7 @@ static gboolean rf_recover_stream(gpointer user) {
       rf_request(p, TRUE, zoom, 0);
       p->last_retry_at = now;
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    return G_SOURCE_CONTINUE;
 }
@@ -2208,10 +2269,10 @@ static gboolean rf_draw_later(gpointer user) {
    rf_strip_t *p = user;
    p->draw_timer = 0;
    if (gtk_widget_get_mapped(p->drawing)) {
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
    }
    if (p->fullscreen_drawing && gtk_widget_get_mapped(p->fullscreen_drawing)) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 
    return G_SOURCE_REMOVE;
@@ -2316,7 +2377,7 @@ static void rf_remote_catalog(const char *event, const char *data, rrconn_t *con
    (void)connection;
    rf_strip_t *p = user;
    rf_caps_changed(NULL, NULL, 0, NULL, p);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Fractional display crop between backend zoom steps. Both pixels and scale/marker must use these same frequency bounds. */
@@ -2462,8 +2523,12 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    rf_strip_t *p = data;
    const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
    int w = g.width, h = g.height;
-   cairo_set_source_rgb(cr, .06, .08, .11);
-   cairo_paint(cr);
+   const gboolean gpu=p->dimension==1 && p->flow==0 &&
+      waterfall_gpu_active(widget);
+   if(!gpu) {
+      cairo_set_source_rgb(cr, .06, .08, .11);
+      cairo_paint(cr);
+   }
 
    if (!p->rf_enabled || !p->count || g_get_monotonic_time() - p->received_at > 3000000) {
       if (p->rf_enabled) {
@@ -2483,7 +2548,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    rf_view_bounds(p, latest, &view_low, &view_high);
    spectrum_geometry_begin(cr, &g);
    if(p->dimension==1) {
-      rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
+      if(!gpu)rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
    } else {
    /* Build one tightly packed ARGB32 image; avoid thousands of Cairo state changes/fills on the audio client's GTK main thread. */
    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, RR_BRIDGE_SPECTRUM_BINS, depth);
@@ -2653,7 +2718,7 @@ static void rf_gain_changed(GtkRange *range, gpointer data) {
    rf_strip_t *p = data;
    p->display_gain_db = gtk_range_get_value(range);
    waterfall_gain_save(p->gain_setting_key, p->display_gain_db);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Only copied, immutable bridge fields may be read by GTK. */
@@ -2720,8 +2785,8 @@ static void rf_caps_changed(const char *event, const void *data, size_t len, rrc
          p->recenter_at = 0;
          unsigned native = CLAMP(p->zoom, min_zoom, max_zoom);
          rf_request(p, p->rf_enabled, native, tuned.frequency_hz);
-         gtk_widget_queue_draw(p->drawing);
-         if (p->fullscreen_drawing) gtk_widget_queue_draw(p->fullscreen_drawing);
+         waterfall_gpu_queue(p->drawing);
+         if (p->fullscreen_drawing) waterfall_gpu_queue(p->fullscreen_drawing);
       }
       p->last_confirmed_hz = tuned.frequency_hz;
    } else {
@@ -2771,10 +2836,10 @@ static void rf_toggle(GtkToggleButton *button, gpointer data) {
       p->count = 0;
       p->head = 0;
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -2803,10 +2868,10 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
       p->preferred_zoom = CLAMP(p->preferred_zoom + delta * .20, 0., 6.);
       rf_zoom_setting_save(p);
       p->pan_hz = 0;
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
 
       if (p->fullscreen_drawing) {
-         gtk_widget_queue_draw(p->fullscreen_drawing);
+         waterfall_gpu_queue(p->fullscreen_drawing);
       }
 
       return TRUE;
@@ -2838,10 +2903,10 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
    if (native_changed || fraction == 0) {
       p->pan_hz = 0;
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 
    return TRUE;
@@ -2941,10 +3006,10 @@ static void rf_zoom_activate(GtkCheckMenuItem *item, gpointer data) {
    }
    p->pan_hz = 0;
    rf_zoom_setting_save(p);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -2963,7 +3028,7 @@ static void rf_fullscreen_toggle(rf_strip_t *p) {
    p->fullscreen_drawing = drawing;
    gtk_widget_add_events(drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_POINTER_MOTION_MASK |
                                      GDK_LEAVE_NOTIFY_MASK);
-   gtk_container_add(GTK_CONTAINER(window), drawing);
+   gtk_container_add(GTK_CONTAINER(window), waterfall_gpu_surface(drawing,p,TRUE));
    g_signal_connect(window, "destroy", G_CALLBACK(rf_fullscreen_closed), p);
    g_signal_connect(window, "key-press-event", G_CALLBACK(spectrum_fullscreen_key), NULL);
    g_signal_connect(drawing, "draw", G_CALLBACK(rf_draw), p);
@@ -3147,9 +3212,9 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
           fabs(before - (p->zoom + p->zoom_fraction)) > 0.00001)
          p->preferred_zoom = p->zoom + p->zoom_fraction;
       rf_zoom_setting_save(p);
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
       if (p->fullscreen_drawing) {
-         gtk_widget_queue_draw(p->fullscreen_drawing);
+         waterfall_gpu_queue(p->fullscreen_drawing);
       }
       return TRUE;
    }
@@ -3297,7 +3362,7 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    gtk_widget_set_tooltip_text(
       drawing,
       "RF waterfall: click to tune, drag to pan, double-click to zoom in, Shift+double-click to zoom out, Ctrl+double-click fullscreen; Escape restores");
-   gtk_container_add(GTK_CONTAINER(overlay), drawing);
+   gtk_container_add(GTK_CONTAINER(overlay), waterfall_gpu_surface(drawing,p,TRUE));
    p->vfo_select = gtk_combo_box_text_new();
    spectrum_selector_fade(p->vfo_select);
    gtk_widget_set_tooltip_text(p->vfo_select, "Follow the active receiver or pin an RF-capable VFO");
@@ -3479,8 +3544,8 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       rf->zoom_initialized = false;
       rf_refresh_selector(rf);
       rf_caps_changed(NULL, NULL, 0, NULL, rf);
-      gtk_widget_queue_draw(rf->drawing);
-      if (rf->fullscreen_drawing) gtk_widget_queue_draw(rf->fullscreen_drawing);
+      waterfall_gpu_queue(rf->drawing);
+      if (rf->fullscreen_drawing) waterfall_gpu_queue(rf->fullscreen_drawing);
    }
 }
 void rr_gtk_spectrum_refresh_group(GtkWidget *view) {
