@@ -10748,9 +10748,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
        * identity: user labels remain a separate optional annotation. */
       /* Routing a mono PCM source to both mixer lanes duplicates that mono
        * lane; it does not turn the network codec into stereo. */
-      const char *route = n->route == 'L' ? "L" :
+      /* SDR route metadata is now the Boolean MUTE status, not a
+       * hidden mixer subscription. Actual fanout is shown by graph wires. */
+      const char *route = audio_local_sdr_source_id(n->id) ?
+                          (n->route == 'M' ? "Muted" : "Graph PCM") :
+                          n->route == 'L' ? "L" :
                           n->route == 'R' ? "R" :
-                          n->route == 'M' && g_str_has_prefix(n->id, "local.sdr.") ? "Patchbay output" :
                           n->route == 'M' ? "Muted" :
                           n->channels == 1 ? "Mono -> L/R" : "Stereo";
       char input[20], output[20];
@@ -21436,6 +21439,68 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
        strcmp(node->id, "decoder.rx") &&
        !audio_local_sdr_source_id(node->id) &&
        !routing_switch_outlet_rate(node->id)) {
+      return;
+   }
+   if (audio_local_sdr_source_id(node->id)) {
+      /* The PCM wire set is the only saved SDR routing state. Edit its
+       * explicit mixer edge instead of reading/writing node->route (MUTE). */
+      const unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+      const unsigned rate = node->downstream_rate_hz ?
+                            node->downstream_rate_hz : node->rate_hz;
+      const char *bus = rate > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
+      /* Reuse the connected destination when editing an offline wire. */
+      for (guint i=0;i<graph_snapshot->link_count;i++) {
+         const rr_ag_view_link_t *edge=&graph_snapshot->links[i];
+         if (edge->src!=source || edge->kind!=RR_AG_NORMAL ||
+             edge->dst>=graph_snapshot->node_count) continue;
+         const char *existing=graph_snapshot->nodes[edge->dst].id;
+         if (!strcmp(existing,"local.mix.rx.lq") ||
+             !strcmp(existing,"local.mix.rx.hq")) {
+            bus=existing;
+            break;
+         }
+      }
+      guint dst=graph_snapshot->node_count;
+      for (guint i=0;i<graph_snapshot->node_count;i++) {
+         if (!strcmp(graph_snapshot->nodes[i].id,bus)) {
+            dst=i;
+            break;
+         }
+      }
+      if (dst==graph_snapshot->node_count) return;
+      const unsigned old_mask=routing_source_bus_mask(node->id,bus);
+      const unsigned mask=connect ? old_mask|bit : old_mask&~bit;
+      if (mask==old_mask) return;
+      /* Remove old graph edges and their saved intents, never other
+       * consumers (LV2, resamplers, waterfalls, modems, etc.). */
+      for (guint i=0;i<graph_snapshot->link_count;) {
+         rr_ag_view_link_t *edge=&graph_snapshot->links[i];
+         if (edge->src==source && edge->dst==dst &&
+             edge->kind==RR_AG_NORMAL) {
+            routing_intent_remove(graph_snapshot,edge);
+            memmove(edge,edge+1,
+                    (graph_snapshot->link_count-i-1)*sizeof(*edge));
+            graph_snapshot->link_count--;
+         } else i++;
+      }
+      if (mask && graph_snapshot->link_count<RR_AUDIO_GRAPH_MAX_LINKS) {
+         rr_ag_view_link_t *edge=
+             &graph_snapshot->links[graph_snapshot->link_count++];
+         *edge=(rr_ag_view_link_t){.src=source,.dst=dst,
+             .kind=RR_AG_NORMAL,.channels=mask,
+             .src_channels=mask,.dst_channels=mask};
+         routing_intent_add(graph_snapshot,edge);
+      }
+      routing_blueprint_save(graph_snapshot);
+      /* The engine mixer is an executor for this graph edge; it does not
+       * own or persist an independent SDR route preference. */
+      if (!routing_offline_source(source)) {
+         audio_request_rx_stream_route(node->id,
+             mask==RR_AG_CHANNEL_STEREO ? 'S' :
+             mask==RR_AG_CHANNEL_LEFT ? 'L' :
+             mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'M');
+      }
+      graph_canvas_update_size();
       return;
    }
    if (routing_offline_source(source)) {
