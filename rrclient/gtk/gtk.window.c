@@ -52,7 +52,14 @@ extern GtkWidget *main_window, *main_notebook, *rr_main_toolbar, *status_tab, *l
  * diagnostics dialog. The renderer functions report to the normal Log tab. */
 static void rr_debug_gl_stats_activate(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
-   rr_gtk_waterfall_gl_stats();
+   char *report=rr_gtk_waterfall_gl_stats();
+   GtkWidget *dialog=gtk_message_dialog_new(GTK_WINDOW(main_window),
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"OpenGL waterfall statistics");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),"%s",report);
+   g_signal_connect(dialog,"response",G_CALLBACK(gtk_widget_destroy),NULL);
+   gtk_widget_show(dialog);
+   g_free(report);
 }
 static void rr_debug_gl_reinit_activate(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
