@@ -803,7 +803,7 @@ static unsigned main_panel_category(const char *id) {
 }
 /* The four-square window manager is a persistent popover. Its controls
  * stay interactive until Escape, outside-click or notebook switch. */
-typedef void (*MainPanelAction)(GtkMenuItem *, gpointer);
+typedef void (*MainPanelAction)(GtkButton *, gpointer);
 static GtkWidget *main_panels_popover;
 static GtkWidget *main_panel_popover_button(GtkWidget *parent,const char *label,
       MainPanelAction callback,const char *id,const char *location) {
@@ -817,14 +817,14 @@ static GtkWidget *main_panel_popover_button(GtkWidget *parent,const char *label,
    gtk_box_pack_start(GTK_BOX(parent),item,FALSE,FALSE,0);
    return item;
 }
-static void main_panel_visibility(GtkMenuItem *item, gpointer unused) {
+static void main_panel_visibility(GtkButton *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (id) {
       rr_floating_panel_set_visible_named(id, FALSE);
    }
 }
-static void main_panel_reveal(GtkMenuItem *item, gpointer unused) {
+static void main_panel_reveal(GtkButton *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (id) {
@@ -839,13 +839,13 @@ static void main_panel_view_visibility(GtkToggleButton *item, gpointer unused) {
       rr_floating_panel_set_visible_in_page(id,
          gtk_toggle_button_get_active(item),origin);
 }
-static void main_panel_stacking(GtkMenuItem *item,gpointer unused) {
+static void main_panel_stacking(GtkButton *item,gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"rr-panel-id");
    const char *action=g_object_get_data(G_OBJECT(item),"rr-panel-stack-action");
    if(id && action) rr_floating_panel_stack_named(id,action);
 }
-static void main_panel_move(GtkMenuItem *item, gpointer unused) {
+static void main_panel_move(GtkButton *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    const char *where = g_object_get_data(G_OBJECT(item), "rr-panel-location");
@@ -861,7 +861,7 @@ void gtk_resource_meter_present(void) {
 }
 #endif
 
-static void main_panel_open_tool(GtkMenuItem *item, gpointer unused) {
+static void main_panel_open_tool(GtkButton *item, gpointer unused) {
    (void)unused;
    const char *action = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (!action) {
@@ -980,7 +980,7 @@ static void main_panel_bulk_selection_changed(GtkToggleButton *button,
       g_free(text);
    }
 }
-static void main_panel_bulk_open(GtkMenuItem *item,gpointer unused) {
+static void main_panel_bulk_open(GtkButton *item,gpointer unused) {
    (void)unused;
    /* The chooser is a separate modal surface; dismiss its parent popover. */
    if(main_panels_popover)
