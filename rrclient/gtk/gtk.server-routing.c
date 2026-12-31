@@ -9642,61 +9642,78 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    gtk_grid_attach(GTK_GRID(grid),self,1,2,1,1);
    const gboolean paired=!strcmp(node->plugin_id,
       RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
-   rr_remote_audio_profile_t profile={0};
-   if(paired)(void)rr_remote_audio_profile_from_trunk(node,&profile);
-   GtkWidget *codec=NULL,*rate=NULL,*channels=NULL;
+   rr_remote_audio_config_t audio_config={0};
+   if(paired)(void)rr_remote_audio_config_from_trunk(node,&audio_config);
+   GtkWidget *codecs[2]={NULL,NULL},*rates[2]={NULL,NULL},
+             *channels[2]={NULL,NULL};
    if(paired) {
-      codec=gtk_combo_box_text_new();
-      for(unsigned i=RR_REMOTE_AUDIO_OFF;i<=RR_REMOTE_AUDIO_PCM_HQ;i++) {
-         const char *id=rr_remote_audio_codec_name((rr_remote_audio_codec_t)i);
-         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(codec),id,id);
+      const rr_remote_audio_profile_t *profiles[]={&audio_config.lq,&audio_config.hq};
+      const char *lane_names[]={"LQ","HQ"};
+      for(guint lane=0;lane<2;lane++) {
+         const gboolean hq=lane==1u;
+         const guint row=3u+lane*3u;
+         codecs[lane]=gtk_combo_box_text_new();
+         const rr_remote_audio_codec_t allowed_lq[]={
+            RR_REMOTE_AUDIO_OFF,RR_REMOTE_AUDIO_OPUS,RR_REMOTE_AUDIO_G722,
+            RR_REMOTE_AUDIO_FLAC,RR_REMOTE_AUDIO_PCM_LQ
+         };
+         const rr_remote_audio_codec_t allowed_hq[]={
+            RR_REMOTE_AUDIO_OFF,RR_REMOTE_AUDIO_OPUS,RR_REMOTE_AUDIO_PCM_HQ
+         };
+         const rr_remote_audio_codec_t *allowed=hq?allowed_hq:allowed_lq;
+         const guint allowed_count=hq?G_N_ELEMENTS(allowed_hq):
+                                       G_N_ELEMENTS(allowed_lq);
+         for(guint i=0;i<allowed_count;i++) {
+            const char *id=rr_remote_audio_codec_name(allowed[i]);
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(codecs[lane]),id,id);
+         }
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(codecs[lane]),
+            rr_remote_audio_codec_name(profiles[lane]->codec));
+         rates[lane]=gtk_combo_box_text_new();
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"0","OFF");
+         if(hq) {
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"44100","44.1 kHz");
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"48000","48 kHz");
+         } else
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rates[lane]),"16000","16 kHz");
+         channels[lane]=gtk_combo_box_text_new();
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels[lane]),"0","OFF");
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels[lane]),"1","Mono");
+         if(hq)gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels[lane]),"2","Stereo");
+         char selected[16];
+         g_snprintf(selected,sizeof(selected),"%u",profiles[lane]->rate_hz);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(rates[lane]),selected);
+         g_snprintf(selected,sizeof(selected),"%u",profiles[lane]->channels);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(channels[lane]),selected);
+         g_object_set_data(G_OBJECT(codecs[lane]),"message-rate",rates[lane]);
+         g_object_set_data(G_OBJECT(codecs[lane]),"message-channels",channels[lane]);
+         g_object_set_data(G_OBJECT(codecs[lane]),"message-hq",GINT_TO_POINTER(hq));
+         g_signal_connect(codecs[lane],"changed",
+                          G_CALLBACK(audio_message_codec_changed),NULL);
+         gchar *label=g_strdup_printf("%s codec",lane_names[lane]);
+         gtk_grid_attach(GTK_GRID(grid),gtk_label_new(label),0,(gint)row,1,1);
+         g_free(label);
+         gtk_grid_attach(GTK_GRID(grid),codecs[lane],1,(gint)row,1,1);
+         label=g_strdup_printf("%s sample rate",lane_names[lane]);
+         gtk_grid_attach(GTK_GRID(grid),gtk_label_new(label),0,(gint)row+1,1,1);
+         g_free(label);
+         gtk_grid_attach(GTK_GRID(grid),rates[lane],1,(gint)row+1,1,1);
+         label=g_strdup_printf("%s channels",lane_names[lane]);
+         gtk_grid_attach(GTK_GRID(grid),gtk_label_new(label),0,(gint)row+2,1,1);
+         g_free(label);
+         gtk_grid_attach(GTK_GRID(grid),channels[lane],1,(gint)row+2,1,1);
       }
-      gtk_combo_box_set_active(GTK_COMBO_BOX(codec),(gint)profile.codec);
-      rate=gtk_combo_box_text_new();
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"0","N/A");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"16000","16 kHz (LQ)");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"44100","44.1 kHz (HQ)");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"48000","48 kHz (HQ)");
-      char selected[16];
-      g_snprintf(selected,sizeof(selected),"%u",profile.rate_hz);
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate),selected);
-      channels=gtk_combo_box_text_new();
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"0","N/A");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"1","Mono");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"2","Stereo");
-      g_snprintf(selected,sizeof(selected),"%u",profile.channels);
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(channels),selected);
-      g_object_set_data(G_OBJECT(codec),"message-rate",rate);
-      g_object_set_data(G_OBJECT(codec),"message-channels",channels);
-      g_signal_connect(codec,"changed",
-                       G_CALLBACK(audio_message_codec_changed),NULL);
-      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio codec"),0,3,1,1);
-      gtk_widget_set_tooltip_text(codec,
-         "Codec negotiated for the separate audio transport. Off disables audio, "
-         "but leaves MESSAGE event routing available.");
-      gtk_widget_set_tooltip_text(rate,
-         "Audio sampling clock: 16 kHz for low-quality voice; 44.1 or 48 kHz "
-         "for high-quality audio. Must agree with the chosen codec.");
-      gtk_widget_set_tooltip_text(channels,
-         "One channel for mono, two for independent left/right stereo. "
-         "Stereo costs more bandwidth.");
-      gtk_grid_attach(GTK_GRID(grid),codec,1,3,1,1);
-      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio sample rate"),0,4,1,1);
-      gtk_grid_attach(GTK_GRID(grid),rate,1,4,1,1);
-      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio channels"),0,5,1,1);
-      gtk_grid_attach(GTK_GRID(grid),channels,1,5,1,1);
       GtkWidget *help=gtk_label_new(
-         "Compressed: Opus (16 kHz mono, 48 kHz mono/stereo), "
-         "G.722 and FLAC (16 kHz mono). PCM: 16 kHz mono or "
-         "44.1/48 kHz mono/stereo. Audio uses a separately negotiated "
-         "media transport, never MESSAGE payloads. Saving a profile "
-         "does not launch fwdsp or establish a media stream.");
+         "LQ is independent 16 kHz mono. HQ is independent 44.1/48 kHz mono/stereo. "
+         "Either lane may be OFF. Compressed: Opus (LQ or 48 kHz HQ), "
+         "G.722/FLAC (LQ). PCM uses separate raw bandwidth in each direction. "
+         "Saving profiles does not launch workers or establish media streams.");
       gtk_label_set_line_wrap(GTK_LABEL(help),TRUE);
       gtk_label_set_line_wrap_mode(GTK_LABEL(help),PANGO_WRAP_WORD_CHAR);
       gtk_label_set_max_width_chars(GTK_LABEL(help),48);
       gtk_widget_set_halign(help,GTK_ALIGN_START);
       gtk_widget_set_hexpand(help,FALSE);
-      gtk_grid_attach(GTK_GRID(grid),help,0,6,2,1);
+      gtk_grid_attach(GTK_GRID(grid),help,0,9,2,1);
    }
    GtkWidget *secure_messages=gtk_check_button_new_with_label(
       "Secure messages (signed + end-to-end encrypted)");
@@ -9705,7 +9722,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       "Encrypt MESSAGE/RPC payloads to the selected server's verified "
       "X25519 key. If encryption cannot be established, refuse delivery; "
       "this does not encrypt the separate PCM transport.");
-   gtk_grid_attach(GTK_GRID(grid),secure_messages,0,paired?7:3,2,1);
+   gtk_grid_attach(GTK_GRID(grid),secure_messages,0,paired?10:3,2,1);
    GtkWidget *note=gtk_label_new(
       "Pairing requires an authorized editor on BOTH hosts. "
       "On the other rrserver, open Remote Routing, acquire its graph edit "
@@ -9720,7 +9737,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    gtk_label_set_max_width_chars(GTK_LABEL(note),48);
    gtk_widget_set_halign(note,GTK_ALIGN_START);
    gtk_widget_set_hexpand(note,FALSE);
-   gtk_grid_attach(GTK_GRID(grid),note,0,paired?8:4,2,1);
+   gtk_grid_attach(GTK_GRID(grid),note,0,paired?11:4,2,1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
                       grid,TRUE,TRUE,0);
    gtk_widget_show_all(grid);
