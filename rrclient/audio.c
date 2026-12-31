@@ -5515,6 +5515,109 @@ static char audio_graph_monitor_route(const char *source, unsigned rate) {
           mask==RR_AG_CHANNEL_LEFT ? 'L' :
           mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'M';
 }
+/* Shared graph-edit API for GTK/TUI/headless callers. Its persistent
+ * record is a typed PCM cable, not a per-source listening route. Mutate
+ * only this source/bus pair; retain all unrelated graph wire intents. */
+bool audio_graph_monitor_wire_set(const char *source, const char *bus,
+                                  unsigned mask) {
+   if (!source || !*source || strlen(source)>=64 || !bus ||
+       (strcmp(bus,"local.mix.rx.lq") && strcmp(bus,"local.mix.rx.hq")) ||
+       (mask & ~RR_AG_CHANNEL_STEREO)) return false;
+   if (!audio_local_sdr_source_id(source) &&
+       !(g_str_has_prefix(source,"room.audio.") &&
+         g_str_has_suffix(source,".rx"))) return false;
+   char *saved=rrclient_database_setting_get(AUDIO_GRAPH_TOPOLOGY_KEY);
+   GKeyFile *file=g_key_file_new();
+   if (saved && *saved && strlen(saved)<=512*1024 &&
+       !g_key_file_load_from_data(file,saved,-1,G_KEY_FILE_NONE,NULL)) {
+      g_key_file_unref(file);
+      g_free(saved);
+      return false; /* Never overwrite a malformed existing graph. */
+   }
+   g_free(saved);
+   int old_count=g_key_file_get_integer(file,"intents","count",NULL);
+   if (old_count<0 || old_count>RR_AUDIO_GRAPH_MAX_LINKS) {
+      /* New graph without intents starts empty; a pre-intent blueprint
+       * needs explicit upgrade by the editor, not silent replacement. */
+      if (g_key_file_has_group(file,"intents") ||
+          g_key_file_has_group(file,"graph")) {
+         g_key_file_unref(file);
+         return false;
+      }
+      old_count=0;
+   }
+   int kept=0;
+   for (int i=0;i<old_count;i++) {
+      char section[32];
+      g_snprintf(section,sizeof(section),"intent.%d",i);
+      char *from=g_key_file_get_string(file,section,"from",NULL);
+      char *to=g_key_file_get_string(file,section,"to",NULL);
+      const gboolean match=from && to && !strcmp(from,source) &&
+                             !strcmp(to,bus) &&
+          g_key_file_get_integer(file,section,"kind",NULL)==RR_AG_NORMAL;
+      g_free(from);
+      g_free(to);
+      if (match) {
+         g_key_file_remove_group(file,section,NULL);
+         continue;
+      }
+      if (kept!=i) {
+         char next[32];
+         g_snprintf(next,sizeof(next),"intent.%d",kept);
+         gsize size=0;
+         gchar **keys=g_key_file_get_keys(file,section,&size,NULL);
+         if (keys) {
+            for (gsize j=0;j<size;j++) {
+               char *value=g_key_file_get_value(file,section,keys[j],NULL);
+               if (value) {
+                  g_key_file_set_value(file,next,keys[j],value);
+                  g_free(value);
+               }
+            }
+            g_strfreev(keys);
+         }
+         g_key_file_remove_group(file,section,NULL);
+      }
+      kept++;
+   }
+   if (mask) {
+      if (kept>=RR_AUDIO_GRAPH_MAX_LINKS) {
+         g_key_file_unref(file);
+         return false;
+      }
+      char section[32];
+      g_snprintf(section,sizeof(section),"intent.%d",kept++);
+      char *id=g_uuid_string_random();
+      g_key_file_set_string(file,section,"id",id);
+      g_free(id);
+      g_key_file_set_string(file,section,"from",source);
+      g_key_file_set_string(file,section,"to",bus);
+      g_key_file_set_integer(file,section,"kind",RR_AG_NORMAL);
+      g_key_file_set_integer(file,section,"src_channels",mask);
+      g_key_file_set_integer(file,section,"dst_channels",mask);
+      g_key_file_set_integer(file,section,"control_pin",0);
+      g_key_file_set_integer(file,section,"source_port",0);
+      g_key_file_set_integer(file,section,"destination_port",0);
+      g_key_file_set_integer(file,section,"signal_type",RR_SIGNAL_PCM);
+   }
+   g_key_file_set_integer(file,"intents","count",kept);
+   char *encoded=g_key_file_to_data(file,NULL,NULL);
+   const bool stored=encoded &&
+       rrclient_database_setting_set(AUDIO_GRAPH_TOPOLOGY_KEY,encoded);
+   g_free(encoded);
+   g_key_file_unref(file);
+   if (!stored) return false;
+   rr_audio_engine_t *owner=audio_stream_engine(source);
+   if (owner) {
+      const unsigned rate=rr_audio_engine_sample_rate(owner);
+      if ((rate>16000) == (!strcmp(bus,"local.mix.rx.hq"))) {
+         const char route=audio_graph_monitor_route(source,rate);
+         (void)rr_audio_engine_route(owner,source,route);
+      }
+   }
+   event_emit("client.audio.route.changed",NULL,NULL);
+   return true;
+}
 static char audio_room_transport_graph_route(const char *uuid, unsigned rate) {
    if (!uuid || !*uuid || strlen(uuid)>36) return 'M';
    char id[64];
