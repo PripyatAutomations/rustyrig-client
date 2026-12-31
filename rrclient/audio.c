@@ -10402,7 +10402,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                if (rr_audio_utility_get(bank, &state) && state.kind == 'Z') {
                   g_snprintf(node->rig, sizeof(node->rig),
                              "Audio Switch %u · OUT %u", bank, output);
-                  node->rate_hz = node->downstream_rate_hz = state.rate_hz;
+                  /* AUTO AF is a native-clock passive sink. The utility's
+                * 16k startup placeholder must not become a graph rate. */
+               node->rate_hz=state.kind==RR_UTILITY_AF_VIEW && state.rate_auto ?
+                  0u : state.rate_hz;
+               node->downstream_rate_hz=node->rate_hz;
                   node->channels = 1;
                   node->sample_format = RR_PCM_S16LE;
                   node->pcm_output = TRUE;
@@ -11181,6 +11185,20 @@ static void audio_af_spectrum_request(const rr_event_message_t *message, void *u
           rr_audio_utility_get(slot, &view) && view.kind == RR_UTILITY_AF_VIEW &&
           view.source_a[0]) {
          result.ready = rr_af_spectrum_read_rate(req.stream, result.bins, &result.fft_rate_hz);
+         /* A wired passive tap can remain blank if no packets arrive or
+          * its FFT history never completes. Report the observed sample
+          * rate without blocking the PCM callback or spamming the log. */
+         static gint64 af_not_ready_log_us[RR_AUDIO_UTILITY_MAX+1];
+         const gint64 now_us=g_get_monotonic_time();
+         if (!result.ready && slot<=RR_AUDIO_UTILITY_MAX &&
+             now_us-af_not_ready_log_us[slot]>15*G_USEC_PER_SEC) {
+            af_not_ready_log_us[slot]=now_us;
+            Log(LOG_WARN,"audio.af",
+                "AF Waterfall %u FFT not ready: mode=%s configured=%u Hz observed=%u Hz L=%s R=%s; check audio.graph.rate",
+                slot,view.rate_auto?"AUTO":"fixed",view.rate_hz,
+                result.fft_rate_hz,view.source_a,
+                view.source_b[0]?view.source_b:"(unwired)");
+         }
          if (result.ready && view.source_b[0]) {
             char right_id[80];
             unsigned right_rate = 0;
