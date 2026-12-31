@@ -47,6 +47,9 @@ static gboolean rr_wf_gl_init(GtkGLArea *area,rr_wf_gl_state_t *state) {
       strstr(renderer,"softpipe") || strstr(renderer,"Software Rasterizer") ||
       strstr(renderer,"swrast")) {
       state->failed=TRUE;
+      Log(LOG_WARN,"gtk.waterfall",
+          "Waterfalls: CPU/Cairo fallback (OpenGL renderer %s is not accelerated)",
+          renderer?renderer:"unknown");
       return FALSE;
    }
    const char *vert=
@@ -73,11 +76,13 @@ static gboolean rr_wf_gl_init(GtkGLArea *area,rr_wf_gl_state_t *state) {
    glGenBuffers(1,&state->vbo);
    if(!state->vao || !state->vbo)goto failure;
    state->ready=TRUE;
-   g_message("AF/RF waterfall: OpenGL 3.2 enabled (%s)",renderer);
+   Log(LOG_INFO,"gtk.waterfall",
+       "Waterfalls: GPU/OpenGL 3.2 active (%s)",renderer);
    return TRUE;
 failure:
    state->failed=TRUE;
-   g_warning("AF/RF waterfall: GPU unavailable, using Cairo");
+   Log(LOG_WARN,"gtk.waterfall",
+       "Waterfalls: CPU/Cairo fallback (OpenGL shader or buffer initialization failed)");
    return FALSE;
 }
 static void rr_wf_gl_release(GtkWidget *widget,gpointer unused) {
