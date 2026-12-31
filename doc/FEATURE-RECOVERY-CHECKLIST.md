@@ -655,3 +655,14 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   This removes the GLib `g_message()`/`g_warning()` entries seen in the console
   and makes these events filterable with the normal subsystem logger.
   Commits: `75215c51`, `e732f2c1`. **No builds/tests/CI run.**
+
+- **PB-04 / strict independent cable-aisle separation (Dec 31; IMPLEMENTED / VERIFY):**
+  `librustyaxe` `631f0543` reserves an 8px clearance around each previously routed
+  independent cable segment and feeds those reservations into the obstacle
+  maze. This enforces at least 16px centerline spacing for unrelated nets;
+  same-source fan-out and same-input fan-in remain eligible for intentional
+  shared stems/terminal splices, which the renderer marks explicitly.
+  `librustyaxe` `cc6c1928` adds a regression with independent crossing routes and
+  asserts that the second route clears the first route's full cable corridor.
+  **No builds/tests/CI run.** Verify trunk L/R outputs, overlapping reverse
+  routes, crowded graphs, and route behavior after changing edge enumeration.
