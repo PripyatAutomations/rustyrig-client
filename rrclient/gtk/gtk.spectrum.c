@@ -2717,6 +2717,7 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
    rr_wf_gl_scene_t scene={0};
    scene.source=&source;
    scene.plot_height=geom.plot_height;
+   scene.row_pitch_px=WATERFALL_3D_ROW_PX;
    if(is_rf) {
       rf_strip_t *p=owner;
       if(p->dimension!=1 || p->flow!=0 || !p->rf_enabled ||
