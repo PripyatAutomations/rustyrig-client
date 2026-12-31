@@ -658,6 +658,23 @@ static double af_sample_db(const float *bins,double index) {
    const double part=index-first;
    return bins[first]*(1.-part)+bins[second]*part;
 }
+
+/* A subpixel signal must survive when several source FFT bins share one
+ * display column. Interpolate only while magnified; when compressed, use
+ * the strongest real bin intersecting the pixel footprint. No synthetic
+ * frequency resolution or extra audio-side DSP is introduced. */
+static double af_pixel_db(const float *bins,double center,double half_span) {
+   if(half_span<=.5)
+      return af_sample_db(bins,center);
+   const unsigned first=(unsigned)CLAMP(ceil(center-half_span),0.,RR_AF_BINS-1.);
+   const unsigned last=(unsigned)CLAMP(floor(center+half_span),0.,RR_AF_BINS-1.);
+   if(first>last)
+      return af_sample_db(bins,center);
+   double peak=bins[first];
+   for(unsigned i=first+1;i<=last;i++)
+      peak=MAX(peak,bins[i]);
+   return peak;
+}
 static double af_hz_to_x(const spectrum_panel_t *p, unsigned hz, int width) {
    double low, high;
    af_view_bounds(p, &low, &high);
@@ -891,10 +908,12 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
        * It retains narrow peaks, gives lower-level signals continuity,
        * and avoids the comb-shaped outline when the viewer is scaled. */
       const double bottom=trace_height-1.;
+      const double trace_bin_half_span=fabs(af_fractional_bin(p,1.,width)-
+                                           af_fractional_bin(p,0.,width))*.5;
       cairo_move_to(cr,0.,bottom);
       for(int x=0;x<width;x++) {
          const double index=af_fractional_bin(p,x+.5,width);
-         const double strength=level(af_sample_db(p->current,index),
+         const double strength=level(af_pixel_db(p->current,index,trace_bin_half_span),
                                      p->display_gain_db);
          const double y=trace_height-3.-strength*(trace_height-6.);
          cairo_line_to(cr,x,y);
@@ -926,6 +945,9 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
             0:p->palette_index;
          /* Frequency mapping is stable for an entire redraw. */
          double *indices=g_new(double,raster_width);
+         const double waterfall_bin_half_span=
+            fabs(af_fractional_bin(p,1.,raster_width)-
+                 af_fractional_bin(p,0.,raster_width))*.5;
          for(int x=0;x<raster_width;x++)
             indices[x]=af_fractional_bin(p,x+.5,raster_width);
          for(int y=0;y<available;y++) {
@@ -950,16 +972,16 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
                   continue;
                }
                const double index=indices[x];
-               double db=af_sample_db(now,index);
+               double db=af_pixel_db(now,index,waterfall_bin_half_span);
                if(before)db=db*(1.-blend)+
-                  af_sample_db(before,index)*blend;
+                  af_pixel_db(before,index,waterfall_bin_half_span)*blend;
                double normalized=level(db,p->display_gain_db);
                if(p->stereo) {
-                  double l=af_sample_db(left,index);
-                  double r=af_sample_db(right,index);
+                  double l=af_pixel_db(left,index,waterfall_bin_half_span);
+                  double r=af_pixel_db(right,index,waterfall_bin_half_span);
                   if(old_left && old_right) {
-                     l=l*(1.-blend)+af_sample_db(old_left,index)*blend;
-                     r=r*(1.-blend)+af_sample_db(old_right,index)*blend;
+                     l=l*(1.-blend)+af_pixel_db(old_left,index,waterfall_bin_half_span)*blend;
+                     r=r*(1.-blend)+af_pixel_db(old_right,index,waterfall_bin_half_span)*blend;
                   }
                   l=level(l,p->display_gain_db);
                   r=level(r,p->display_gain_db);
