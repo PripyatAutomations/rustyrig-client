@@ -30398,8 +30398,8 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(find_open,"clicked",
          G_CALLBACK(routing_find_block_clicked),NULL);
       gtk_box_pack_start(GTK_BOX(find_button),find_open,FALSE,FALSE,0);
+      /* GtkMenuButton supplies its own theme-aware dropdown arrow. */
       GtkWidget *find_more=gtk_menu_button_new();
-      gtk_button_set_image(GTK_BUTTON(find_more),rr_icon_new("chevron-down"));
       gtk_widget_set_tooltip_text(find_more,"Find options and next match (F3)");
       gtk_widget_set_size_request(find_more,24,-1);
       gtk_box_pack_start(GTK_BOX(find_button),find_more,FALSE,FALSE,0);
