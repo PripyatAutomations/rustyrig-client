@@ -6016,26 +6016,8 @@ static void rx_pcm_clear(rx_route_t *route) {
       if (engine) rr_audio_engine_reset_stream(engine, route->identity);
    }
 }
-struct room_route {
-   char *server, *room;
-   char output;
-   struct room_route *next;
-};
-static struct room_route *room_routes;
-/* A room's identity survives reconnects; client-rx-N stream IDs do not.
- * Hash normalized provider/room into a bounded SQLite setting key. */
-static char *audio_room_route_key(const char *server, const char *room) {
-   if (!server || !*server || !room || !*room || strlen(server) >= 128 || strlen(room) >= 128)
-      return NULL;
-   char *folded = g_ascii_strdown(room, -1);
-   char *identity = g_strdup_printf("%s\n%s", server, folded);
-   char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
-   char *key = g_strdup_printf("audio.graph.room-route.%s", hash);
-   g_free(hash);
-   g_free(identity);
-   g_free(folded);
-   return key;
-}
+/* Audio routes belong to stable room transport UUID graph edges.
+ * Server/room-name mixer preferences were a duplicate routing authority. */
 size_t audio_rx_streams(struct rrclient_rx_stream *streams, size_t capacity) {
    /* Re-evaluate selection when the focused connection changes. A room's
     * cables remain anchored to its UUID while its chosen decoder changes. */
@@ -6379,12 +6361,8 @@ bool audio_set_rx_stream_route(const char *id, char output) {
          audio_lv2_route_source(id, output);
 
          if (r->output != output) {
-            const char *profile = rrclient_connection_name(r->connection);
-            char *key = audio_room_route_key(profile, r->room);
-            const char choice[2] = {output, 0};
-            if (key && !rrclient_database_setting_set(key, choice))
-               Log(LOG_WARN, "audio.routing", "Unable to persist RX room route for %s", r->room);
-            g_free(key);
+            /* Connection-private decoder gate, not a persisted room route.
+             * Its logical UUID transport has its own graph wire state. */
             r->output = output;
             r->diag_muted_warned = false;
             rx_pcm_clear(r);
@@ -6415,78 +6393,23 @@ char audio_room_route(const char *server, const char *room) {
       }
    }
 
-   for (struct room_route *r = room_routes; r; r = r->next) {
-      if (server && room && !strcmp(r->server, server) && !strcasecmp(r->room, room)) {
-         return r->output;
-      }
-   }
-
-   char *key = audio_room_route_key(server, room);
-   char *saved = key ? rrclient_database_setting_get(key) : NULL;
-   g_free(key);
-   char output = saved && strlen(saved) == 1 && strchr("LRSM", saved[0])
-                 ? saved[0] : 'M';
-   g_free(saved);
-   return output;
+   /* An offline room has no executable route. Graph wire intents survive
+    * disconnection and are reactivated for its stable UUID. */
+   return 'M';
 }
 
 bool audio_set_room_route(const char *server, const char *room, char output) {
-   if (!server || !room || !*room || !output || !strchr("LRSM", output)) {
-      return false;
-   }
+   if (!server || !*server || !room || !*room ||
+       !output || !strchr("LRSM", output)) return false;
    for (rx_route_t *r = rx_routes; r; r = r->next) {
-      if (!g_ascii_strcasecmp(r->room, room) &&
-          !strcmp(rrclient_connection_name(r->connection), server))
+      const char *profile = rrclient_connection_name(r->connection);
+      if (profile && !strcmp(profile, server) &&
+          !g_ascii_strcasecmp(r->room, room))
          return audio_room_transport_set_route(r->uuid, output);
    }
-   char *key = audio_room_route_key(server, room);
-   const char value[2] = {output, 0};
-   const bool persisted = key && rrclient_database_setting_set(key, value);
-   g_free(key);
-   if (!persisted)
-      return false;
-   struct room_route *r = room_routes;
-   while (r && (strcmp(r->server, server) || strcasecmp(r->room, room))) {
-      r = r->next;
-   }
-
-   if (!r) {
-      r = calloc(1, sizeof(*r));
-
-      if (!r) {
-         return false;
-      }
-      r->server = strdup(server);
-      r->room = strdup(room);
-
-      if (!r->server || !r->room) {
-         free(r->server);
-         free(r->room);
-         free(r);
-
-         return false;
-      }
-      r->next = room_routes;
-      room_routes = r;
-   }
-   r->output = output;
-
-   for (rx_route_t *route = rx_routes; route; route = route->next) {
-      const char *profile = rrclient_connection_name(route->connection);
-
-      if (profile && !strcmp(profile, server) && !strcasecmp(route->room, room)) {
-         route->output = output;
-         rx_pcm_clear(route);
-
-         rr_audio_engine_t *owner = audio_stream_engine(route->identity);
-         if (owner) rr_audio_engine_route(owner, route->identity, output);
-         audio_lv2_route_source(route->identity, output);
-      }
-   }
-
-   event_emit("client.audio.route.changed", NULL, NULL);
-
-   return true;
+   /* Do not create an orphaned profile/room route preference. An offline
+    * endpoint is governed by its persisted UUID graph wire intents. */
+   return false;
 }
 
 /* Standalone Routing LV2 blocks. Each slot owns an independent fwdsp bidirectional worker; PCM is copied to a bounded queue so neither the network decode
@@ -12907,13 +12830,6 @@ void ws_audio_shutdown(void) {
    rx_sink_set_fd(-1);
    g_mutex_clear(&rx_sink_lock);
 
-   while (room_routes) {
-      struct room_route *next = room_routes->next;
-      free(room_routes->server);
-      free(room_routes->room);
-      free(room_routes);
-      room_routes = next;
-   }
    dcc_closed(NULL, NULL, NULL, NULL);
    while (rx_routes) {
       rx_route_t *route = rx_routes;
