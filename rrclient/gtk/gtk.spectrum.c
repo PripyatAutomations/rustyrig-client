@@ -56,6 +56,33 @@ static GtkWidget *waterfall_drawing_new(void) {
    g_signal_connect(drawing, "realize", G_CALLBACK(waterfall_content_cursor), NULL);
    return drawing;
 }
+/* A visible per-view indication of the renderer actually drawing the image,
+ * not merely whether libepoxy/OpenGL was compiled or a context was requested.
+ * The drawing owns a weak reference: the overlay owns and destroys the label. */
+static void waterfall_renderer_status(GtkWidget *drawing,const char *description) {
+   GtkWidget *label=g_object_get_data(G_OBJECT(drawing),"rr-wf-renderer-status");
+   if(!label || !description)return;
+   if(g_strcmp0(gtk_label_get_text(GTK_LABEL(label)),description)) {
+      gtk_label_set_text(GTK_LABEL(label),description);
+      gtk_widget_set_tooltip_text(label,description);
+      Log(LOG_INFO,"gtk.waterfall","Waterfall renderer: %s",description);
+   }
+}
+static GtkWidget *waterfall_renderer_overlay(GtkWidget *drawing,GtkWidget *contents) {
+   GtkWidget *surface=gtk_overlay_new();
+   gtk_container_add(GTK_CONTAINER(surface),contents);
+   GtkWidget *label=gtk_label_new("Renderer: probing...");
+   gtk_widget_set_halign(label,GTK_ALIGN_END);
+   gtk_widget_set_valign(label,GTK_ALIGN_START);
+   gtk_widget_set_margin_top(label,4);
+   gtk_widget_set_margin_end(label,6);
+   gtk_widget_set_opacity(label,.88);
+   gtk_style_context_add_class(gtk_widget_get_style_context(label),"dim-label");
+   gtk_overlay_add_overlay(GTK_OVERLAY(surface),label);
+   gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(surface),label,TRUE);
+   g_object_set_data(G_OBJECT(drawing),"rr-wf-renderer-status",label);
+   return surface;
+}
 #ifdef RR_WATERFALL_GPU_GL
 static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,gpointer unused);
 static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
@@ -67,7 +94,7 @@ static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean 
              "Waterfalls: CPU/Cairo rendering (RR_WATERFALL_SOFTWARE=1)");
          logged=TRUE;
       }
-      return drawing;
+      return waterfall_renderer_overlay(drawing,drawing);
    }
    GtkWidget *surface=gtk_overlay_new();
    GtkWidget *gpu=gtk_gl_area_new();
@@ -87,6 +114,16 @@ static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean 
    gtk_widget_set_halign(drawing,GTK_ALIGN_FILL);
    gtk_widget_set_valign(drawing,GTK_ALIGN_FILL);
    gtk_overlay_add_overlay(GTK_OVERLAY(surface),drawing);
+   GtkWidget *label=gtk_label_new("Renderer: probing GPU...");
+   gtk_widget_set_halign(label,GTK_ALIGN_END);
+   gtk_widget_set_valign(label,GTK_ALIGN_START);
+   gtk_widget_set_margin_top(label,4);
+   gtk_widget_set_margin_end(label,6);
+   gtk_widget_set_opacity(label,.88);
+   gtk_style_context_add_class(gtk_widget_get_style_context(label),"dim-label");
+   gtk_overlay_add_overlay(GTK_OVERLAY(surface),label);
+   gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(surface),label,TRUE);
+   g_object_set_data(G_OBJECT(drawing),"rr-wf-renderer-status",label);
    static gboolean gpu_candidate_logged=FALSE;
    if(!gpu_candidate_logged) {
       Log(LOG_INFO,"gtk.waterfall",
@@ -125,7 +162,7 @@ static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean 
           "Waterfalls: CPU/Cairo rendering (OpenGL not compiled in)");
       logged=TRUE;
    }
-   return drawing;
+   return waterfall_renderer_overlay(drawing,drawing);
 }
 static gboolean waterfall_gpu_active(GtkWidget *drawing) {
    (void)drawing;return FALSE;
@@ -1281,6 +1318,9 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    int mode = (int)p->style;
    const bool three_d=waterfall_perspective_enabled(p->dimension,
                                                      waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget);
+   waterfall_renderer_status(widget,gpu?"Renderer: GPU / OpenGL 3D":
+      three_d?"Renderer: CPU / Cairo 3D":
+      p->dimension==1?"Renderer: CPU / 2D fallback":"Renderer: CPU / Cairo 2D");
    bool bars = !three_d && (mode == 3 || mode == 4);
    bool trace = !three_d && (mode == 0 || mode == 1 || bars);
    bool waterfall = !three_d && (mode == 0 || mode == 2 || mode == 4);
@@ -2989,6 +3029,11 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    int w = g.width, h = g.height;
    const gboolean gpu=waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),
                       widget) && waterfall_gpu_active(widget);
+   const gboolean three_d=waterfall_perspective_enabled(p->dimension,
+      waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget);
+   waterfall_renderer_status(widget,gpu?"Renderer: GPU / OpenGL 3D":
+      three_d?"Renderer: CPU / Cairo 3D":
+      p->dimension==1?"Renderer: CPU / 2D fallback":"Renderer: CPU / Cairo 2D");
    if(!gpu) {
       cairo_set_source_rgb(cr, .06, .08, .11);
       cairo_paint(cr);
