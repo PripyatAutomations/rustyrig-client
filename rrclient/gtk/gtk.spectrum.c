@@ -2804,8 +2804,9 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
     * preference. The old path returned with !count and never marked the
     * renderer ready, leaving GPU-only 3D permanently stuck in 2D. */
    const gboolean was_ready=state && state->ready;
+   const gboolean was_failed=state && state->failed;
    if(!state || !rr_wf_gl_init(area,state)) {
-      if(drawing && state && state->failed && !was_ready)
+      if(drawing && state && state->failed && !was_failed)
          gtk_widget_queue_draw(drawing);
       return TRUE;
    }
