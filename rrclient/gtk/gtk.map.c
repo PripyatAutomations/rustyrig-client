@@ -11025,7 +11025,15 @@ static void map_hidden_layers_expanded(GObject *object,GParamSpec *spec,
 }
 static void map_layer_find_changed(GtkEditable *entry,gpointer user) {
    (void)entry;
-   map_layers_rebuild(user);
+   MapView *v=user;
+   map_layers_rebuild(v);
+   /* A rebuilt list must not retain the old scroll offset when its
+    * content changes size (for example after filtering). */
+   if(GTK_IS_SCROLLED_WINDOW(v->layers_scroll)) {
+      GtkAdjustment *adjust=gtk_scrolled_window_get_vadjustment(
+         GTK_SCROLLED_WINDOW(v->layers_scroll));
+      gtk_adjustment_set_value(adjust,gtk_adjustment_get_lower(adjust));
+   }
 }
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
@@ -11081,7 +11089,9 @@ static void map_layers_rebuild(MapView *v) {
       }
    for(guint position=0;position<MAP_LAYER_COUNT;position++) {
       const guint id=v->layer_order[position];
-      if(id==MAP_KP || id==MAP_XRAY || v->layer_hidden[id]!=(pass==1))continue;
+      /* Corrupt/old saved layout IDs must never index the layer arrays. */
+      if(id>=MAP_LAYER_COUNT || id==MAP_KP || id==MAP_XRAY ||
+         v->layer_hidden[id]!=(pass==1))continue;
       gchar *folded=g_utf8_casefold(map_layer_names[id],-1);
       gboolean found=!needle || !*needle || strstr(folded,needle)!=NULL;
       g_free(folded);
@@ -11993,6 +12003,12 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    gtk_box_pack_start(GTK_BOX(panel),scroll,TRUE,TRUE,0);
    map_layers_rebuild(v);
    gtk_widget_show_all(window);
+   /* A previously scrolled sidebar can retain a near-bottom adjustment
+    * through reconstruction, making only the final Planned section visible.
+    * Open it from the first actual layer every time. */
+   GtkAdjustment *adjust=gtk_scrolled_window_get_vadjustment(
+      GTK_SCROLLED_WINDOW(scroll));
+   gtk_adjustment_set_value(adjust,gtk_adjustment_get_lower(adjust));
    return window;
 }
 static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *event,
