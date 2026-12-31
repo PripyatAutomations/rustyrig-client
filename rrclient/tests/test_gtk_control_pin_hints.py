@@ -49,5 +49,6 @@ assert "routing_compact_parse_number(hstep, &item->hint_step)" in restore
 
 # Beep Buster sensitivity advertises 0..10 with a useful fine increment.
 assert "pins[i].bit == RR_UTILITY_SENSITIVITY ? .1" in audio
+assert '{RR_UTILITY_SENSITIVITY, "SENSITIVITY", RR_UTILITY_NUMBER, false, "", true, 0, 10}' in audio
 
 print("PASS: numeric controls inherit pin ranges and suggested steps without marking hints as overrides")
