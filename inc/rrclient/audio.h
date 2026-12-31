@@ -443,6 +443,9 @@ typedef struct {
    struct rrclient_rx_stream streams[];
 } rr_audio_stream_snapshot_t;
 
+/* Persist an explicit PCM source -> RX mixer wire in the shared graph.
+ * Used by terminal and headless clients; channel mask: 0, L=1, R=2, both=3. */
+bool audio_graph_monitor_wire_set(const char *source, const char *bus, unsigned mask);
 bool audio_set_rx_stream_route(const char *id, char output);
 /* Synchronize this connection's subscribed decoders without stopping muted ones. */
 void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t count);
