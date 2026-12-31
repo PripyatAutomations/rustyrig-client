@@ -749,30 +749,54 @@ static void wf_exaggeration_changed(GtkRange *range,gpointer user) {
    if(control->fullscreen && *control->fullscreen)
       waterfall_gpu_queue(*control->fullscreen);
 }
-static void wf_exaggeration_free(gpointer data,GClosure *closure) {
-   (void)closure;
+static void wf_exaggeration_control_destroy(gpointer data) {
    wf_exaggeration_control_t *control=data;
    g_free(control->key);
    g_free(control);
 }
-static GtkWidget *waterfall_exaggeration_item(double *value,const char *key,
-      GtkWidget *drawing,GtkWidget **fullscreen) {
-   GtkWidget *item=gtk_menu_item_new();
-   GtkWidget *box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
-   GtkWidget *label=gtk_label_new("Exaggeration");
+static void wf_exaggeration_menu_activate(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   wf_exaggeration_control_t *control=user;
+   /* GtkMenuShell owns pointer grabs: a GtkScale embedded directly inside
+    * GtkMenuItem looks correct, but cannot reliably receive drag events.
+    * Open a proper GTK dialog after the menu has released its grab. */
+   GtkWidget *toplevel=gtk_widget_get_toplevel(control->drawing);
+   GtkWindow *parent=GTK_IS_WINDOW(toplevel)?GTK_WINDOW(toplevel):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Waterfall Exaggeration",
+      parent,GTK_DIALOG_DESTROY_WITH_PARENT,"_Close",GTK_RESPONSE_CLOSE,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+   gtk_container_set_border_width(GTK_CONTAINER(box),12);
+   GtkWidget *label=gtk_label_new("Exaggeration (1.0× = normal, 5.0× = maximum)");
    GtkWidget *scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,1.,5.,.1);
    gtk_scale_set_digits(GTK_SCALE(scale),1);
-   gtk_widget_set_size_request(scale,150,-1);
-   gtk_range_set_value(GTK_RANGE(scale),*value);
-   gtk_box_pack_start(GTK_BOX(box),label,FALSE,FALSE,8);
-   gtk_box_pack_start(GTK_BOX(box),scale,TRUE,TRUE,8);
-   gtk_container_add(GTK_CONTAINER(item),box);
+   gtk_widget_set_size_request(scale,250,-1);
+   gtk_range_set_value(GTK_RANGE(scale),*control->value);
+   gtk_widget_set_tooltip_text(scale,
+      "Display-only peak contrast; no changes to audio, FFT or input level.");
+   gtk_box_pack_start(GTK_BOX(box),label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(box),scale,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(area),box);
+   /* Live updates while dragging; controls are owned by the menu item, which
+    * remains alive during this nested GTK dialog event loop. */
+   g_signal_connect(scale,"value-changed",
+                    G_CALLBACK(wf_exaggeration_changed),control);
+   gtk_widget_show_all(dialog);
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+}
+static GtkWidget *waterfall_exaggeration_item(double *value,const char *key,
+      GtkWidget *drawing,GtkWidget **fullscreen) {
+   GtkWidget *item=gtk_menu_item_new_with_label("Exaggeration…");
    wf_exaggeration_control_t *control=g_new0(wf_exaggeration_control_t,1);
-   control->value=value;control->key=g_strdup(key);
-   control->drawing=drawing;control->fullscreen=fullscreen;
-   g_signal_connect_data(scale,"value-changed",G_CALLBACK(wf_exaggeration_changed),
-      control,wf_exaggeration_free,0);
-   gtk_widget_set_tooltip_text(scale,"Display-only contrast: 1.0x unchanged, 5.0x pronounced peaks.");
+   control->value=value;
+   control->key=g_strdup(key);
+   control->drawing=drawing;
+   control->fullscreen=fullscreen;
+   g_object_set_data_full(G_OBJECT(item),"rr-wf-exaggeration-control",
+      control,(GDestroyNotify)wf_exaggeration_control_destroy);
+   g_signal_connect(item,"activate",
+      G_CALLBACK(wf_exaggeration_menu_activate),control);
    return item;
 }
 static GtkWidget *waterfall_menu(const char *const *names, unsigned count, unsigned selected, unsigned *value, const char *key, GtkWidget *drawing, GtkWidget **fullscreen) {
