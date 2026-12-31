@@ -14383,6 +14383,35 @@ static gboolean routing_modem_context_menu(GdkEventButton *event, double x, doub
    return FALSE;
 }
 
+/* Translate an active block/group move through a topology snapshot's
+ * stable identity map. Return FALSE only when the dragged block vanished. */
+static gboolean routing_graph_drag_remap(const guint *old_to_display,
+                                         guint old_count,guint new_count) {
+   if(graph_node_drag<0)return TRUE;
+   const guint old_drag=(guint)graph_node_drag;
+   const guint new_drag=old_drag<old_count?old_to_display[old_drag]:G_MAXUINT;
+   if(new_drag==G_MAXUINT || new_drag>=new_count) {
+      graph_node_drag=-1;
+      graph_node_moved=FALSE;
+      memset(graph_group_member,0,sizeof(graph_group_member));
+      return FALSE;
+   }
+   gboolean members[RR_AUDIO_GRAPH_MAX_NODES]={FALSE};
+   double origin_x[RR_AUDIO_GRAPH_MAX_NODES]={0.};
+   double origin_y[RR_AUDIO_GRAPH_MAX_NODES]={0.};
+   for(guint i=0;i<old_count;i++) {
+      const guint mapped=old_to_display[i];
+      if(mapped>=new_count || !graph_group_member[i])continue;
+      members[mapped]=TRUE;
+      origin_x[mapped]=graph_group_origin_x[i];
+      origin_y[mapped]=graph_group_origin_y[i];
+   }
+   graph_node_drag=(gint)new_drag;
+   memcpy(graph_group_member,members,sizeof(members));
+   memcpy(graph_group_origin_x,origin_x,sizeof(origin_x));
+   memcpy(graph_group_origin_y,origin_y,sizeof(origin_y));
+   return TRUE;
+}
 static void routing_graph_snapshot_event(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -14668,31 +14697,8 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
        * move by translating its index and the selected-group geometry through
        * the old->new identity map. A topology update must not steal the block
        * from the pointer or silently redirect the gesture to another node. */
-      if (graph_node_drag >= 0) {
-         const guint old_drag = (guint)graph_node_drag;
-         const guint new_drag = old_drag < (graph_snapshot ? graph_snapshot->node_count : 0u)
-            ? old_to_display[old_drag] : G_MAXUINT;
-         if (new_drag != G_MAXUINT && new_drag < merged->node_count) {
-            gboolean members[RR_AUDIO_GRAPH_MAX_NODES] = {FALSE};
-            double origin_x[RR_AUDIO_GRAPH_MAX_NODES] = {0.};
-            double origin_y[RR_AUDIO_GRAPH_MAX_NODES] = {0.};
-            for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
-               const guint mapped = old_to_display[i];
-               if (mapped >= merged->node_count || !graph_group_member[i]) continue;
-               members[mapped] = TRUE;
-               origin_x[mapped] = graph_group_origin_x[i];
-               origin_y[mapped] = graph_group_origin_y[i];
-            }
-            graph_node_drag = (gint)new_drag;
-            memcpy(graph_group_member, members, sizeof(members));
-            memcpy(graph_group_origin_x, origin_x, sizeof(origin_x));
-            memcpy(graph_group_origin_y, origin_y, sizeof(origin_y));
-         } else {
-            graph_node_drag = -1;
-            graph_node_moved = FALSE;
-            memset(graph_group_member, 0, sizeof(graph_group_member));
-         }
-      }
+      (void)routing_graph_drag_remap(old_to_display,
+         graph_snapshot ? graph_snapshot->node_count : 0u,merged->node_count);
       /* Wiring and gain gestures use additional port/edge indices. Until
        * those have their own stable endpoint remap, cancel them safely. */
       if (graph_drag_channel >= 0) {
