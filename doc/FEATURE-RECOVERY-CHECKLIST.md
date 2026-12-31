@@ -11,6 +11,14 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - WebUI/browser client explicitly **deferred until later in 2027**; not a blocker for any batch below.
 - Key: [ ] pending; [x] source + manual behavior verified. Add evidence to Progress log at end.
 
+## December 30 numeric control pin range and step inheritance (implemented / verify)
+
+- `rrclient/gtk/gtk.audio-routing.c` `e8793ec0` and `2c0ae968`: compact controls now consume the utility pin descriptor's `has_range/minimum/maximum/step` metadata on creation, saved-control restore/rebind and drag-to-pin connection. Pin metadata is stored as an inherited hint, not marked as a user override. Explicit minimum, maximum and step overrides remain independent and win when enabled; clearing an override resumes following the pin suggestion. Hints are persisted separately so reconnecting can refresh them.
+- The same effective-hint path continues to consume LV2 property-port low/high/step metadata. Empty units are retained as empty instead of incorrectly defaulting utility pins to dB.
+- `rrclient/audio.blocks.c` `7671fbdd` / `01211fc8`: Beep Buster SENSITIVITY keeps its 0..10 pin range and now suggests a 0.1 increment for fine adjustment.
+- Regression coverage: `rrclient/tests/test_gtk_control_pin_hints.py` `ee48bb4d`, corrected section boundary `3c64c5c5`, and invocation from `test_utility_single_executor.sh` `e9c1a860`. Source-only guards; not executed.
+- **VERIFY:** create a knob/slider from Beep Buster SENSITIVITY and confirm 0..10 / 0.1; connect an unbound control by dragging to that pin; set explicit overrides and confirm they win; clear each override and confirm pin hints resume; restart and verify inherited hints restore. Also test a utility pin with an empty unit and an LV2 property pin. No builds/tests run by assistant; `main` untouched.
+
 ## First source audit (2026-12-29, branch v1.2.1-pre)
 - The IC model already exists in `librustyrig/include/librustyrig/compound.graph.h`: reusable definitions, instance-qualified runtime paths, depth limit, public interface bindings and typed execution plan nodes/wires/ports. **Do not reinvent it.**
 - `rustyrig-client/rrclient/gtk/gtk.compound-editor.h` already carries the common local/remote compound workbench and an owner-authorized commit callback. Reuse it rather than adding another IC editor.
