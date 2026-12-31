@@ -412,6 +412,9 @@ GTK_LDFLAGS += -ldwmapi -ladvapi32 -lgdi32
 LDFLAGS_RRCLI += -ladvapi32
 endif
 
+# Windows DLLs need the client executable's generated PE import library.
+GTK_HOST_IMPORT := $(if $(filter WIN64,$(OS)),-L$(BUILD_DIR) -l:rrclient.exe.a,)
+
 # GNU make does not detect compiler/linker option changes on its own.
 # Keep separate signatures so editing GTK link dependencies or adding a
 # GTK translation unit does not throw away already-compiled objects.
@@ -444,25 +447,25 @@ ${RR_LOG_SUBSYSTEM_HEADER}: tools/releng-log-subsystems.pl ${RR_LOG_SUBSYSTEM_SO
 ${BUILD_DIR}/rrclient/gtk/gtk.logview.o: ${RR_LOG_SUBSYSTEM_HEADER}
 ${BUILD_DIR}/rrclient/gtk/gtk.logview.o: extra_cflags += -I${BUILD_DIR}/rrclient
 
-${BUILD_DIR}/rrclient/gtk/%.o: rrclient/gtk/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/%.o: rrclient/gtk/%.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/cfg.gtkcss.o: rrclient/gtk/cfg.gtkcss.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/cfg.gtkcss.o: rrclient/gtk/cfg.gtkcss.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/module.o: rrclient/gtk/module.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/module.o: rrclient/gtk/module.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
@@ -472,9 +475,9 @@ ${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${BUILD_HEADERS}
 # client API it uses) from the rrclient executable itself, which is linked
 # with -rdynamic so the module's undefined symbols bind against the host at
 # dlopen() time. Link the separate RustyUI GTK renderer explicitly.
-# Windows DLLs need the client executable's generated PE import library.
-GTK_HOST_IMPORT := $(if $(filter WIN64,$(OS)),-L$(BUILD_DIR) -l:rrclient.exe.a,)
-${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs} $(if $(filter WIN64,$(OS)),${rrclient})
+# Generated headers must exist before compilation, but need not relink
+# the module unless one of its actual compiled objects changed.
+${gtk_module}: ${gtk_module_real_objs} $(if $(filter WIN64,$(OS)),${rrclient}) | ${BUILD_HEADERS}
 	@echo "[link] $@ from $(words ${gtk_module_real_objs}) objects"
 	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${LDFLAGS} ${GTK_LDFLAGS} ${notify_ldflags} $(GTK_HOST_IMPORT) || exit 2
 ifeq ($(OS),WIN64)
@@ -489,7 +492,7 @@ endif
 	@file $@
 
 
-${BUILD_DIR}/rrclient/%.o: rrclient/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/%.o: rrclient/%.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile] $< => $@"
@@ -508,7 +511,7 @@ ifeq ($(OS),WIN64)
 WIN64_HOST_EXPORT_FLAGS := -Wl,--export-all-symbols -mwindows
 endif
 
-${rrclient}: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
+${rrclient}: ${libmongoose} ${rrclient_real_objs} | ${BUILD_HEADERS}
 	@echo "[link] $@ from $(words ${rrclient_real_objs}) objects"
 	@${CC} $(CLIENT_EXPORT_FLAGS) $(WIN64_HOST_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_directory_libs} $(recording_codec_core_libs) $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
 ifeq ($(filter DARWIN WIN64,$(OS)),)
