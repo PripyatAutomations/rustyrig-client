@@ -367,6 +367,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
 }
 
 static void graph_canvas_update_size(void);
+static void routing_queue(void);
 /* Local paired trunks use the same RustyUI model as server trunks.
  * They are presentation partitions; never transmit an unvalidated signal. */
 #define ROUTING_TRUNKS_KEY "audio.graph.trunks.v1"
