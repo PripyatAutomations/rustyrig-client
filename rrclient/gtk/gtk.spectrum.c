@@ -1387,29 +1387,6 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
                              waterfall_menu(af_styles, G_N_ELEMENTS(af_styles), p->style, &p->style, "waterfall.af.style", p->drawing, &p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), style_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
-   GtkWidget *dimension_item=gtk_menu_item_new_with_label("Waterfall view (2D / 3D)");
-   const char *const dimensions[]={"2D Waterfall","3D Perspective Waterfall"};
-   gtk_menu_item_set_submenu(GTK_MENU_ITEM(dimension_item),
-      waterfall_menu(dimensions,G_N_ELEMENTS(dimensions),p->dimension,
-                     &p->dimension,p->dimension_setting_key,
-                     p->drawing,&p->fullscreen_drawing));
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
-   if(p->dimension==1) {
-      GtkWidget *angle=gtk_menu_item_new_with_label("3D viewing angle");
-      const char *const angles[]={"Shallow","Standard","Deep"};
-      gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle),
-         waterfall_menu(angles,G_N_ELEMENTS(angles),p->perspective_angle,
-                        &p->perspective_angle,p->perspective_angle_key,
-                        p->drawing,&p->fullscreen_drawing));
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle);
-      GtkWidget *height=gtk_menu_item_new_with_label("3D peak height");
-      const char *const heights[]={"Low","Normal","High"};
-      gtk_menu_item_set_submenu(GTK_MENU_ITEM(height),
-         waterfall_menu(heights,G_N_ELEMENTS(heights),p->perspective_height,
-                        &p->perspective_height,p->perspective_height_key,
-                        p->drawing,&p->fullscreen_drawing));
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),height);
-   }
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
       waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
@@ -2976,6 +2953,30 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
    GtkWidget *palette_item = gtk_menu_item_new_with_label("Color palette");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, p->palette_setting_key, p->drawing, &p->fullscreen_drawing, FALSE));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
+   GtkWidget *dimension_item=gtk_menu_item_new_with_label("Waterfall view (2D / 3D)");
+   const char *const dimensions[]={"2D Waterfall","3D Perspective Waterfall"};
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(dimension_item),
+      waterfall_menu(dimensions,G_N_ELEMENTS(dimensions),p->dimension,
+                     &p->dimension,p->dimension_setting_key,
+                     p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   if(p->dimension==1) {
+      GtkWidget *angle=gtk_menu_item_new_with_label("3D viewing angle");
+      const char *const angles[]={"Shallow","Standard","Deep"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle),
+         waterfall_menu(angles,G_N_ELEMENTS(angles),p->perspective_angle,
+                        &p->perspective_angle,p->perspective_angle_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle);
+      GtkWidget *height=gtk_menu_item_new_with_label("3D peak height");
+      const char *const heights[]={"Low","Normal","High"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(height),
+         waterfall_menu(heights,G_N_ELEMENTS(heights),p->perspective_height,
+                        &p->perspective_height,p->perspective_height_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),height);
+   }
+
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
       waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
