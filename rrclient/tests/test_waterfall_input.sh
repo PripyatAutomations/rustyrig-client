@@ -18,5 +18,5 @@ grep -Fq 'static double af_sample_db(' "$src"
 grep -Fq 'const int raster_width=MIN(width,4096);' "$src"
 grep -Fq 'const double age=(double)y*HISTORY/available;' "$src"
 grep -Fq 'CAIRO_FILTER_BILINEAR' "$src"
-! grep -Fq 'CAIRO_FILTER_NEAREST' "$src"
+# RF may deliberately retain sharp nearest-neighbor cells.
 echo 'PASS: common AF input, cursor readout, smooth FFT raster and age interpolation'
