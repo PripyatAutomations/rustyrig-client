@@ -387,9 +387,11 @@ endif
 GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
 # Optional GTK3 OpenGL acceleration for 3D waterfalls. Devices without
 # libepoxy headers/libraries retain the existing Cairo software renderer.
+ifneq ($(OS),WIN64)
 ifeq ($(shell pkg-config --exists epoxy 2>/dev/null && echo yes),yes)
 GTK_CFLAGS += $(shell pkg-config --cflags epoxy) -DRR_WATERFALL_GPU_GL=1
 GTK_LDFLAGS += $(shell pkg-config --libs epoxy)
+endif
 endif
 ifeq (${USE_LIBNOTIFY},true)
 GTK_LDFLAGS += ${notify_ldflags}
