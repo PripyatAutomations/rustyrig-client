@@ -93,11 +93,30 @@ measures its full draw callback. These thresholds are heuristics, not a
 guaranteed target FPS. The context menu shows the currently selected automatic
 level. Explicit manual presets never adjust themselves.
 
-The independent **3D history depth** control continues to select how many
-existing FFT rows are eligible for display (AF 16/32/48, RF 8/16/32).
-Complexity then skips rendering intermediate rows, always including the newest
-row. GPU and Cairo fallbacks use the same geometry budget; users with old
-hardware can select Potato or Low, including when GPU acceleration is absent.
+The independent **3D history depth** control sets a maximum time window
+(AF 48/160/1024, RF 32/128/1024 samples). The selected limit is additionally
+bounded by the actual viewport height/flow direction. Complexity skips
+intermediate rendered ridges, retaining the newest row. GPU and Cairo use
+the same geometry budget; Potato and Low remain available for old hardware.
+
+### Resize-driven history instead of scaling
+
+AF and RF now retain up to **1024** consecutive FFT/spectrum rows each. A
+2D waterfall is drawn at about **2 display pixels per history row**, measured
+along the selected time-flow axis (vertical or horizontal); the visible
+window samples only as much buffered history as fits. Resizing a panel longer
+in the flow direction reveals older data or empty background until new data
+arrives. It does **not** expand the existing few rows to occupy the space.
+The same principle applies to the 3D perspective: approximately 3 pixels
+per historical step in the projected depth direction. The older 2D code
+stretched a fixed 48-row AF ring and a 32-row RF surface to any height.
+Increasing history capacity affects only local client memory, never receiver
+FFT settings or server bandwidth.
+
+The ring capacity is deliberately bounded. Multiple open waterfalls each
+own their own history; a retained AF ring includes mono plus left/right FFT
+arrays and can use approximately 25 MB per viewer at full history capacity.
+
 
 The OpenGL implementation is intentionally a basic first pass: it uploads
 only sampled 3D ridge geometry, does no shader-side FFT and does not change
