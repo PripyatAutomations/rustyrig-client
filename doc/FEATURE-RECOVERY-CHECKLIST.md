@@ -358,6 +358,15 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   spare-row geometry instead of old fixed-row assertions (`e3c12f9d`).
   Dangling junction and diagonal regressions remain open until
   a reproducible capture identifies an actual discrepancy.
+- **PB-02 / virtual outlet wire overlap (Dec 31; IMPLEMENTED / VERIFY):**
+  Separate Output Switch outlet nodes now advertise their shared parent
+  faceplate to the RustyUI renderer. Independent sibling outlets feeding the
+  same trunk receive deterministic, visibly separated cable aisles instead
+  of coincident paths. Shared renderer changes: `librustyaxe` `e511999d`,
+  `b4705532`, `a3c358f9`; regression `test_fanin_route.c`
+  `0b474339` / `d2c30710`; client hookup `2524adbd`.
+  No build/tests/CI run. Verify the reported Output Switch -> Trunk A
+  two-wire layout at normal and HiDPI zoom; preserve distinct wire picking.
 
 - **PB-07 / LV2 typed-page browser (Dec 30):** Local/Remote typed-page
   selection and drag handlers already exist. Hardening committed:
