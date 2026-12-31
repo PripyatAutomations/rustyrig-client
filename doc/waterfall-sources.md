@@ -140,6 +140,21 @@ retains 1024 actual samples and changing the scale does not reset history.
 The setting is per viewer, including newly assigned floating-panel identities,
 and applies to either 2D time-flow orientation. The independent 3D history
 depth/geometry is unchanged.
+
+### Per-mode, per-viewer history origin
+
+Each AF and RF viewer has separate **2D origin** and **3D origin** context
+submenus (Top / Bottom / Left / Right). The chosen edge is where the newest
+history enters; older data moves away from it. These two preferences persist
+independently under the viewer identity, including floating panels and
+fullscreen, and do not modify the retained FFT history. The previous
+per-view waterfall-flow preference is used only as an initial migration
+fallback; new selections use their own saved keys.
+
+The orientation transform maintains upright labels and accurate frequency
+click/drag hit testing. 2D CPU rendering and 3D CPU/GPU rendering all use
+the corresponding logical history origin. Verify both time orientations
+with OpenGL enabled/disabled and fullscreen before promotion.
 Increasing history capacity affects only local client memory, never receiver
 FFT settings or server bandwidth.
 
