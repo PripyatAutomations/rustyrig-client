@@ -10744,6 +10744,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
 
    for (guint i = 0; i < g->node_count; i++) {
       const rr_ag_view_node_t *n = &g->nodes[i];
+      /* A local SDR receiver is expected to disappear while its hardware
+       * or server-side worker is restarting. Keep its saved faceplate and
+       * wiring INACTIVE, not MISSING (which is reserved for lost providers). */
+      const gboolean missing_provider = graph_missing_since[i] &&
+         !audio_local_sdr_source_id(n->id);
       gboolean source = n->type == RR_AG_SOURCE;
       /* Canonical IDs are already present in the graph. Display no alternate
        * identity: user labels remain a separate optional annotation. */
@@ -10924,7 +10929,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
                                                                                        : "Audio source",
-                               .detail = graph_missing_since[i] ? "MISSING — runtime provider unavailable; saved routing retained"
+                               .detail = missing_provider ? "MISSING — runtime provider unavailable; saved routing retained"
                                          : (!strcmp(n->id, "local.transport.tx.lq") ||
                                             !strcmp(n->id, "local.transport.tx.hq")) ?
                                              (n->health == RR_AG_HEALTHY ? "IDLE — TX ready, awaiting PTT"
@@ -10943,15 +10948,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                 * both missing and stopped sources; keep the
                                 * runtime LED to distinguish stopped from absent. */
                                .stale = graph_missing_since[i] != 0 || n->health == RR_AG_STOPPED,
-                               .deleted = graph_missing_since[i] != 0,
-                               .runtime_led = graph_missing_since[i] != 0 || n->health == RR_AG_FAILED ? 3
+                               .deleted = missing_provider,
+                               .runtime_led = missing_provider || n->health == RR_AG_FAILED ? 3
                                             : n->health == RR_AG_STARTING ? 2
                                             : n->health == RR_AG_STOPPED ? 4 : 1,
                                /* Green only for observed healthy PCM; red for actual
                                 * failure or excessive queue latency. A source
                                 * prematurely reduced to 16k and queued/drop
                                 * stress merit a yellow performance warning. */
-                               .health_icon = graph_missing_since[i] || n->health == RR_AG_STOPPED ? 4
+                               .health_icon = missing_provider || n->health == RR_AG_STOPPED ? 4
                                             : n->health == RR_AG_FAILED || n->queued_ms >= 250 ? 3
                                             : n->health == RR_AG_STARTING ||
                                               n->dropped_frames || n->starvation_events ||
