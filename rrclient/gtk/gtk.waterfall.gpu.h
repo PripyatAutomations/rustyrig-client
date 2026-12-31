@@ -13,6 +13,8 @@ typedef struct {
 typedef struct {
    GLuint program,vertex_shader,fragment_shader,vao,vbo;
    gboolean ready,failed;
+   guint64 frames,init_attempts;
+   char renderer[128];
 } rr_wf_gl_state_t;
 typedef double (*rr_wf_gl_sample_t)(const void *,unsigned,unsigned,unsigned);
 typedef gboolean (*rr_wf_gl_boundary_t)(const void *,unsigned);
@@ -43,7 +45,9 @@ static GLuint rr_wf_gl_shader(GLenum type,const char *source) {
 static gboolean rr_wf_gl_init(GtkGLArea *area,rr_wf_gl_state_t *state) {
    if(state->failed)return FALSE;
    if(state->ready)return TRUE;
+   state->init_attempts++;
    const char *renderer=(const char *)glGetString(GL_RENDERER);
+   g_strlcpy(state->renderer,renderer?renderer:"unavailable",sizeof(state->renderer));
    if(!renderer || strstr(renderer,"llvmpipe") ||
       strstr(renderer,"softpipe") || strstr(renderer,"Software Rasterizer") ||
       strstr(renderer,"swrast")) {
@@ -220,6 +224,7 @@ static gboolean rr_wf_gl_draw(GtkGLArea *area,const rr_wf_gl_scene_t *scene,
    }
    glBindVertexArray(0);
    glUseProgram(0);
+   state->frames++;
    return TRUE;
 }
 #endif
