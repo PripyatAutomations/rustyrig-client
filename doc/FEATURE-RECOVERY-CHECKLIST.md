@@ -633,3 +633,14 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   shared menu labels clarified in `librustyaxe` `810d20a1`.
   **No builds/tests/CI run.** Verify short obstacle-free routes, no block
   collisions, visible upstream fan-in junctions, and pack spacing at HiDPI.
+
+- **PB-03 / reverse-facing fan-out through inter-block aisles (Dec 31; IMPLEMENTED / VERIFY):**
+  `librustyaxe` `368f4a6d` now runs the bounded obstacle maze for reverse-facing
+  source fan-out even when the first U-route is technically clear, and keeps
+  the shorter valid route. This targets layouts such as a Low-pass Filter
+  above/left of an AF Waterfall, where the old route went around the entire
+  block pair instead of using the narrow aisle between them. Renderer test
+  `c24dd800`/`f292f2c5` covers two output branches and asserts aisle use.
+  `rustyrig-client` `0cca301f` removes the duplicate standalone Bring to Front
+  action from the panel settings menu; it remains under Stacking. The separate
+  right-click chrome action is unchanged. **No builds/tests/CI run.**
