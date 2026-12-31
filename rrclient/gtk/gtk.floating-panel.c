@@ -4809,6 +4809,23 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    GtkWidget *handle = gtk_event_box_new();
    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
    p->header = handle;
+   /* Header styling must follow GTK at runtime: Dark/Light changes are
+    * common while a panel is docked, floated or rolled up. Keep its title
+    * and overflow control high-contrast without hard-coded dark chrome. */
+   GtkCssProvider *title_css=gtk_css_provider_new();
+   gtk_css_provider_load_from_data(title_css,
+      ".rr-floating-panel-titlebar { background-color:shade(@theme_bg_color,0.94);"
+      " color:@theme_fg_color;"
+      " border-bottom:1px solid alpha(@theme_fg_color,0.20);"
+      " border-radius:3px 3px 0 0; }"
+      ".rr-floating-panel-titlebar label,"
+      ".rr-floating-panel-titlebar button { color:@theme_fg_color; }",
+      -1,NULL);
+   gtk_style_context_add_class(gtk_widget_get_style_context(handle),
+                               "rr-floating-panel-titlebar");
+   gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(p->frame),
+      GTK_STYLE_PROVIDER(title_css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(title_css);
    gtk_container_add(GTK_CONTAINER(handle), header);
    p->header_scale_wrapper = handle; /* unscaled child of the single panel transform */
    gtk_box_pack_start(GTK_BOX(panel), handle, FALSE, FALSE, 0);
