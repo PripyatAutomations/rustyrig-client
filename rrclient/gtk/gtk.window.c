@@ -2480,9 +2480,17 @@ bool gui_init(void) {
                                    ".rr-main-toolbar-scroll overshoot.right {"
                                    " background: none; background-image: none; box-shadow: none; }"
                                    ".rr-main-toolbar.rr-auto-toolbar-popup {"
-                                   " background-image: none; background-color: rgba(23,33,45,.98);"
-                                   " border-bottom: 1px solid #566b7b;"
-                                   " box-shadow: 0 3px 9px rgba(0,0,0,.50); }",
+                                   /* Resolve GTK's actual foreground/background at paint
+                                    * time, including a live Dark/Light appearance switch.
+                                    * Hardcoded dark chrome made the toolbar unreadable
+                                    * after choosing Light. */
+                                   " background-image:none; background-color:@theme_bg_color;"
+                                   " color:@theme_fg_color;"
+                                   " border-bottom:1px solid alpha(@theme_fg_color,.30);"
+                                   " box-shadow:0 3px 9px rgba(0,0,0,.20); }"
+                                   ".rr-main-toolbar.rr-auto-toolbar-popup button,"
+                                   ".rr-main-toolbar.rr-auto-toolbar-popup label {"
+                                   " color:@theme_fg_color; }",
                                    -1, NULL);
    gtk_style_context_add_class(gtk_widget_get_style_context(toolbar_shell), "rr-main-toolbar");
    gtk_style_context_add_class(gtk_widget_get_style_context(toolbar_shell), "rr-auto-toolbar-popup");

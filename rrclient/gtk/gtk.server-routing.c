@@ -311,7 +311,7 @@ static gboolean server_selector_online(const char *profile);
  * from saved wiring or an untrusted resource catalog. */
 typedef struct {
    guint8 led; /* 1 connected, 2 connecting, 3 disconnected, 4 unwired */
-   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch, 5 peer PCM unwired */
+   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch, 5 PCM route unwired, 6 invalid, 7 dual-lane pending, 8 partial */
    gint64 observed_us;
 } audio_remote_trunk_state_t;
 static GHashTable *audio_remote_trunk_states;
@@ -387,7 +387,9 @@ static gboolean audio_remote_trunk_status_observe(const char *batch) {
           !strcmp(comma,"compatible")?3u:
           !strcmp(comma,"mismatch")?4u:
           !strcmp(comma,"unwired")?5u:
-          !strcmp(comma,"invalid")?6u:0u):0u;
+          !strcmp(comma,"invalid")?6u:
+          !strcmp(comma,"dual-pending")?7u:
+          !strcmp(comma,"partial")?8u:0u):0u;
       state->observed_us=g_get_monotonic_time();
       g_hash_table_replace(audio_remote_trunk_states,g_strdup(entries[i]),state);
       any=TRUE;
@@ -3017,16 +3019,10 @@ static void audio_page_fill(unsigned wanted) {
       GTK_COMBO_BOX_TEXT(audio_pages_combo), items, count, wanted);
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__edit_page__", "Edit Current Page…");
-   if (audio_active_page != 1) {
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
-                                "__delete_page__", "Delete Current Page…");
-   }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__manage_pages__", "Manage Pages…");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__add_page__", "+ Add Page…");
-   GtkWidget *delete_item = g_object_get_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item");
-   if (delete_item) gtk_widget_set_sensitive(delete_item, audio_active_page != 1);
    g_free(items);
    audio_page_refilling = FALSE;
 }
@@ -3152,16 +3148,14 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
       audio_page_action_queue(AUDIO_PAGE_CREATE);
       return;
    }
-   if (!strcmp(id, "__edit_page__") || !strcmp(id, "__delete_page__") ||
-       !strcmp(id, "__manage_pages__")) {
+   if (!strcmp(id, "__edit_page__") || !strcmp(id, "__manage_pages__")) {
       gboolean manage = !strcmp(id, "__manage_pages__");
-      gboolean deleting = !strcmp(id, "__delete_page__");
       char page_id[24];
       g_snprintf(page_id, sizeof(page_id), "%u", audio_active_page);
       audio_page_refilling = TRUE;
       gtk_combo_box_set_active_id(combo, page_id);
       audio_page_refilling = FALSE;
-      audio_page_action_queue(manage ? AUDIO_PAGE_MANAGE : deleting ? AUDIO_PAGE_DELETE : AUDIO_PAGE_EDIT);
+      audio_page_action_queue(manage ? AUDIO_PAGE_MANAGE : AUDIO_PAGE_EDIT);
       return;
    }
    unsigned page = (unsigned)g_ascii_strtoull(id, NULL, 10);
@@ -3207,6 +3201,9 @@ static void audio_page_background_draw(GtkWidget *canvas, cairo_t *cr) {
    g_free(saved);
    g_free(key);
 }
+static void audio_page_edit_for(GtkButton *button, gpointer user,
+                                unsigned target, gboolean delete_confirmed,
+                                gboolean delete_blocks);
 static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    (void)item;
    (void)user;
@@ -3231,7 +3228,10 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    for (size_t i = 0; i < count; i++) {
       items[i] = (rrui_gtk_patch_page_item_t){saved[i].id, saved[i].title, saved[i].description};
    }
-   if (!rrui_gtk_patch_pages_manage(audio_canvas, items, count, order)) {
+   unsigned delete_page = 0;
+   gboolean delete_blocks = FALSE;
+   if (!rrui_gtk_patch_pages_manage(audio_canvas, items, count, order,
+                                    &delete_page, &delete_blocks)) {
       return;
    }
    if (owner != graph_editor_active || !audio_loaded || !audio_document ||
@@ -3239,6 +3239,10 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
        audio_document->page_count != count ||
        memcmp(saved, audio_document->pages, count * sizeof(saved[0]))) {
       audio_status_set("Pages changed while the manager was open; reopen it to reorder.");
+      return;
+   }
+   if (delete_page) {
+      audio_page_edit_for(NULL, GINT_TO_POINTER(2), delete_page, TRUE, delete_blocks);
       return;
    }
    gboolean changed = FALSE;
@@ -3257,10 +3261,12 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
       audio_status_set("Page order staged; APPLY to persist.");
    }
 }
-static void audio_page_edit(GtkButton *button, gpointer user) {
+static void audio_page_edit_for(GtkButton *button, gpointer user,
+                                unsigned target, gboolean delete_confirmed,
+                                gboolean delete_blocks) {
    const gboolean create = GPOINTER_TO_INT(user) == 1;
    const gboolean delete_direct = GPOINTER_TO_INT(user) == 2;
-   if (delete_direct && audio_active_page == 1) return;
+   if (delete_direct && (delete_confirmed ? target : audio_active_page) == 1) return;
    if (!audio_page_action_allowed()) {
       return;
    }
@@ -3270,13 +3276,13 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
    }
    graph_editor_state_t *editor_owner = graph_editor_active;
    const gint64 revision = audio_revision;
-   const unsigned page = audio_active_page;
+   const unsigned page = delete_confirmed ? target : audio_active_page;
    rr_audio_route_page_t current = {0};
    for (unsigned i = 0; i < audio_document->page_count; i++)
-      if (audio_document->pages[i].id == audio_active_page)
+      if (audio_document->pages[i].id == page)
          current = audio_document->pages[i];
    GtkWidget *owner = GTK_IS_WIDGET(button) ? GTK_WIDGET(button) : audio_canvas;
-   char *color_key = audio_page_background_key(audio_active_page);
+   char *color_key = audio_page_background_key(page);
    char *saved_color = create ? NULL : rrclient_database_setting_get(color_key);
    rrui_gtk_patch_page_edit_result_t result = {0};
    char new_name[80]={0}, new_description[256]={0};
@@ -3284,15 +3290,17 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
    const gboolean accepted = create ?
       rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
          new_description,sizeof(new_description),&new_type) :
-      delete_direct ? rrui_gtk_patch_page_delete_dialog(owner,&result) :
+      delete_direct ? (delete_confirmed ?
+         (result.delete_requested = TRUE, result.delete_blocks = delete_blocks, TRUE) :
+         rrui_gtk_patch_page_delete_dialog(owner,&result)) :
       rrui_gtk_patch_page_edit_dialog(
          owner,FALSE,current.title,current.description,saved_color,
-         79,255,audio_active_page != 1,&result);
+         79,255,FALSE,&result);
    g_free(saved_color);
    g_free(color_key);
    if (accepted && (editor_owner != graph_editor_active || !audio_loaded ||
        !audio_document || !audio_editable || *audio_pending_kind ||
-       revision != audio_revision || page != audio_active_page)) {
+       revision != audio_revision || (!delete_confirmed && page != audio_active_page))) {
       audio_status_set("Server graph changed while the page dialog was open; reopen it before editing.");
       rrui_gtk_patch_page_edit_result_clear(&result);
       return;
@@ -3350,6 +3358,9 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
       }
    }
    rrui_gtk_patch_page_edit_result_clear(&result);
+}
+static void audio_page_edit(GtkButton *button, gpointer user) {
+   audio_page_edit_for(button, user, 0, FALSE, FALSE);
 }
 
 static const rr_audio_route_rig_t *audio_override(const char *uuid) {
@@ -5252,7 +5263,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
             " · audio unverified":peer_state->audio==4?
             " · CODEC MISMATCH":peer_state->audio==6?
             " · INVALID PEER AUDIO PROFILE":peer_state->audio==5?
-            " · PCM peer lane unwired":peer_state->audio==3?
+            " · PCM route unwired (local or peer)":peer_state->audio==7?
+            " · awaiting reciprocal LQ/HQ negotiation":peer_state->audio==8?
+            " · PCM partially negotiated; inactive lanes blocked":peer_state->audio==3?
             " · codec and wiring agreed; media inactive":
             " · audio negotiation pending";
          /* Requested media caps are not proof of active PCM. The nominal
@@ -10155,11 +10168,6 @@ static void audio_canvas_view_menu(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
                             G_CALLBACK(audio_canvas_menu_page), NULL);
-   if (audio_active_page != 1) {
-      GtkWidget *remove = gtk_menu_item_new_with_label("Delete Current Page…");
-      g_signal_connect(remove, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
-   }
    if(audio_document && audio_editable && audio_lock_mine) {
       for(unsigned i=0;i<audio_document->trunk_count;i++)
          if(audio_document->trunks[i].compound_page==audio_active_page) {
@@ -17778,13 +17786,6 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(audio_pages_combo, "changed", G_CALLBACK(audio_page_changed), NULL);
    GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
       G_CALLBACK(audio_page_edit), G_CALLBACK(audio_pages_manage), NULL);
-   GtkWidget *page_menu = GTK_WIDGET(gtk_menu_button_get_popup(GTK_MENU_BUTTON(pages_button)));
-   GtkWidget *delete_page = gtk_menu_item_new_with_label("Delete Current Page…");
-   g_signal_connect(delete_page, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
-   gtk_menu_shell_insert(GTK_MENU_SHELL(page_menu), delete_page, 2);
-   gtk_widget_show(delete_page);
-   gtk_widget_set_sensitive(delete_page, FALSE);
-   g_object_set_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item", delete_page);
    audio_add_page_button = pages_button;
    audio_edit_page_button = NULL;
    gtk_widget_set_sensitive(pages_button, FALSE);

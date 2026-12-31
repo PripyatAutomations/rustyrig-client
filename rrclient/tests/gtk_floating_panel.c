@@ -136,6 +136,24 @@ int main(int argc, char **argv) {
    g_assert_true(gtk_widget_get_mapped(second->compact_menu_button));
    g_assert_true(gtk_menu_button_get_popover(
       GTK_MENU_BUTTON(second->compact_menu_button))==second->menu);
+   /* A compact widget never exposes the obsolete roll icon. The overflow
+    * action changes label with the actual roll state, and rolled widgets
+    * expose their header menu so they can be expanded again. */
+   g_assert_null(gtk_widget_get_parent(second->roll));
+   GtkWidget *roll_action = g_object_get_data(
+      G_OBJECT(second->menu), "rr-roll-action");
+   g_assert_true(GTK_IS_BUTTON(roll_action));
+   g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(roll_action)), ==, "Roll Up");
+   panel_menu_action(GTK_BUTTON(roll_action), second);
+   drain_events();
+   g_assert_true(second->rolled);
+   g_assert_true(gtk_widget_get_visible(second->header));
+   g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(roll_action)), ==, "Roll Down");
+   panel_menu_action(GTK_BUTTON(roll_action), second);
+   drain_events();
+   g_assert_false(second->rolled);
+   g_assert_false(gtk_widget_get_visible(second->header));
+   g_assert_true(gtk_widget_get_mapped(second->compact_menu_button));
    rr_floating_panel_set_graph_callback(second,
       test_graph_focus,"control.fixture",NULL);
    g_assert_true(gtk_widget_get_visible(second->menu_show_graph));
@@ -775,10 +793,14 @@ int main(int argc, char **argv) {
    GdkEventButton click={0};
    click.type=GDK_BUTTON_PRESS;
    click.button=GDK_BUTTON_PRIMARY;
-   g_assert_false(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
+   g_assert_true(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
    g_assert_true(gtk_widget_get_visible(ellipsis->frame));
+   g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(
+      G_OBJECT(ellipsis->menu_button),PANEL_MENU_CLICK_TIMER)),>,0);
    click.type=GDK_2BUTTON_PRESS;
    g_assert_true(panel_menu_double_press(ellipsis->menu_button,&click,ellipsis));
+   g_assert_null(g_object_get_data(
+      G_OBJECT(ellipsis->menu_button),PANEL_MENU_CLICK_TIMER));
    drain_events();
    g_assert_false(gtk_widget_get_visible(ellipsis->frame));
    rr_floating_panel_show(ellipsis);
@@ -790,6 +812,12 @@ int main(int argc, char **argv) {
    rr_floating_panel_set_compact(ellipsis,compact_ellipsis);
    drain_events();
    g_assert_nonnull(ellipsis->compact_menu_button);
+   click.type=GDK_BUTTON_PRESS;
+   g_assert_true(panel_menu_double_press(ellipsis->compact_menu_button,
+      &click,ellipsis));
+   g_assert_cmpuint(GPOINTER_TO_UINT(g_object_get_data(
+      G_OBJECT(ellipsis->compact_menu_button),PANEL_MENU_CLICK_TIMER)),>,0);
+   click.type=GDK_2BUTTON_PRESS;
    g_assert_true(panel_menu_double_press(ellipsis->compact_menu_button,
       &click,ellipsis));
    drain_events();

@@ -2583,10 +2583,6 @@ static void routing_logic_page_fill(uint32_t select_id) {
                              items, used, select_id);
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
                              "__edit_page__", "Edit Current Page…");
-   if (select_id != 1) {
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
-                                "__delete_page__", "Delete Current Page…");
-   }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
                              "__manage_pages__", "Manage Pages…");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
@@ -2609,13 +2605,11 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
       return;
    }
    if (!strcmp(selected_id, "__edit_page__") ||
-       !strcmp(selected_id, "__delete_page__") ||
        !strcmp(selected_id, "__manage_pages__")) {
       const gboolean manage = !strcmp(selected_id, "__manage_pages__");
-      const gboolean deleting = !strcmp(selected_id, "__delete_page__");
       routing_logic_page_fill(rr_logic_canvas_get_page());
       if (manage) routing_logic_pages_manage(NULL, NULL);
-      else routing_logic_page_edit(NULL, GINT_TO_POINTER(deleting ? 2 : 0));
+      else routing_logic_page_edit(NULL, NULL);
       return;
    }
    const uint32_t wanted = (uint32_t)g_ascii_strtoull(selected_id, NULL, 10);
@@ -2672,6 +2666,9 @@ static void routing_page_background_draw(cairo_t *cr) {
    g_free(key);
 }
 static void routing_logic_history_capture(void);
+static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
+                                       uint32_t target, gboolean delete_confirmed,
+                                       gboolean delete_blocks);
 static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
    (void)item;
    (void)user;
@@ -2689,7 +2686,15 @@ static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
       }
       items[i] = (rrui_gtk_patch_page_item_t){pages[i].id, pages[i].name, pages[i].description};
    }
-   if (!rrui_gtk_patch_pages_manage(graph_canvas, items, count, order)) {
+   unsigned delete_page = 0;
+   gboolean delete_blocks = FALSE;
+   if (!rrui_gtk_patch_pages_manage(graph_canvas, items, count, order,
+                                    &delete_page, &delete_blocks)) {
+      return;
+   }
+   if (delete_page) {
+      routing_logic_page_edit_for(NULL, GINT_TO_POINTER(2),
+                                  delete_page, TRUE, delete_blocks);
       return;
    }
    gboolean changed = FALSE;
@@ -2706,13 +2711,25 @@ static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
       routing_logic_page_fill(rr_logic_canvas_get_page());
    }
 }
-static void routing_logic_page_edit(GtkButton *button, gpointer user) {
+static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
+                                       uint32_t target, gboolean delete_confirmed,
+                                       gboolean delete_blocks) {
    const gboolean create = GPOINTER_TO_INT(user) == 1;
    const gboolean delete_direct = GPOINTER_TO_INT(user) == 2;
    const gint index = routing_logic_pages_combo ?
       gtk_combo_box_get_active(GTK_COMBO_BOX(routing_logic_pages_combo)) : -1;
    rr_page_info_t page = {.id=1};
-   if (!create && (index < 0 || !rr_logic_page_at(index,&page))) return;
+   if (!create) {
+      if (delete_confirmed) {
+         gboolean found = FALSE;
+         for (size_t i = 0; i < rr_logic_page_count(); i++)
+            if (rr_logic_page_at(i, &page) && page.id == target) {
+               found = TRUE;
+               break;
+            }
+         if (!found) return;
+      } else if (index < 0 || !rr_logic_page_at(index, &page)) return;
+   }
    if (delete_direct && page.id == 1) return;
    GtkWidget *owner = GTK_IS_WIDGET(button) ? GTK_WIDGET(button) : graph_canvas;
    char *color_key = routing_page_background_key(page.id);
@@ -2723,10 +2740,12 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
    const gboolean accepted = create ?
       rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
          new_description,sizeof(new_description),&new_type) :
-      delete_direct ? rrui_gtk_patch_page_delete_dialog(owner,&result) :
+      delete_direct ? (delete_confirmed ?
+         (result.delete_requested = TRUE, result.delete_blocks = delete_blocks, TRUE) :
+         rrui_gtk_patch_page_delete_dialog(owner,&result)) :
       rrui_gtk_patch_page_edit_dialog(
          owner,FALSE,page.name,page.description,saved_color,
-         RR_PAGES_NAME_MAX-1,RR_PAGES_DESC_MAX-1,page.id != 1,&result);
+         RR_PAGES_NAME_MAX-1,RR_PAGES_DESC_MAX-1,FALSE,&result);
    g_free(saved_color);
    g_free(color_key);
    if (accepted) {
@@ -2831,6 +2850,9 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
       }
    }
    rrui_gtk_patch_page_edit_result_clear(&result);
+}
+static void routing_logic_page_edit(GtkButton *button, gpointer user) {
+   routing_logic_page_edit_for(button, user, 0, FALSE, FALSE);
 }
 static void routing_snap_checkbox_toggled(GtkToggleButton *button, gpointer unused);
 static void routing_visibility_checkbox_toggled(GtkToggleButton *toggle, gpointer kind);
@@ -5479,6 +5501,73 @@ static void routing_layout_auto(gboolean reset) {
       if (pos && !pos->pinned) {
          pos->pinned = TRUE;
          routing_position_save(n->id, pos);
+      }
+   }
+}
+
+/* Two different PCM faces can retain almost identical saved origins after
+ * source/transport identity changes. Their translucent stale backdrop is
+ * then mistaken for a too-short face: the old lower face and its repeated
+ * telemetry protrude below it. Resolve only near-coincident FULL blocks,
+ * never ordinary edge overlaps, intentionally paired virtual outlets, or
+ * live block drags. Preserve the first saved position and move just the
+ * second face into clear space on the current page. */
+static void routing_layout_resolve_coincident_faces(void) {
+   if (!graph_snapshot || graph_node_drag >= 0 ||
+       rr_gtk_block_placement_active(&routing_place)) return;
+   const guint count=MIN(graph_snapshot->node_count,RR_AUDIO_GRAPH_MAX_NODES);
+   for(guint i=0;i<count;i++) {
+      const rr_ag_view_node_t *a=&graph_snapshot->nodes[i];
+      if(!routing_pcm_node_visible(a) || routing_switch_outlet(a->id,NULL,NULL))
+         continue;
+      routing_position_t *p=routing_position(a->id);
+      if(!p)continue;
+      char va[64];
+      const char *ida=routing_visual_id(a->id,va);
+      for(guint j=i+1;j<count;j++) {
+         const rr_ag_view_node_t *b=&graph_snapshot->nodes[j];
+         if(!routing_pcm_node_visible(b) || routing_switch_outlet(b->id,NULL,NULL) ||
+            routing_block_page(a->id)!=routing_block_page(b->id))continue;
+         char vb[64];
+         if(!strcmp(ida,routing_visual_id(b->id,vb)))continue;
+         routing_position_t *q=routing_position(b->id);
+         if(!q || q==p || fabs(q->x-p->x)>48. ||
+            fabs(q->y-p->y)>MIN(72.,routing_pcm_height(a)*.35))
+            continue;
+         /* Keep the original node exactly where the user placed it.
+          * Only a near-identical origin is unambiguously an accidental
+          * stacked face, not ordinary manually arranged closeness. */
+         const double height=routing_pcm_height(b);
+         double x=q->x,y=p->y+routing_pcm_height(a)+20.;
+         gboolean clear=FALSE;
+         for(guint step=0;step<count+32 && !clear;step++,y+=height+20.) {
+            clear=TRUE;
+            for(guint k=0;k<count;k++) {
+               if(k==j || !routing_pcm_node_visible(&graph_snapshot->nodes[k]))
+                  continue;
+               const rr_ag_view_node_t *other=&graph_snapshot->nodes[k];
+               if(routing_switch_outlet(other->id,NULL,NULL) ||
+                  routing_block_page(other->id)!=routing_block_page(b->id))
+                  continue;
+               routing_position_t *other_pos=routing_position(other->id);
+               if(!other_pos || other_pos==q)continue;
+               if(routing_rect_overlap(x,y,RR_GTK_GRAPH_NODE_W,height,
+                    other_pos->x,other_pos->y,RR_GTK_GRAPH_NODE_W,
+                    routing_pcm_height(other))) {
+                  clear=FALSE;
+                  break;
+               }
+            }
+         }
+         if(clear) {
+            q->x=x;
+            q->y=y-height-20.;
+            q->pinned=TRUE;
+            routing_position_save(b->id,q);
+            Log(LOG_INFO,"gtk.audio-routing",
+                "Separated coincident faceplates %s / %s in saved layout",
+                a->id,b->id);
+         }
       }
    }
 }
@@ -12607,13 +12696,109 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
  * and START requests that could race a running graph. */
 /* All existing modem parameters are resolved by its registered provider.
  * Add Modem retains its separate creation wizard; edits use the common UI. */
+/* The provider schema is authoritative, but its generic string editor
+ * cannot describe the legal decoder modes. Use the same descriptor-backed
+ * selectors as Add Modem, and commit one atomic core reconfiguration. */
+static void routing_modem_edit_dialog(unsigned slot) {
+   rr_local_modem_entry_t current={0};
+   if(!slot || slot>RR_LOCAL_MODEM_MAX ||
+      !rr_local_modem_get(slot,&current) || !current.running)return;
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("Modem Properties",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),10);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),
+                      grid,FALSE,FALSE,0);
+   GtkWidget *engine=gtk_combo_box_text_new();
+   for(size_t i=0;i<rr_local_modem_registry_count();i++) {
+      rr_local_modem_worker_t worker={0};
+      if(!rr_local_modem_registry_at(i,&worker))continue;
+      const rr_modem_ui_descriptor_t *desc=rr_modem_ui_find(worker.engine);
+      gchar *label=g_strdup_printf("%s%s",
+         desc?desc->display_name:worker.engine,
+         worker.available?"":" [not installed]");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(engine),worker.engine,label);
+      g_free(label);
+   }
+   GtkWidget *mode=gtk_combo_box_text_new();
+   GtkWidget *value=gtk_spin_button_new_with_range(0,5000,1);
+   GtkWidget *choices=gtk_combo_box_text_new();
+   GtkWidget *value_box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+   gtk_box_pack_start(GTK_BOX(value_box),value,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(value_box),choices,FALSE,FALSE,0);
+   GtkWidget *mode_label=gtk_label_new("Mode");
+   GtkWidget *value_label=gtk_label_new("Parameter");
+   GtkWidget *labels[]={gtk_label_new("Decoder"),mode_label,value_label};
+   GtkWidget *fields[]={engine,mode,value_box};
+   for(unsigned i=0;i<G_N_ELEMENTS(fields);i++) {
+      gtk_widget_set_halign(labels[i],GTK_ALIGN_END);
+      gtk_grid_attach(GTK_GRID(grid),labels[i],0,i,1,1);
+      gtk_grid_attach(GTK_GRID(grid),fields[i],1,i,1,1);
+   }
+   GtkWidget *status=gtk_label_new("Existing PCM wiring is preserved; incompatible decoder clocks are rejected.");
+   gtk_label_set_line_wrap(GTK_LABEL(status),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(status),48);
+   gtk_label_set_xalign(GTK_LABEL(status),0.);
+   gtk_grid_attach(GTK_GRID(grid),status,0,3,2,1);
+   g_object_set_data(G_OBJECT(engine),"rr-mode",mode);
+   g_object_set_data(G_OBJECT(engine),"rr-value",value);
+   g_object_set_data(G_OBJECT(engine),"rr-value-choices",choices);
+   g_object_set_data(G_OBJECT(engine),"rr-mode-label",mode_label);
+   g_object_set_data(G_OBJECT(engine),"rr-value-label",value_label);
+   g_signal_connect(engine,"changed",G_CALLBACK(routing_modem_engine_changed),NULL);
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(engine),current.engine)) {
+      gtk_widget_destroy(dlg);
+      return;
+   }
+   const rr_modem_ui_descriptor_t *desc=rr_modem_ui_find(current.engine);
+   if(desc) {
+      const char *saved_mode=current.option[0]?current.option:
+                              !strcmp(desc->modes,"auto")?"auto":
+                              rr_modem_ui_default_mode(desc);
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(mode),saved_mode);
+      if(rr_modem_ui_has_value_choices(desc)) {
+         gchar *value_id=g_strdup_printf("%u",current.value);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(choices),value_id);
+         g_free(value_id);
+      } else gtk_spin_button_set_value(GTK_SPIN_BUTTON(value),current.value);
+   }
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dlg)));
+   /* Reapply descriptor visibility after show_all. */
+   gtk_widget_set_visible(mode,desc && rr_modem_ui_has_mode_choice(desc));
+   gtk_widget_set_visible(mode_label,desc && rr_modem_ui_has_mode_choice(desc));
+   gtk_widget_set_visible(value_label,rr_modem_ui_has_parameter(desc));
+   gtk_widget_set_visible(value,rr_modem_ui_has_parameter(desc) &&
+                                !rr_modem_ui_has_value_choices(desc));
+   gtk_widget_set_visible(choices,rr_modem_ui_has_value_choices(desc));
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg),graph_canvas)==GTK_RESPONSE_ACCEPT) {
+      const char *type=gtk_combo_box_get_active_id(GTK_COMBO_BOX(engine));
+      const rr_modem_ui_descriptor_t *selected=rr_modem_ui_find(type);
+      const char *chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
+      const char *worker_mode=selected && !strcmp(selected->modes,"auto")?
+         rr_modem_ui_default_mode(selected):chosen;
+      unsigned parameter=0;
+      if(rr_modem_ui_has_parameter(selected)) {
+         const char *choice=rr_modem_ui_has_value_choices(selected)?
+            gtk_combo_box_get_active_id(GTK_COMBO_BOX(choices)):NULL;
+         parameter=choice?(unsigned)g_ascii_strtoull(choice,NULL,10):
+            (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value));
+      }
+      if(selected && worker_mode &&
+         rr_modem_ui_mode_supported(selected,worker_mode) &&
+         rr_modem_ui_value_allowed(selected,parameter))
+         (void)rr_local_modem_configure(slot,type,worker_mode,parameter);
+   }
+   gtk_widget_destroy(dlg);
+}
 static void routing_modem_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    unsigned slot=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"modem-slot"));
-   if(slot<1 || slot>RR_LOCAL_MODEM_MAX) return;
-   gchar *id=g_strdup_printf("modem%u",slot);
-   if(id) gtk_block_properties_dialog(id,graph_canvas);
-   g_free(id);
+   routing_modem_edit_dialog(slot);
 }
 
 static void routing_modem_send_text(GtkMenuItem *item, gpointer unused) {
@@ -14760,6 +14945,14 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    if (graph_node_drag < 0 && !rr_gtk_block_placement_active(&routing_place) &&
        topology_changed && routing_auto_placement_enabled)
       routing_layout_auto(FALSE);
+   /* A stale/healthy pair at the same saved origin looks like a truncated
+    * inactive backplate. Check on topology change and initial projection;
+    * the normal per-frame draw never modifies saved layout. */
+   static gboolean first_face_layout_check=TRUE;
+   if(topology_changed || first_face_layout_check) {
+      first_face_layout_check=FALSE;
+      routing_layout_resolve_coincident_faces();
+   }
    graph_canvas_update_size();
    routing_schematic_refresh_schedule();
    graph_profile_update_buttons();
@@ -17228,6 +17421,11 @@ static void routing_open_block_properties(const char *id) {
       gtk_widget_destroy(proxy);
       return;
    }
+   unsigned modem_slot=0;
+   if(rr_local_modem_property_slot(id,&modem_slot)) {
+      routing_modem_edit_dialog(modem_slot);
+      return;
+   }
    char *stable_id = g_strdup(id);
    gtk_block_properties_dialog(stable_id, graph_canvas);
    g_free(stable_id);
@@ -17348,11 +17546,6 @@ static void routing_context_add_view_actions(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(routing_context_zoom),
         G_CALLBACK(routing_context_select_filter),
         G_CALLBACK(routing_context_page_properties), NULL);
-   if (rr_logic_canvas_get_page() != 1) {
-      GtkWidget *remove = gtk_menu_item_new_with_label("Delete Current Page…");
-      g_signal_connect(remove, "activate", G_CALLBACK(routing_logic_page_edit), GINT_TO_POINTER(2));
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
-   }
 }
 static void routing_inspect_in_explorer(GtkMenuItem *item,gpointer unused) {
    (void)unused;
@@ -23127,6 +23320,61 @@ static void routing_mixer_rate_dialog(void) {
       g_object_unref(speakers);
    }
 }
+/* AF waterfall is a passive PCM sink. Auto follows each input's actual
+ * producer clock; a fixed clock accepts matching PCM only, never silently
+ * inserts a resampler. The view/popup remains a separate Show action. */
+static gboolean routing_af_waterfall_properties(unsigned slot) {
+   rr_audio_utility_info_t info={0};
+   if(!rr_audio_utility_get(slot,&info) ||
+      info.kind!=RR_UTILITY_AF_VIEW)return FALSE;
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("AF Waterfall Properties",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),10);
+   gtk_box_pack_start(GTK_BOX(body),grid,FALSE,FALSE,0);
+   GtkWidget *rate=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"auto",
+                             "Auto (follow input PCM)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"16000","16 kHz");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"44100","44.1 kHz");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"48000","48 kHz");
+   char chosen[16];
+   g_snprintf(chosen,sizeof(chosen),"%u",info.rate_hz);
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate),
+                                  info.rate_auto?"auto":chosen))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate),"auto");
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("PCM sample rate:"),0,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),rate,1,0,1,1);
+   GtkWidget *note=gtk_label_new(
+      "Auto uses the actual upstream clock. Fixed rate accepts matching "
+      "PCM only; no resampling is inserted. L/R input cables are preserved.");
+   gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(note),48);
+   gtk_label_set_xalign(GTK_LABEL(note),0.);
+   gtk_grid_attach(GTK_GRID(grid),note,0,1,2,1);
+   gtk_widget_show_all(body);
+   const gboolean accept=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas)
+                          ==GTK_RESPONSE_ACCEPT;
+   if(accept) {
+      const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
+      if(choice) {
+         rr_audio_utility_request_t req={.action='P',.slot=slot,
+            .value=!strcmp(choice,"auto")?0.f:
+                    (float)g_ascii_strtoull(choice,NULL,10)};
+         g_strlcpy(req.property,"rate_hz",sizeof(req.property));
+         rr_audio_utility_request(&req);
+         routing_queue();
+      }
+   }
+   gtk_widget_destroy(dialog);
+   return TRUE;
+}
 /* Utility blocks use a regular core event request. A selected PCM source
  * is connected at creation; unlike cosmetic graph nodes the source PCM
  * travels through the actual utility DSP host. This dialog also edits an
@@ -23171,6 +23419,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    }
    if (rr_audio_utility_radio_view(kind)) {
       if (existing) {
+         if(kind==RR_UTILITY_AF_VIEW)
+            return routing_af_waterfall_properties(existing);
          gtk_radio_widget_present(existing, kind);
          return TRUE;
       }
@@ -24893,6 +25143,18 @@ static gboolean routing_find_focus(const char *id, guint page) {
    graph_canvas_update_size();
    gtk_widget_queue_draw(graph_canvas);
    return TRUE;
+}
+static void routing_find_menu_scope_changed(GtkToggleButton *button,
+                                             gpointer unused) {
+   (void)unused;
+   rrclient_database_setting_set("ui.routing.find-only-this-page",
+      gtk_toggle_button_get_active(button)?"true":"false");
+}
+static void routing_find_menu_next(GtkButton *button,gpointer unused) {
+   (void)unused;
+   GtkWidget *popover=gtk_widget_get_ancestor(GTK_WIDGET(button),GTK_TYPE_POPOVER);
+   if(GTK_IS_POPOVER(popover))gtk_popover_popdown(GTK_POPOVER(popover));
+   routing_find_block_clicked(NULL,GINT_TO_POINTER(TRUE));
 }
 static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
    (void)button;
@@ -30377,9 +30639,39 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(add_button, "Add controls, effects, modems and gates (same menu as right-click on empty patchbay space)");
       g_signal_connect(add_button, "clicked", G_CALLBACK(routing_toolbar_add_clicked), NULL);
       
-      GtkWidget *find_button = gtk_button_new_with_label("Find Block");
-      gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
-      g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
+      /* Keep one-click search, but expose repeat-search and page-scope
+       * actions in a small adjacent dropdown. Ctrl+F and F3 still work. */
+      GtkWidget *find_button = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);
+      GtkWidget *find_open = gtk_button_new_with_label("Find Block");
+      gtk_widget_set_tooltip_text(find_open,
+         "Find a block (Ctrl+F); double-click a result to select and zoom");
+      g_signal_connect(find_open,"clicked",
+         G_CALLBACK(routing_find_block_clicked),NULL);
+      gtk_box_pack_start(GTK_BOX(find_button),find_open,FALSE,FALSE,0);
+      /* GtkMenuButton supplies its own theme-aware dropdown arrow. */
+      GtkWidget *find_more=gtk_menu_button_new();
+      gtk_widget_set_tooltip_text(find_more,"Find options and next match (F3)");
+      gtk_widget_set_size_request(find_more,24,-1);
+      gtk_box_pack_start(GTK_BOX(find_button),find_more,FALSE,FALSE,0);
+      GtkWidget *find_popover=gtk_popover_new(find_more);
+      GtkWidget *find_menu=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+      gtk_container_set_border_width(GTK_CONTAINER(find_menu),7);
+      GtkWidget *find_next=gtk_button_new_with_label("Find next (F3)");
+      g_signal_connect(find_next,"clicked",
+         G_CALLBACK(routing_find_menu_next),NULL);
+      gtk_box_pack_start(GTK_BOX(find_menu),find_next,FALSE,FALSE,0);
+      GtkWidget *find_scope=gtk_check_button_new_with_label("Only this page");
+      char *find_saved=rrclient_database_setting_get(
+         "ui.routing.find-only-this-page");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(find_scope),
+         g_strcmp0(find_saved,"false")!=0);
+      g_free(find_saved);
+      g_signal_connect(find_scope,"toggled",
+         G_CALLBACK(routing_find_menu_scope_changed),NULL);
+      gtk_box_pack_start(GTK_BOX(find_menu),find_scope,FALSE,FALSE,0);
+      gtk_container_add(GTK_CONTAINER(find_popover),find_menu);
+      gtk_widget_show_all(find_menu);
+      gtk_menu_button_set_popover(GTK_MENU_BUTTON(find_more),find_popover);
       
       GtkWidget *photo_button = rr_gtk_graph_photo_button_new(routing_graph_photo);
       GtkWidget *refresh_button = rr_icon_button("rotate-cw");

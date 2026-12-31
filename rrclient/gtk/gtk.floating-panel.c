@@ -3322,6 +3322,10 @@ static void panel_menu_action(GtkButton *button, gpointer data) {
 static void panel_menu_button_map(GtkWidget *button, gpointer data) {
    RRFloatPanel *p = data;
    if (p->menu && GTK_IS_WINDOW(gtk_widget_get_toplevel(button))) {
+      GtkWidget *roll_action = g_object_get_data(G_OBJECT(p->menu), "rr-roll-action");
+      if (GTK_IS_BUTTON(roll_action))
+         gtk_button_set_label(GTK_BUTTON(roll_action),
+                              p->rolled ? "Roll Down" : "Roll Up");
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), p->menu);
    }
 }
@@ -3677,6 +3681,13 @@ static void panel_chrome(RRFloatPanel *p) {
          gtk_widget_queue_draw(p->content_scroller);
       }
    }
+   /* Compact widgets normally keep the header hidden. When rolled up,
+    * the face (including its overflow button) disappears, so expose the
+    * header overflow to leave a way to roll down again. */
+   if (p->compact_menu_button && p->header) {
+      gtk_widget_set_no_show_all(p->header, !p->rolled);
+      gtk_widget_set_visible(p->header, p->rolled);
+   }
    /* The resize grip belongs to the expanded panel only. */
    panel_resize_targets_visibility(p);
 
@@ -3689,6 +3700,12 @@ static void panel_chrome(RRFloatPanel *p) {
       rr_icon_set(roll_icon, p->rolled ? "rolldown" : "rollup");
    }
    gtk_widget_set_tooltip_text(p->roll, p->rolled ? "Roll down panel" : "Roll up panel");
+   if (p->menu) {
+      GtkWidget *roll_action = g_object_get_data(G_OBJECT(p->menu), "rr-roll-action");
+      if (GTK_IS_BUTTON(roll_action))
+         gtk_button_set_label(GTK_BUTTON(roll_action),
+                              p->rolled ? "Roll Down" : "Roll Up");
+   }
 }
 
 void rr_floating_panel_restore(RRFloatPanel *p) {
@@ -3863,10 +3880,21 @@ static void panel_close(GtkButton *button, gpointer data) {
       }
    }
 }
-/* Double-clicking the ellipsis is a shortcut for Close/Hide.
- * Defer the action until GTK has finished dispatching the second press:
- * an on_close callback may destroy the panel and its menu button. Hold
- * the frame, and resolve its still-live owner rather than retaining p. */
+/* The first click must NOT open the popover immediately: GtkPopover
+ * grabs input on presentation, so the second click otherwise never
+ * reaches the menu button. Defer only the single-click menu action until
+ * the configured GTK double-click interval has expired. */
+#define PANEL_MENU_CLICK_TIMER "rr-panel-menu-click-timer"
+#define PANEL_MENU_DOUBLE_DONE "rr-panel-menu-double-done"
+static gboolean panel_menu_open_delayed(gpointer data) {
+   GtkWidget *button=GTK_WIDGET(data);
+   g_object_set_data(G_OBJECT(button),PANEL_MENU_CLICK_TIMER,NULL);
+   if(!gtk_widget_in_destruction(button) && gtk_widget_get_mapped(button))
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button),TRUE);
+   return G_SOURCE_REMOVE;
+}
+/* Closing from a mouse press can destroy the widget currently dispatching
+ * the event. Hold its frame and resolve the live owner at idle time. */
 static gboolean panel_menu_double_close_idle(gpointer data) {
    GtkWidget *frame=GTK_WIDGET(data);
    if(!gtk_widget_in_destruction(frame)) {
@@ -3883,13 +3911,72 @@ static gboolean panel_menu_double_close_idle(gpointer data) {
 static gboolean panel_menu_double_press(GtkWidget *widget,
                                         GdkEventButton *event,gpointer data) {
    RRFloatPanel *p=data;
-   (void)widget;
-   if(!p || !p->closable || event->button!=GDK_BUTTON_PRIMARY ||
-      event->type!=GDK_2BUTTON_PRESS)return FALSE;
-   if(p->menu)gtk_popover_popdown(GTK_POPOVER(p->menu));
-   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,panel_menu_double_close_idle,
-      g_object_ref(p->frame),(GDestroyNotify)g_object_unref);
+   if(!p || !event || event->button!=GDK_BUTTON_PRIMARY)return FALSE;
+   if(event->type!=GDK_BUTTON_PRESS && event->type!=GDK_2BUTTON_PRESS)
+      return FALSE;
+   /* Swallow the extra PRESS GTK can send alongside 2BUTTON_PRESS;
+    * it must not enqueue another single-click popover. */
+   if(g_object_get_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE))
+      return TRUE;
+   guint pending=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER));
+   if(pending) {
+      g_source_remove(pending);
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER,NULL);
+   }
+   if(event->type==GDK_2BUTTON_PRESS) {
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE,
+                        GINT_TO_POINTER(1));
+      if(p->closable) {
+         if(GTK_IS_POPOVER(p->menu))
+            gtk_popover_popdown(GTK_POPOVER(p->menu));
+         g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,panel_menu_double_close_idle,
+            g_object_ref(p->frame),(GDestroyNotify)g_object_unref);
+      }
+      return TRUE;
+   }
+   if(!pending) {
+      gint delay=400;
+      GtkSettings *settings=gtk_widget_get_settings(widget);
+      if(settings)
+         g_object_get(settings,"gtk-double-click-time",&delay,NULL);
+      guint id=g_timeout_add_full(G_PRIORITY_DEFAULT,
+         CLAMP(delay,150,1000),panel_menu_open_delayed,
+         g_object_ref(widget),(GDestroyNotify)g_object_unref);
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER,
+                        GUINT_TO_POINTER(id));
+   }
    return TRUE;
+}
+static gboolean panel_menu_double_release(GtkWidget *widget,
+                                          GdkEventButton *event,gpointer data) {
+   (void)data;
+   if(event && event->button==GDK_BUTTON_PRIMARY &&
+      g_object_get_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE)) {
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_DOUBLE_DONE,NULL);
+      return TRUE;
+   }
+   /* PRESS was handled here rather than by GtkButton; let the ordinary
+    * release finish without activating GtkMenuButton a second time. */
+   return event && event->button==GDK_BUTTON_PRIMARY;
+}
+static void panel_menu_button_unrealize_cancel(GtkWidget *widget,gpointer unused) {
+   (void)unused;
+   guint pending=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER));
+   if(pending) {
+      g_source_remove(pending);
+      g_object_set_data(G_OBJECT(widget),PANEL_MENU_CLICK_TIMER,NULL);
+   }
+}
+static void panel_menu_double_click_bind(GtkWidget *button,RRFloatPanel *p) {
+   gtk_widget_add_events(button,GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK);
+   g_signal_connect(button,"button-press-event",
+                    G_CALLBACK(panel_menu_double_press),p);
+   g_signal_connect(button,"button-release-event",
+                    G_CALLBACK(panel_menu_double_release),p);
+   g_signal_connect(button,"unrealize",
+                    G_CALLBACK(panel_menu_button_unrealize_cancel),NULL);
 }
 
 /* A dock is armed by intentionally pushing the panel's unbounded drag
@@ -4722,6 +4809,30 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    GtkWidget *handle = gtk_event_box_new();
    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
    p->header = handle;
+   /* Header styling must follow GTK at runtime: Dark/Light changes are
+    * common while a panel is docked, floated or rolled up. Keep its title
+    * and overflow control high-contrast without hard-coded dark chrome. */
+   static gsize title_css_installed=0;
+   if(g_once_init_enter(&title_css_installed)) {
+      GtkCssProvider *title_css=gtk_css_provider_new();
+      gtk_css_provider_load_from_data(title_css,
+         ".rr-floating-panel-titlebar { background-color:shade(@theme_bg_color,0.94);"
+         " color:@theme_fg_color;"
+         " border-bottom:1px solid alpha(@theme_fg_color,0.20);"
+         " border-radius:3px 3px 0 0; }"
+         ".rr-floating-panel-titlebar label,"
+         ".rr-floating-panel-titlebar button { color:@theme_fg_color; }",
+         -1,NULL);
+      GdkScreen *screen=gtk_widget_get_screen(p->frame);
+      if(!screen)screen=gdk_screen_get_default();
+      if(screen)
+         gtk_style_context_add_provider_for_screen(screen,
+            GTK_STYLE_PROVIDER(title_css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+      g_object_unref(title_css);
+      g_once_init_leave(&title_css_installed,1);
+   }
+   gtk_style_context_add_class(gtk_widget_get_style_context(handle),
+                               "rr-floating-panel-titlebar");
    gtk_container_add(GTK_CONTAINER(handle), header);
    p->header_scale_wrapper = handle; /* unscaled child of the single panel transform */
    gtk_box_pack_start(GTK_BOX(panel), handle, FALSE, FALSE, 0);
@@ -4730,8 +4841,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(handle, "motion-notify-event", G_CALLBACK(drag_move), p);
    g_signal_connect(handle, "button-release-event", G_CALLBACK(drag_release), p);
    gtk_widget_set_tooltip_text(handle, "Drag to move panel; hold Shift to disable snapping");
-   /* Keep roll-up in the header; Close and Minimize live in overflow
-    * so compact control panels do not grow wider for redundant chrome. */
+   /* Roll-up, Close and Minimize live in the overflow menu so
+    * small widget headers have room for their titles and controls. */
    p->roll = rr_icon_button("rollup");
    g_signal_connect(p->roll, "clicked", G_CALLBACK(panel_roll), p);
    gtk_widget_set_tooltip_text(p->roll, "Roll up panel");
@@ -4739,15 +4850,14 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
     * during a GtkButton::clicked handler made this menu fail to open. */
    GtkWidget *menu_button = gtk_menu_button_new();
    p->menu_button = menu_button;
-   g_signal_connect(menu_button,"button-press-event",
-                    G_CALLBACK(panel_menu_double_press),p);
+   panel_menu_double_click_bind(menu_button,p);
    p->close_button = rr_icon_button("close");
    g_signal_connect(p->close_button, "clicked", G_CALLBACK(panel_close), p);
    gtk_widget_set_tooltip_text(p->close_button, "Close panel");
    gtk_button_set_image(GTK_BUTTON(menu_button), rr_icon_new("menu"));
    gtk_button_set_relief(GTK_BUTTON(menu_button), GTK_RELIEF_NONE);
-   /* Compact chrome: only overflow and roll-up are visible in the header.
-    * Close and minimize remain actionable from the overflow popover. */
+   /* The overflow button is the only visible header control; all other
+    * window actions remain available in its menu. */
    GtkCssProvider *chrome_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(chrome_css, ".rr-panel-chrome-button { padding: 0 2px; min-height: 0; min-width: 0; }", -1, NULL);
    GtkWidget *chrome_buttons[] = {p->roll, menu_button, p->close_button};
@@ -4768,9 +4878,9 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_object_unref(chrome_css);
    gtk_widget_set_tooltip_text(menu_button,
       "Panel settings; double-click to close/hide");
-   /* pack_end is reverse visual order: roll  ... */
    gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);
-   gtk_box_pack_end(GTK_BOX(header), p->roll, FALSE, FALSE, 0);
+   /* Keep the legacy roll widget available internally, but never show it. */
+   gtk_widget_set_no_show_all(p->roll, TRUE);
    /* Keep settings alive across dock/undock; the map/unmap handlers
     * attach the popover to the button only within a valid toplevel. */
    p->menu = g_object_ref_sink(gtk_popover_new(NULL));
@@ -4838,7 +4948,11 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    }
    /* Keep Bring to Front under Stacking only; the separate button was
     * a duplicate of the same action in this panel menu. */
-   panel_menu_add_action(p, settings, "Roll up / expand", "roll");
+   panel_menu_add_action(p, settings, p->rolled ? "Roll Down" : "Roll Up", "roll");
+   GList *roll_controls = gtk_container_get_children(GTK_CONTAINER(settings));
+   g_object_set_data(G_OBJECT(p->menu), "rr-roll-action",
+                     g_list_last(roll_controls)->data);
+   g_list_free(roll_controls);
    /* Also available in right-click chrome; registered only for panels
     * with a genuine graph element, never for unrelated utility dialogs. */
    panel_menu_add_action(p, settings, "Show in graph", "show-graph");
@@ -5756,15 +5870,14 @@ void rr_floating_panel_set_compact(RRFloatPanel *p, GtkWidget *drag_handle) {
                                      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
       g_object_unref(css);
       gtk_overlay_add_overlay(GTK_OVERLAY(p->face_overlay),menu);
-      g_signal_connect(menu,"button-press-event",
-                       G_CALLBACK(panel_menu_double_press),p);
+      panel_menu_double_click_bind(menu,p);
       g_signal_connect(menu,"map",G_CALLBACK(panel_menu_button_map),p);
       g_signal_connect(menu,"unmap",G_CALLBACK(panel_menu_button_unmap),p);
       gtk_widget_show(menu);
    }
    /* no_show_all is essential: other tabs call gtk_widget_show_all() on their parent overlay and must not resurrect compact chrome. */
-   gtk_widget_set_no_show_all(p->header, TRUE);
-   gtk_widget_hide(p->header);
+   gtk_widget_set_no_show_all(p->header, !p->rolled);
+   gtk_widget_set_visible(p->header, p->rolled);
    gtk_style_context_add_class(gtk_widget_get_style_context(p->frame), "rr-compact-panel");
    GtkCssProvider *css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(css, ".rr-floating-panel.rr-compact-panel { padding: 2px; border-radius: 3px; }", -1, NULL);

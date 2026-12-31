@@ -386,7 +386,8 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       PROP("recorder_dropped", "Dropped frames", "", st.dropped, 0, G_MAXDOUBLE, 1, false, false);
       return out ? MIN(count, capacity) : count;
    }
-   PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1,
+   PROP("rate_hz", "PCM sample rate (0=Auto)", "Hz", info.kind==RR_UTILITY_AF_VIEW && info.rate_auto?0:info.rate_hz, info.kind==RR_UTILITY_AF_VIEW?0:16000, 48000, 1,
+        info.kind==RR_UTILITY_AF_VIEW ||
         rr_audio_utility_testgen(info.kind) || info.kind=='N' ||
         info.kind=='Z' || strchr("MTEPJ",info.kind) ||
         strchr("FGSLVCYlbh",info.kind), false);
@@ -2841,7 +2842,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          return;
       }
       unsigned rate = 16000;
-      bool auto_rate = (r->kind == 'R' || r->kind == 'Z' ||
+      bool auto_rate = (r->kind == RR_UTILITY_AF_VIEW ||
+                        r->kind == 'R' || r->kind == 'Z' ||
                         strchr("MTEPJ",r->kind) ||
                         strchr("FGSLVCYlbh",r->kind)) &&
                        r->value == 0.f;
@@ -3008,7 +3010,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
        * PCM (including during restore). */
    } else if (!u->info.active ||
               (rr_audio_utility_radio_view(u->info.kind) && r->action != 'D' &&
-               !(u->info.kind == RR_UTILITY_AF_VIEW && (r->action == 'I' || r->action == 'J')))) {
+               !(u->info.kind == RR_UTILITY_AF_VIEW &&
+                 (r->action == 'I' || r->action == 'J' || r->action == 'P')))) {
       return;
    } else if (r->action == 'D') {
       unsigned incoming = 0;
@@ -3411,6 +3414,30 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       u->info.muted_pcm = r->value >= .5f;
       util_save(slot, "muted_pcm", u->info.muted_pcm ? "1" : "0");
    } else if (r->action == 'P') {
+      if(u->info.kind==RR_UTILITY_AF_VIEW &&
+         !strcmp(r->property,"rate_hz")) {
+         /* A passive tap never changes the upstream clock. Auto accepts
+          * each producer's native PCM rate; fixed clocks only observe
+          * matching input frames. Do not create an implicit resampler. */
+         if(!isfinite(r->value) ||
+            (r->value!=0.f && r->value!=16000.f &&
+             r->value!=44100.f && r->value!=48000.f))return;
+         const bool automatic=r->value==0.f;
+         const unsigned fixed=automatic?u->info.rate_hz:(unsigned)r->value;
+         if(automatic!=u->info.rate_auto || fixed!=u->info.rate_hz) {
+            u->info.rate_auto=automatic;
+            u->info.rate_hz=fixed;
+            if(automatic)util_save(slot,"rate","auto");
+            else util_save_num(slot,"rate",(float)fixed);
+            rr_af_spectrum_forget(id);
+            char right_id[80];
+            g_snprintf(right_id,sizeof(right_id),"%s:right",id);
+            rr_af_spectrum_forget(right_id);
+            event_emit("client.audio.route.changed",NULL,NULL);
+         }
+         if(!utility_restoring)utility_confirmed_emit(r);
+         return;
+      }
       if(!strcmp(r->property,"rate_hz") &&
          (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='N' ||
           u->info.kind=='Z' || strchr("MTEPJ",u->info.kind) ||
@@ -4256,6 +4283,8 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       const gboolean left = !strcmp(u->info.source_a, source);
       const gboolean right = !strcmp(u->info.source_b, source);
       if (!left && !right) continue;
+      if(!u->info.rate_auto && format->sample_rate_hz!=u->info.rate_hz)
+         continue; /* Fixed-rate AF view must not imply upstream SRC. */
       char id[64];
       util_id(slot, id, sizeof(id));
       /* L-only is mono. An interleaved producer contributes L and R only
