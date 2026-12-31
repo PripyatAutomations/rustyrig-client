@@ -12,7 +12,7 @@ header = (root / "rrclient/gtk/gtk.spectrum.h").read_text()
 assert 'USE_OPENGL ?= true' in rules
 assert 'pkg-config --exists epoxy' in rules
 assert '-DRR_WATERFALL_GPU_GL=1' in rules
-assert 'void rr_gtk_waterfall_gl_stats(void);' in header
+assert 'char *rr_gtk_waterfall_gl_stats(void);' in header
 assert 'void rr_gtk_waterfall_gl_reinitialize(void);' in header
 assert 'OpenGL compiled=yes libepoxy=yes' in view
 assert 'OpenGL compiled=no' in view
@@ -24,4 +24,5 @@ assert 'state->frames++' in gpu
 assert 'rr_debug_menu_with_gl()' in window
 assert 'Re-Initialize OpenGL' in window
 assert 'OpenGL Stats (Log tab)' in window
+assert 'gtk_message_dialog_format_secondary_text' in window
 print('waterfall OpenGL debugging source contracts: PASS')
