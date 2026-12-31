@@ -11462,26 +11462,6 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          continue;
       }
       rr_gtk_graph_node_t *visual=&all[g->node_count + shown];
-      /* Color the trunk row by its remote pin, not by the label's
-       * leading block ID (which would make every PCM row look alike). */
-      for (guint pi=0;pi<shapes[shown].count;pi++) {
-         const rrui_trunk_pin_t *pin=&shapes[shown].pins[pi];
-         rr_gtk_graph_port_t *port=
-            &ports[shown * RRS_PATCH_MAX_PORTS + pi];
-         if (pin->spare || port->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO)
-            continue;
-         const char *socket=strrchr(pin->label,':');
-         socket=socket ? socket+1 : pin->label;
-         /* Port styling is semantic and independent of connector
-          * direction. R and right-labelled PCM lanes are violet. */
-         if (!g_ascii_strcasecmp(socket,"R") ||
-             !g_ascii_strcasecmp(socket,"R IN") ||
-             !g_ascii_strcasecmp(socket,"R OUT") ||
-             !g_ascii_strcasecmp(socket,"RIGHT"))
-            port->name="R";
-         /* The full peer endpoint remains visible in the row caption,
-          * while the color classification is performed on the socket. */
-      }
       if (shapes[shown].compound) {
          /* Printed schematics need the referenced page number, not a
           * click-only navigation hint. The label is presentation-only. */
