@@ -28278,10 +28278,13 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
             ok = routing_trunk_attach_serial(routing_trunk_wire_drag, routing_trunk_pin_drag, (guint)serial, kind, gx, gy);
          }
       }
-      routing_trunk_wire_drag[0] = routing_trunk_pin_drag[0] = 0;
       if (!ok) {
-         g_warning("Routing: trunk cable refused (type, page, or live route)");
+         /* A failed trunk-to-block drag was previously silent in the
+          * graph UI; preserve its originating circuit in the diagnostic. */
+         routing_connection_refused(routing_trunk_wire_drag,
+            "trunk peer", "Trunk pin, PCM rate, or destination is incompatible");
       }
+      routing_trunk_wire_drag[0] = routing_trunk_pin_drag[0] = 0;
       graph_canvas_update_size();
       return TRUE;
    }
