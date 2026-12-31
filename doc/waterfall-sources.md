@@ -51,11 +51,16 @@ axis, hover readout and tuning interaction drawn by GTK/Cairo on top. The
 normal **2D** waterfalls remain Cairo-based. FFT and spectrum rows, source
 frequency mapping, RX/TX control and DSP workers are unchanged.
 
-On native Linux GTK builds, the OpenGL backend is compiled automatically
+On native Linux GTK builds, OpenGL is selected by default and compiled
 when `pkg-config --exists epoxy` succeeds (install `libepoxy-dev` if
-needed). The renderer is activated automatically for 3D when an accelerated
-OpenGL context is available; llvmpipe/softpipe/swrast and failed contexts
-keep the Cairo perspective renderer. No extra dependency is required for
+needed). In rrpk, `./toolkit menuconfig` offers **Client modules →
+OpenGL GPU for 3D waterfalls**, enabled by default. Switching it off sets
+`USE_OPENGL=false` for direct source builds or the Debian build profile
+`pkg.rustyrig.no-opengl`; this omits the OpenGL code at compile time.
+Direct in-tree builds also accept `make USE_OPENGL=false`.
+The renderer is activated automatically for 3D when an accelerated OpenGL
+context is available; llvmpipe/softpipe/swrast and failed contexts keep
+the Cairo perspective renderer. No extra dependency is required for
 software-only or Windows builds.
 
 To force the software path for comparisons or diagnosis, launch the GTK
