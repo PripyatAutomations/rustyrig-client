@@ -4094,21 +4094,22 @@ void rr_gtk_spectrum_require_rf_owner(GtkWidget *view) {
 }
 
 
-/* Debug-menu diagnostics operate on existing viewer surfaces only.
- * They never reset sample rings or change the 2D/3D preference. */
+/* Debug actions inspect existing surfaces without clearing any FFT history.
+ * Return a human-readable report for dialogs even if INFO logs are filtered. */
 #ifdef RR_WATERFALL_GPU_GL
-static void waterfall_gl_stats_surface(const char *kind,GtkWidget *drawing) {
+static void waterfall_gl_stats_surface(GString *report,const char *kind,GtkWidget *drawing) {
    if(!drawing)return;
    GtkWidget *area=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
    if(!area) {
-      Log(LOG_INFO,"gtk.waterfall.debug","OpenGL %s: no GL area (software override or absent surface)",kind);
+      g_string_append_printf(report,"%s: no GL area (software override or absent surface)\n",kind);
       return;
    }
    rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
    const GError *error=gtk_gl_area_get_error(GTK_GL_AREA(area));
-   Log(LOG_INFO,"gtk.waterfall.debug",
-       "OpenGL %s: realized=%s mapped=%s ready=%s failed=%s renderer=%s init_attempts=%" G_GUINT64_FORMAT
-       " frames=%" G_GUINT64_FORMAT " context_error=%s",
+   g_string_append_printf(report,
+       "%s: realized=%s mapped=%s ready=%s failed=%s\n"
+       "  renderer=%s attempts=%" G_GUINT64_FORMAT " GPU frames=%" G_GUINT64_FORMAT "\n"
+       "  context error=%s\n",
        kind,gtk_widget_get_realized(area)?"yes":"no",
        gtk_widget_get_mapped(area)?"yes":"no",
        state&&state->ready?"yes":"no",state&&state->failed?"yes":"no",
@@ -4123,8 +4124,6 @@ static void waterfall_gl_retry_surface(GtkWidget *drawing) {
    rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
    if(!state)return;
    if(gtk_widget_get_realized(area)) {
-      /* Release GPU objects on their owning context; then recreate GTK's
-       * context too, so a transient creation error can be retried. */
       rr_wf_gl_release(area,NULL);
       gtk_widget_unrealize(area);
       gtk_gl_area_set_error(GTK_GL_AREA(area),NULL);
@@ -4136,30 +4135,33 @@ static void waterfall_gl_retry_surface(GtkWidget *drawing) {
    waterfall_gpu_queue(drawing);
 }
 #endif
-void rr_gtk_waterfall_gl_stats(void) {
+char *rr_gtk_waterfall_gl_stats(void) {
+   GString *report=g_string_new(NULL);
 #ifdef RR_WATERFALL_GPU_GL
    const char *override=g_getenv("RR_WATERFALL_SOFTWARE");
-   Log(LOG_INFO,"gtk.waterfall.debug",
-       "OpenGL compiled=yes libepoxy=yes RR_WATERFALL_SOFTWARE=%s GPU-only-3D=%s",
+   g_string_append_printf(report,
+       "OpenGL compiled=yes libepoxy=yes\nRR_WATERFALL_SOFTWARE=%s\nGPU-only-3D=%s\n",
        override?override:"unset",waterfall_3d_requires_gpu()?"yes":"no");
    guint af=0,rf=0;
    for(GList *it=af_viewers;it;it=it->next) {
       spectrum_panel_t *p=it->data;
-      waterfall_gl_stats_surface("AF",p->drawing);
-      waterfall_gl_stats_surface("AF fullscreen",p->fullscreen_drawing);
+      waterfall_gl_stats_surface(report,"AF",p->drawing);
+      waterfall_gl_stats_surface(report,"AF fullscreen",p->fullscreen_drawing);
       af++;
    }
    for(GList *it=rf_viewers;it;it=it->next) {
       rf_strip_t *p=it->data;
-      waterfall_gl_stats_surface("RF",p->drawing);
-      waterfall_gl_stats_surface("RF fullscreen",p->fullscreen_drawing);
+      waterfall_gl_stats_surface(report,"RF",p->drawing);
+      waterfall_gl_stats_surface(report,"RF fullscreen",p->fullscreen_drawing);
       rf++;
    }
-   Log(LOG_INFO,"gtk.waterfall.debug","OpenGL viewer count: AF=%u RF=%u",af,rf);
+   g_string_append_printf(report,"Viewers: AF=%u RF=%u\n",af,rf);
 #else
-   Log(LOG_WARN,"gtk.waterfall.debug",
-       "OpenGL compiled=no (check USE_OPENGL and pkg-config epoxy at build time)");
+   g_string_append(report,
+       "OpenGL compiled=no (check USE_OPENGL and pkg-config epoxy at build time)\n");
 #endif
+   Log(LOG_INFO,"gtk.waterfall.debug","OpenGL stats:\n%s",report->str);
+   return g_string_free(report,FALSE);
 }
 void rr_gtk_waterfall_gl_reinitialize(void) {
 #ifdef RR_WATERFALL_GPU_GL
@@ -4180,7 +4182,8 @@ void rr_gtk_waterfall_gl_reinitialize(void) {
    }
    Log(LOG_INFO,"gtk.waterfall.debug",
        "OpenGL reinitialization requested for existing waterfall viewers; buffered history retained");
-   rr_gtk_waterfall_gl_stats();
+   char *report=rr_gtk_waterfall_gl_stats();
+   g_free(report);
 #else
    Log(LOG_WARN,"gtk.waterfall.debug",
        "OpenGL reinitialization unavailable: support was not compiled");
