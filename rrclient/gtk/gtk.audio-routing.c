@@ -24894,6 +24894,18 @@ static gboolean routing_find_focus(const char *id, guint page) {
    gtk_widget_queue_draw(graph_canvas);
    return TRUE;
 }
+static void routing_find_menu_scope_changed(GtkToggleButton *button,
+                                             gpointer unused) {
+   (void)unused;
+   rrclient_database_setting_set("ui.routing.find-only-this-page",
+      gtk_toggle_button_get_active(button)?"true":"false");
+}
+static void routing_find_menu_next(GtkButton *button,gpointer unused) {
+   (void)unused;
+   GtkWidget *popover=gtk_widget_get_ancestor(GTK_WIDGET(button),GTK_TYPE_POPOVER);
+   if(GTK_IS_POPOVER(popover))gtk_popover_popdown(GTK_POPOVER(popover));
+   routing_find_block_clicked(NULL,GINT_TO_POINTER(TRUE));
+}
 static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    GtkListStore *store = rr_gtk_find_block_store();
@@ -30377,9 +30389,39 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(add_button, "Add controls, effects, modems and gates (same menu as right-click on empty patchbay space)");
       g_signal_connect(add_button, "clicked", G_CALLBACK(routing_toolbar_add_clicked), NULL);
       
-      GtkWidget *find_button = gtk_button_new_with_label("Find Block");
-      gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
-      g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
+      /* Keep one-click search, but expose repeat-search and page-scope
+       * actions in a small adjacent dropdown. Ctrl+F and F3 still work. */
+      GtkWidget *find_button = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);
+      GtkWidget *find_open = gtk_button_new_with_label("Find Block");
+      gtk_widget_set_tooltip_text(find_open,
+         "Find a block (Ctrl+F); double-click a result to select and zoom");
+      g_signal_connect(find_open,"clicked",
+         G_CALLBACK(routing_find_block_clicked),NULL);
+      gtk_box_pack_start(GTK_BOX(find_button),find_open,FALSE,FALSE,0);
+      GtkWidget *find_more=gtk_menu_button_new();
+      gtk_button_set_image(GTK_BUTTON(find_more),rr_icon_new("chevron-down"));
+      gtk_widget_set_tooltip_text(find_more,"Find options and next match (F3)");
+      gtk_widget_set_size_request(find_more,24,-1);
+      gtk_box_pack_start(GTK_BOX(find_button),find_more,FALSE,FALSE,0);
+      GtkWidget *find_popover=gtk_popover_new(find_more);
+      GtkWidget *find_menu=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+      gtk_container_set_border_width(GTK_CONTAINER(find_menu),7);
+      GtkWidget *find_next=gtk_button_new_with_label("Find next (F3)");
+      g_signal_connect(find_next,"clicked",
+         G_CALLBACK(routing_find_menu_next),NULL);
+      gtk_box_pack_start(GTK_BOX(find_menu),find_next,FALSE,FALSE,0);
+      GtkWidget *find_scope=gtk_check_button_new_with_label("Only this page");
+      char *find_saved=rrclient_database_setting_get(
+         "ui.routing.find-only-this-page");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(find_scope),
+         g_strcmp0(find_saved,"false")!=0);
+      g_free(find_saved);
+      g_signal_connect(find_scope,"toggled",
+         G_CALLBACK(routing_find_menu_scope_changed),NULL);
+      gtk_box_pack_start(GTK_BOX(find_menu),find_scope,FALSE,FALSE,0);
+      gtk_container_add(GTK_CONTAINER(find_popover),find_menu);
+      gtk_widget_show_all(find_menu);
+      gtk_menu_button_set_popover(GTK_MENU_BUTTON(find_more),find_popover);
       
       GtkWidget *photo_button = rr_gtk_graph_photo_button_new(routing_graph_photo);
       GtkWidget *refresh_button = rr_icon_button("rotate-cw");
