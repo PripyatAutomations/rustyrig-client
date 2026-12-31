@@ -9752,54 +9752,58 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
          gtk_entry_get_text(GTK_ENTRY(endpoint)));
       gboolean valid=rr_audio_route_message_trunk_config(&next,NULL,NULL);
       if(valid && paired) {
-         rr_remote_audio_profile_t desired={0};
-         const char *chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(codec));
-         const char *rate_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
-         const char *channels_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels));
-         valid=chosen && rate_id && channels_id;
-         if(valid) {
-            gboolean recognized=FALSE;
-            for(unsigned i=0;i<=RR_REMOTE_AUDIO_PCM_HQ;i++)
+         rr_remote_audio_config_t desired={0};
+         rr_remote_audio_profile_t *profiles[]={&desired.lq,&desired.hq};
+         double raw_kbps=0.;
+         gboolean recognized=TRUE;
+         for(guint lane=0;lane<2;lane++) {
+            const char *chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(codecs[lane]));
+            const char *rate_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rates[lane]));
+            const char *channels_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels[lane]));
+            if(!chosen || !rate_id || !channels_id) {
+               recognized=FALSE;break;
+            }
+            gboolean codec_found=FALSE;
+            for(unsigned i=RR_REMOTE_AUDIO_OFF;i<=RR_REMOTE_AUDIO_PCM_HQ;i++)
                if(!strcmp(chosen,rr_remote_audio_codec_name((rr_remote_audio_codec_t)i))) {
-                  desired.codec=(rr_remote_audio_codec_t)i;
-                  recognized=TRUE;break;
+                  profiles[lane]->codec=(rr_remote_audio_codec_t)i;
+                  codec_found=TRUE;break;
                }
-            desired.rate_hz=(unsigned)g_ascii_strtoull(rate_id,NULL,10);
-            desired.channels=(unsigned)g_ascii_strtoull(channels_id,NULL,10);
-            valid=recognized && rr_remote_audio_profile_valid(&desired) &&
-                  rr_remote_audio_profile_set_trunk(&next,&desired);
-            if(valid && (desired.codec==RR_REMOTE_AUDIO_PCM_LQ ||
-                         desired.codec==RR_REMOTE_AUDIO_PCM_HQ)) {
-               /* Use the actual 16-bit sample clock rather than the
-                * truncated integer kbps helper: 44.1 kHz = 705.6 kbps
-                * mono / 1411.2 kbps stereo, before framing. */
-               const double kbps=(double)desired.rate_hz*
-                                  (double)desired.channels*16.0/1000.0;
-               char warning[512];
-               g_snprintf(warning,sizeof(warning),
-                  "Uncompressed PCM: %.1f kbit/sec per active stream "
-                  "(%.1f kbit/sec for simultaneous send and receive). "
-                  "This excludes IP, WebSocket/TLS and packet overhead; "
-                  "actual link usage will be higher. "
-                  "Use PCM anyway, or return to choose compressed audio?",
-                  kbps,2.0*kbps);
-               GtkWidget *confirm=gtk_message_dialog_new(parent,
-                  GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"%s",warning);
-               gtk_dialog_add_buttons(GTK_DIALOG(confirm),
-                  "_Change codec",GTK_RESPONSE_CANCEL,
-                  "_Continue with PCM",GTK_RESPONSE_ACCEPT,NULL);
-               gboolean accepted=rr_gtk_mdi_dialog_run(
-                  GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
-               gtk_widget_destroy(confirm);
-               if(!accepted) {
-                  gtk_widget_grab_focus(codec);
-                  continue; /* Keep Properties open to change codec. */
-               }
+            if(!codec_found) {recognized=FALSE;break;}
+            profiles[lane]->rate_hz=(unsigned)g_ascii_strtoull(rate_id,NULL,10);
+            profiles[lane]->channels=(unsigned)g_ascii_strtoull(channels_id,NULL,10);
+            if(profiles[lane]->codec==RR_REMOTE_AUDIO_PCM_LQ ||
+               profiles[lane]->codec==RR_REMOTE_AUDIO_PCM_HQ)
+               raw_kbps+=(double)profiles[lane]->rate_hz*
+                         (double)profiles[lane]->channels*16.0/1000.0;
+         }
+         valid=recognized && rr_remote_audio_config_valid(&desired) &&
+               rr_remote_audio_config_set_trunk(&next,&desired);
+         if(valid && raw_kbps>0.) {
+            char warning[512];
+            g_snprintf(warning,sizeof(warning),
+               "Uncompressed PCM: %.1f kbit/sec per direction across enabled lanes "
+               "(%.1f kbit/sec for simultaneous send and receive). "
+               "This excludes IP, WebSocket/TLS and packet overhead; "
+               "actual link usage will be higher. "
+               "Use PCM anyway, or return to choose compressed audio?",
+               raw_kbps,2.0*raw_kbps);
+            GtkWidget *confirm=gtk_message_dialog_new(parent,
+               GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"%s",warning);
+            gtk_dialog_add_buttons(GTK_DIALOG(confirm),
+               "_Change codec",GTK_RESPONSE_CANCEL,
+               "_Continue with PCM",GTK_RESPONSE_ACCEPT,NULL);
+            gboolean accepted=rr_gtk_mdi_dialog_run(
+               GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
+            gtk_widget_destroy(confirm);
+            if(!accepted) {
+               gtk_widget_grab_focus(codecs[0]);
+               continue;
             }
          }
          if(!valid)audio_status_set(
-            "Invalid audio profile or PCM bandwidth not accepted. "
-            "LQ uses 16 kHz mono; HQ uses 44.1/48 kHz mono or stereo.");
+            "Invalid LQ/HQ audio configuration. LQ is 16 kHz mono; "
+            "HQ is 44.1/48 kHz mono or stereo.");
       }
       if(valid && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(secure_messages))) {
          const size_t len=strlen(next.state);
