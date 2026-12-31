@@ -812,27 +812,27 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    /* An explicit PCM subscription enables a separate whole-stream gate.
     * Ordinary Boolean-only gates should not advertise orphan PCM jacks. */
    if (b->pcm_source[0]) {
-   const double data_y=y+h-RR_GTK_LOGIC_DATA_PORT_BOTTOM_INSET;
-   /* Attach both jacks to the actual silhouette with short visible leads.
-    * For curved gate faces the right-hand lead crosses the recessed wall. */
-   cairo_set_source_rgb(cr,.53,.85,.98);
-   cairo_set_line_width(cr,2.);
-   cairo_move_to(cr,x+4.,data_y);
-   cairo_line_to(cr,x+36.,data_y);
-   cairo_move_to(cr,x+w-40.,data_y);
-   cairo_line_to(cr,x+w-4.,data_y);
-   cairo_stroke(cr);
-   rr_gtk_graph_typed_port_draw(cr,x+4.,data_y,
-      RR_GTK_GRAPH_SIGNAL_AUDIO,FALSE);
-   rr_gtk_graph_typed_port_draw(cr,x+w-4.,data_y,
-      RR_GTK_GRAPH_SIGNAL_AUDIO,TRUE);
-   cairo_set_source_rgb(cr,.53,.85,.98);
-   cairo_set_font_size(cr,9.);
-   cairo_move_to(cr,x+12.,data_y-7.);
-   cairo_show_text(cr,"PCM IN");
-   cairo_text_extents(cr,"PCM OUT",&ext);
-   cairo_move_to(cr,x+w-12.-ext.width,data_y-7.);
-   cairo_show_text(cr,"PCM OUT");
+      const double data_y=y+h-RR_GTK_LOGIC_DATA_PORT_BOTTOM_INSET;
+      /* Attach both jacks to the actual silhouette with short visible leads.
+       * For curved gate faces the right-hand lead crosses the recessed wall. */
+      cairo_set_source_rgb(cr,.53,.85,.98);
+      cairo_set_line_width(cr,2.);
+      cairo_move_to(cr,x+4.,data_y);
+      cairo_line_to(cr,x+36.,data_y);
+      cairo_move_to(cr,x+w-40.,data_y);
+      cairo_line_to(cr,x+w-4.,data_y);
+      cairo_stroke(cr);
+      rr_gtk_graph_typed_port_draw(cr,x+4.,data_y,
+         RR_GTK_GRAPH_SIGNAL_AUDIO,FALSE);
+      rr_gtk_graph_typed_port_draw(cr,x+w-4.,data_y,
+         RR_GTK_GRAPH_SIGNAL_AUDIO,TRUE);
+      cairo_set_source_rgb(cr,.53,.85,.98);
+      cairo_set_font_size(cr,9.);
+      cairo_move_to(cr,x+12.,data_y-7.);
+      cairo_show_text(cr,"PCM IN");
+      cairo_text_extents(cr,"PCM OUT",&ext);
+      cairo_move_to(cr,x+w-12.-ext.width,data_y-7.);
+      cairo_show_text(cr,"PCM OUT");
    }
 
    if (selected_cb && selected_cb(b->id, selected_user)) {
