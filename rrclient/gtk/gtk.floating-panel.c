@@ -5741,7 +5741,8 @@ void rr_floating_panel_set_compact(RRFloatPanel *p, GtkWidget *drag_handle) {
       p->compact_menu_button=menu;
       gtk_button_set_image(GTK_BUTTON(menu),rr_icon_new("menu"));
       gtk_button_set_relief(GTK_BUTTON(menu),GTK_RELIEF_NONE);
-      gtk_widget_set_tooltip_text(menu,"Widget settings and visibility");
+      gtk_widget_set_tooltip_text(menu,
+         "Widget settings and visibility; double-click to close/hide");
       gtk_widget_set_halign(menu,GTK_ALIGN_END);
       gtk_widget_set_valign(menu,GTK_ALIGN_START);
       gtk_widget_set_size_request(menu,18,18);
@@ -5755,6 +5756,8 @@ void rr_floating_panel_set_compact(RRFloatPanel *p, GtkWidget *drag_handle) {
                                      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
       g_object_unref(css);
       gtk_overlay_add_overlay(GTK_OVERLAY(p->face_overlay),menu);
+      g_signal_connect(menu,"button-press-event",
+                       G_CALLBACK(panel_menu_double_press),p);
       g_signal_connect(menu,"map",G_CALLBACK(panel_menu_button_map),p);
       g_signal_connect(menu,"unmap",G_CALLBACK(panel_menu_button_unmap),p);
       gtk_widget_show(menu);
