@@ -21,7 +21,9 @@ The client has graph-visible mixer blocks and typed ports, but *also* a parallel
 - Removed the obsolete **server-profile + room-name** `audio.graph.room-route.*` settings and process-local `room_routes` list. These were redundant with stable room UUID identity; existing graph wire records were not touched.
 - Room control lookups now report the actually executing logical UUID transport route, not an offline profile-name preference.
 - Connection-private `client-rx-N` decoder inputs cannot be directly connected to listening mixers by the old source route command. Only the selected logical `room.audio.<uuid>.rx` transport should be graph-routable; alternate decoders remain isolated.
-- **Still outstanding:** The `audio.graph.room-transport.<uuid>.rx.route` persisted L/R/S/M setting and the GTK-owned wire reactivation must be replaced with host-neutral persisted typed graph edges before removing that final logical-room route preference. Do not confuse transport attachment selection (which chooses an actual decoder feeding a UUID source) with user wire routing.
+- **Implemented (unbuilt):** Removed the `audio.graph.room-transport.<uuid>.rx.route` reader/writer. The core derives direct L/R mixer subscriptions from persisted `audio.graph.saved-topology.v1` typed PCM wire intents for the stable room RX ID and the actual LQ/HQ mixer clock. On reconnect, the core applies that graph-derived mask without the Routing tab opening.
+- **Implemented (unbuilt):** Room RX and SDR GUI mixer edits persist actual source-to-bus typed wire intents; source status is the Boolean MUTE gate rather than a source-route selector. Voice room mixers also consult the same wire topology.
+- **Still outstanding:** The persisted graph-wire schema is currently saved by GTK; migrate its serialization/editing ownership into the headless/shared graph host so TUI and server have identical edit APIs. Graph-derived mixer subscriptions cover only *direct* source-to-mixer edges; downstream processor/switch paths must remain independent, not be shortcut by a synthetic direct mixer edge. Do not confuse transport attachment selection (which chooses an actual decoder feeding a UUID source) with user wire routing.
 - Regression checks: direct vs relayed connection, offline saved room wires, RX codec switch, 16 kHz/HQ buses, talkback opt-out, and private decoder isolation.
 
 ### Other remaining source-to-mixer selectors (separate migrations)
@@ -43,7 +45,7 @@ The client has graph-visible mixer blocks and typed ports, but *also* a parallel
 
 ## Remaining eviction work
 
-1. Move any outstanding graph-wire reconciliation owned by GTK into the shared graph host so the TUI, headless client and server activate the same saved edges.
+1. Move graph-wire serialization/editing ownership out of GTK into the shared graph host; core reconnection now uses persisted source-to-mixer typed wire intents, but other graph edge families still have GTK-specific reactivation paths.
 2. Remove independent route preferences and execution decisions for room RX, microphone/TX, chat, playback, soundboard, utility source and device mixer families, replacing them with persisted typed wires. Do so in coherent source-specific groups, preserving PTT interlocks.
 3. Eliminate legacy L/R/S/M *as a separate persisted source property* everywhere; it may remain an internal representation of a stereo mixer subscription **derived from wires**, never a second source of truth.
 4. Confirm graph-only MUTE and monitor-gate semantics are consistent for all sources, including a disconnected source with an active PCM publisher.
