@@ -21441,9 +21441,11 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
        !routing_switch_outlet_rate(node->id)) {
       return;
    }
-   if (audio_local_sdr_source_id(node->id)) {
-      /* The PCM wire set is the only saved SDR routing state. Edit its
-       * explicit mixer edge instead of reading/writing node->route (MUTE). */
+   if (audio_local_sdr_source_id(node->id) ||
+       (g_str_has_prefix(node->id,"room.audio.") &&
+        g_str_has_suffix(node->id,".rx"))) {
+      /* SDR and room RX share the same graph-owned speaker patch model.
+       * Edit the typed edge; never save a second source-route preference. */
       const unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
       const unsigned rate = node->downstream_rate_hz ?
                             node->downstream_rate_hz : node->rate_hz;
@@ -21492,8 +21494,8 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
          routing_intent_add(graph_snapshot,edge);
       }
       routing_blueprint_save(graph_snapshot);
-      /* The engine mixer is an executor for this graph edge; it does not
-       * own or persist an independent SDR route preference. */
+      /* The mixer executes a graph edge; it does not own or persist
+       * an independent SDR or room listening-route preference. */
       if (!routing_offline_source(source)) {
          audio_request_rx_stream_route(node->id,
              mask==RR_AG_CHANNEL_STEREO ? 'S' :
