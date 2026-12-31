@@ -3811,11 +3811,27 @@ void gtk_chat_room_remove(const char *room) {
    if (!tab) {
       return;
    }
-   gint page = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), tab->page);
+   GtkNotebook *notebook=GTK_NOTEBOOK(main_notebook);
+   gint page=gtk_notebook_page_num(notebook,tab->page);
+   /* Room teardown can remove a tab preceding the active SDR Directory,
+    * routing editor or another non-chat page. Preserve that selected widget,
+    * not its numeric index, across GtkNotebook's removal/reindexing. */
+   GtkWidget *selected=gtk_notebook_get_nth_page(notebook,
+                                   gtk_notebook_get_current_page(notebook));
+   if(selected && selected!=tab->page)
+      g_object_ref(selected);
+   else
+      selected=NULL;
    userlist_remove_room_view(room);
 
    if (page >= 0) {
-      gtk_notebook_remove_page(GTK_NOTEBOOK(main_notebook), page);
+      gtk_notebook_remove_page(notebook, page);
+   }
+   if(selected) {
+      gint keep=gtk_notebook_page_num(notebook,selected);
+      if(keep>=0 && gtk_notebook_get_current_page(notebook)!=keep)
+         gtk_notebook_set_current_page(notebook,keep);
+      g_object_unref(selected);
    }
    g_hash_table_remove(room_tabs, gtk_chat_window_name(room));
    /* Removing the selected room does not necessarily emit a notebook switch signal; explicitly re-evaluate the shared floating VFO panel. */
