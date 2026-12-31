@@ -3293,7 +3293,7 @@ static void audio_page_edit_for(GtkButton *button, gpointer user,
          rrui_gtk_patch_page_delete_dialog(owner,&result)) :
       rrui_gtk_patch_page_edit_dialog(
          owner,FALSE,current.title,current.description,saved_color,
-         79,255,page != 1,&result);
+         79,255,FALSE,&result);
    g_free(saved_color);
    g_free(color_key);
    if (accepted && (editor_owner != graph_editor_active || !audio_loaded ||
