@@ -1555,6 +1555,7 @@ static void destroy_panel(gpointer data) {
    g_free(p->gain_setting_key);
    g_free(p->palette_setting_key);
    g_free(p->flow_setting_key);
+   g_free(p->history_scale_key);
    g_free(p->span_setting_key);
    g_free(p->pan_setting_key);
    g_free(p->dimension_setting_key);
@@ -3698,6 +3699,7 @@ static void rf_destroy(gpointer data) {
    g_free(p->gain_setting_key);
    g_free(p->palette_setting_key);
    g_free(p->flow_setting_key);
+   g_free(p->history_scale_key);
    g_free(p->dimension_setting_key);
    g_free(p->perspective_angle_key);
    g_free(p->perspective_height_key);
