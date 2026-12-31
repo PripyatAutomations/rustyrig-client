@@ -500,8 +500,8 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 
 ## Batch C — real Remote Trunk PCM (15 small tasks)
 - [x] C01 Audit negotiated settings versus actual PCM stream and graph pin implementation.
-- [ ] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
-- [ ] C03 Display short peer hostname, connected/inactive/error status and useful tooltip.
+- [x] C02 Persist Remote Trunk A/B pair UUID/peer identities and status.
+- [x] C03 Display short peer hostname, connected/inactive/error status and useful tooltip.
 - [x] C04 Establish graph PCM send/receive pins on both host types (shared typed pin contract + server routing snapshot; regression coverage added).
 - [x] C05 Negotiate codec or native PCM and visible bandwidth estimate (control-plane offer/ack compatibility and requested raw PCM bandwidth display).
 - [ ] C06 Keep LQ 16k and HQ 44.1/48k independent; do not hardcode 48k.
@@ -684,3 +684,5 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
 - **C04 / Remote Trunk PCM graph pins (Dec 31; IMPLEMENTED / VERIFY):** The shared route model already exposes profile-gated `PCM IN L/R` and `PCM OUT L/R` sockets via `rr_audio_route_remote_pcm_pin()` and validates exact typed endpoint cables/rates in `ic_link_validate()`. The server-routing graph snapshot renders those sockets for mono/stereo profiles and draws persisted native cables by exact endpoint/pin identity. Added LQ mono TX/RX, HQ stereo L/R TX/RX, and wrong-clock rejection coverage in `librustyrig/tests/message.route.c` (`9bb792cc`), plus client UI source-contract guards (`rustyrig-client` `ffcca8a5`). This establishes graph pin representation and validation only; no live PCM transport/worker is implied. **No builds/tests/CI run.**
 
 - **C05 / codec and bandwidth negotiation (Dec 31; IMPLEMENTED / VERIFY):** The nonce-bound trunk probe exchanges canonical codec/rate/channel offers and reports compatible, mismatch, invalid-profile, or peer-lane-unwired state; PCM LQ/HQ presets and compressed codec mappings are validated centrally. The routing face reports raw PCM kbit/s per direction from rate × channels × 16 bits, while compressed codecs explicitly say bitrate is unobserved rather than inventing one. Existing profile and UI regression coverage: `librustyrig/tests/message.audio.c` and `rustyrig-client/rrclient/tests/test_remote_trunk_media_face.py`. This is negotiation of requested caps, not evidence that a media stream is running. **No builds/tests/CI run.**
+
+- **C02/C03 / persisted peer identity and honest status face (Dec 31; IMPLEMENTED / VERIFY):** The revisioned pair addon persists peer UUID and endpoint in its state; the UUID remains authoritative while the UI resolves a short display label only from the authenticated mesh directory. The graph face reports MESSAGE connectivity separately from audio negotiation (unverified, connecting, disconnected, unwired, codec mismatch, peer PCM lane unwired, or negotiated-but-media-inactive) and shows requested profile/bandwidth details without claiming a running stream. Evidence: `librustyrig/src/message.route.c`, `rrclient/gtk/gtk.server-routing.c`, and `rrclient/tests/test_remote_trunk_media_face.py`. No build/tests/CI run.
