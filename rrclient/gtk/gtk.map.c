@@ -4239,8 +4239,7 @@ static void map_iono_station_details(const rr_iono_station *station) {
    gtk_label_set_xalign(GTK_LABEL(coords),0.);
    gtk_box_pack_start(GTK_BOX(layout),coords,FALSE,FALSE,0);
    g_free(location);
-   gchar *date=station->observed_at?
-      NULL:NULL; /* initialized just below to release the temporary GDateTime */
+   gchar *date=NULL;
    if(station->observed_at) {
       GDateTime *utc=g_date_time_new_from_unix_utc(station->observed_at);
       if(utc) {
