@@ -6357,7 +6357,6 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    MapListeningSource sources[32]={0};
    const guint count=map_listening_sources(v,graph,sources,
                                            G_N_ELEMENTS(sources));
-   if(!count)return;
    const double period=w*v->zoom;
    map_listening_distance_rings(v,cr,w,h,sources,count);
    /* Each path is attributed to one connected source. Layer toggles
@@ -6376,8 +6375,8 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
       GArray *path_segments=g_array_new(FALSE,FALSE,sizeof(MapPathSegment));
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
-         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode FROM ("
-         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode,"
+         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode,receiver_grid FROM ("
+         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode,receiver_grid,"
          "ROW_NUMBER() OVER (PARTITION BY receiver_origin,callsign COLLATE NOCASE "
          "ORDER BY received_at DESC,id DESC) AS rn "
          "FROM spots WHERE received_at>=?1 AND receiver_origin<>'') "
@@ -6394,8 +6393,13 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                                        !g_ascii_strcasecmp(mode,"ft4"));
             if(!(paths_all || (paths_wspr && wspr) || (paths_ft && ft)))continue;
             const gint match=map_listening_match(graph,sources,count,source);
-            if(match<0)continue;
-            const guint k=(guint)match;
+            rr_map_bounds_t receiver={0};
+            const char *rx_grid=(const char *)sqlite3_column_text(q,7);
+            if(!rx_grid || !rr_map_grid_bounds(rx_grid,&receiver))continue;
+            /* Live identity selects the color only; historical endpoints
+             * never move with a reconnect or an updated receiver locator. */
+            GdkRGBA path_color=match>=0?sources[match].color:
+               map_listening_color(g_str_hash(source));
             double lat=sqlite3_column_double(q,1);
             double lon=sqlite3_column_double(q,2);
             if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
@@ -6403,13 +6407,13 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             /* Bearing and distance use the grid center, never the
              * display-only jitter used to separate overlapping dots. */
             double distance_km,bearing_deg;
-            map_path_distance_bearing(sources[k].lat,sources[k].lon,lat,lon,
+            map_path_distance_bearing(receiver.lat,receiver.lon,lat,lon,
                                       &distance_km,&bearing_deg);
             map_spot_display_position(
                (const char *)sqlite3_column_text(q,4),
                (const char *)sqlite3_column_text(q,5),&lat,&lon);
             double x0,y0,x1,y1;
-            project(v,sources[k].lon,sources[k].lat,w,h,&x0,&y0);
+            project(v,receiver.lon,receiver.lat,w,h,&x0,&y0);
             project(v,lon,lat,w,h,&x1,&y1);
             if(period>0.)x1+=round((x0-x1)/period)*period;
             const gint64 received=sqlite3_column_int64(q,3);
@@ -6419,7 +6423,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             cairo_save(cr);
             const guint layer_id=paths_all?MAP_LOCAL_PATHS:
                                  wspr && paths_wspr?MAP_WSPR:MAP_LOCAL_FT_PATHS;
-            map_source(cr,sources[k].color,
+            map_source(cr,path_color,
                alpha*v->layer_opacity[layer_id]/100.);
             cairo_set_line_width(cr,MAX(.25,v->spot_line_width));
             MapPathPoint anchors[2]={{0}};
@@ -6428,7 +6432,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             for(int tile=-2;tile<=2;tile++) {
                const double shift=tile*period;
                map_great_circle_stroke(v,cr,w,h,
-                  sources[k].lat,sources[k].lon,lat,lon,shift,
+                  receiver.lat,receiver.lon,lat,lon,shift,
                   tile==0?anchors:NULL,tile==0?&path_length:NULL,
                   tile==0?current_path_segments:NULL);
             }
@@ -6530,7 +6534,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                   cairo_set_source_rgba(cr,.05,.08,.12,.9);
                   cairo_rectangle(cr,best.x,best.y,best.width,best.height);
                   cairo_fill(cr);
-                  map_source(cr,sources[k].color,MAX(.55,alpha));
+                  map_source(cr,path_color,MAX(.55,alpha));
                   cairo_move_to(cr,best.x+5.,best.y+14.);
                   cairo_show_text(cr,caption);
                   g_array_append_val(caption_boxes,best);
@@ -8623,7 +8627,7 @@ static gboolean map_receiver_context(GtkWidget *widget, GdkEventButton *event, g
 typedef struct {
    MapUserMarker marker;
    char *details;
-   char receiver_origin[1024];
+   char receiver_origin[1024], receiver_grid[16];
 } MapDecodedContext;
 static void map_decode_context_free(gpointer data) {
    MapDecodedContext *ctx=data;
@@ -8644,13 +8648,29 @@ static char *map_decode_heard_age(gint64 heard) {
    return g_strdup_printf("%" G_GINT64_FORMAT " days %" G_GINT64_FORMAT " hr ago",
                           elapsed/86400,(elapsed%86400)/3600);
 }
+/* Historical distance must use the stored locator, not a live rig. */
+static gchar *map_captured_receiver_details(MapView *v,const char *text,
+                                      double lat,double lon,const char *grid) {
+   rr_map_bounds_t receiver={0};
+   if(!grid || !rr_map_grid_bounds(grid,&receiver))
+      return g_strdup_printf("%s\nReceiver distance: unknown (location not captured)",text?text:"");
+   double km=0.,bearing=0.;
+   map_path_distance_bearing(receiver.lat,receiver.lon,lat,lon,&km,&bearing);
+   if(!isfinite(km)||!isfinite(bearing))
+      return g_strdup_printf("%s\nReceiver distance: unknown",text?text:"");
+   return v->measure_metric?
+      g_strdup_printf("%s\nReceiver grid at decode: %s\nApprox. %.1f km (%.1f mi) · %03.0f° initial bearing",
+                      text?text:"",grid,km,km*.621371192,bearing):
+      g_strdup_printf("%s\nReceiver grid at decode: %s\nApprox. %.1f mi (%.1f km) · %03.0f° initial bearing",
+                      text?text:"",grid,km*.621371192,km,bearing);
+}
 static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
    (void)item;
    MapDecodedContext *ctx=user;
    if(!ctx || !ctx->details)return;
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
-   gchar *details=map_marker_details_with_receiver(&map_view,ctx->details,
-        ctx->marker.lat,ctx->marker.lon,ctx->receiver_origin);
+   gchar *details=map_captured_receiver_details(&map_view,ctx->details,
+        ctx->marker.lat,ctx->marker.lon,ctx->receiver_grid);
    gchar *cached=rrclient_callsign_cached_details(ctx->marker.callsign);
    gchar *display=cached?
       g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",details,cached):
@@ -8912,7 +8932,7 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
    }
    sqlite3_stmt *q = NULL;
    if (sqlite3_prepare_v2(map_view.store.spots,
-                          "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin "
+                          "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin,receiver_grid "
                           "FROM spots ORDER BY received_at DESC LIMIT 700",
                           -1, &q, NULL) != SQLITE_OK) {
       return FALSE;
@@ -8984,6 +9004,8 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
          sizeof(picked->marker.source));
       g_strlcpy(picked->receiver_origin,sqlite3_column_text(q,9)?
                 (const char *)sqlite3_column_text(q,9):"",sizeof(picked->receiver_origin));
+      g_strlcpy(picked->receiver_grid,sqlite3_column_text(q,10)?
+                (const char *)sqlite3_column_text(q,10):"",sizeof(picked->receiver_grid));
       picked->marker.lat=lat;
       picked->marker.lon=lon;
       picked->marker.frequency_hz=frequency>0?(guint64)frequency:0;
@@ -9212,10 +9234,10 @@ static void decoded(const rr_event_message_t *event, void *unused) {
       return;
    }
    /* Full worker envelopes remain opt-in; the map feed stores only text. */
-   rr_map_decode_add(&map_view.store, d->source, d->engine, d->frequency_hz, d->line, timestamp);
+   rr_map_decode_add_origin(&map_view.store, d->source, d->engine, d->frequency_hz, d->line, timestamp,d->receiver_origin,d->receiver_grid);
    gboolean located = FALSE;
    if (!g_ascii_strcasecmp(d->engine, "aprs")) {
-      located = rr_map_aprs_position_add_origin(&map_view.store, d->source, d->frequency_hz, plain, timestamp,d->receiver_origin);
+      located = rr_map_aprs_position_add_origin(&map_view.store, d->source, d->frequency_hz, plain, timestamp,d->receiver_origin,d->receiver_grid);
       if(located) {
          rr_map_aprs_position_t position={0};
          if(rr_map_aprs_position_parse(plain,&position))
@@ -9233,7 +9255,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
          if (strlen(tokens[i]) < 4 || !rr_map_decode_grid_token(d->engine,tokens[i], &bounds) || !valid_call(tokens[i - 1])) {
             continue;
          }
-         located = rr_map_spot_add_origin(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp,d->receiver_origin);
+         located = rr_map_spot_add_origin(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp,d->receiver_origin,d->receiver_grid);
          if(located) map_saved_marker_heard(tokens[i-1],tokens[i],timestamp);
          if (located && has_snr) {
             rr_map_spot_set_latest_snr(&map_view.store, snr);
@@ -9242,7 +9264,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
       }
       g_strfreev(tokens);
    }
-   rr_map_observation_add(&map_view.store, d->source, d->engine, d->frequency_hz, plain, timestamp, located, has_snr ? &snr : NULL);
+   rr_map_observation_add_origin(&map_view.store, d->source, d->engine, d->frequency_hz, plain, timestamp, located, has_snr ? &snr : NULL,d->receiver_origin,d->receiver_grid);
    /* Last heard is tied to the callsign appearing in a complete decode,
     * not to whether that decode carried a valid geographical locator. */
    map_saved_markers_heard_in_text(plain,timestamp,d->frequency_hz);
@@ -10600,14 +10622,14 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
    if(!v->store.spots)return FALSE;
    sqlite3_stmt *q=NULL;
    if(sqlite3_prepare_v2(v->store.spots,
-      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin "
+      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin,receiver_grid "
       "FROM spots ORDER BY received_at DESC LIMIT 700",
       -1,&q,NULL)!=SQLITE_OK)return FALSE;
    gboolean found=FALSE;
    double closest=14.*14.;
    char *summary=NULL;
    double selected_lat=0.,selected_lon=0.;
-   char selected_source[1024]={0};
+   char selected_source[16]={0};
    while(sqlite3_step(q)==SQLITE_ROW) {
       const char *call=(const char *)sqlite3_column_text(q,0);
       const char *grid=(const char *)sqlite3_column_text(q,1);
@@ -10631,7 +10653,7 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       closest=dist;
       selected_lat=sqlite3_column_double(q,2);
       selected_lon=sqlite3_column_double(q,3);
-      const char *rx_source=(const char *)sqlite3_column_text(q,9);
+      const char *rx_source=(const char *)sqlite3_column_text(q,10);
       g_strlcpy(selected_source,rx_source?rx_source:"",
                 sizeof(selected_source));
       gint64 hz=sqlite3_column_int64(q,7);
@@ -10652,7 +10674,7 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       /* Resolve the nearest displayed station's call from its summary
        * header, never from potentially unrelated decoder text. */
       const char *end=strchr(summary,' ');
-      gchar *positioned=map_marker_details_with_receiver(v,summary,
+      gchar *positioned=map_captured_receiver_details(v,summary,
                                      selected_lat,selected_lon,selected_source);
       if(end && end>summary && end-summary<=24) {
          gchar *call=g_strndup(summary,(gsize)(end-summary));
