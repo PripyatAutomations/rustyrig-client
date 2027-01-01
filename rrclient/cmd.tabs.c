@@ -36,6 +36,15 @@ extern bool dying;
 extern time_t now;
 
 bool cmd_admin(int argc, char **args) {
+   if (argc == 1 && ui_mode == UI_MODE_TUI) {
+      if (!tui_window_find("Admin")) {
+         ui_print(NULL, "Admin workspace unavailable; use /admin <table>");
+         return true;
+      }
+      tui_window_focus("Admin");
+      tui_redraw_request();
+      return false;
+   }
    if (argc > 1 || !frontend_present()) {
       return cmd_admin_query(argc, args);
    }
