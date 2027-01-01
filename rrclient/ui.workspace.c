@@ -3408,6 +3408,10 @@ static void routing_result(const rr_event_message_t *m, void *unused) {
          }
       }
    }
+   /* A counter-only update must not move the operator's selection to
+    * another block. Copy the stable identity before clearing list storage. */
+   char *selected_node = g_strdup(rrui_form_value(routing_view, "nodes"));
+   size_t selected_row = SIZE_MAX, node_rows = 0;
    route_snapshot = *q;
    route_ready = true;
    patch_serial_refresh();
@@ -3428,9 +3432,16 @@ static void routing_result(const rr_event_message_t *m, void *unused) {
          patch_pcm_summary(n, telemetry, sizeof(telemetry));
       char *label = g_strdup_printf("%s [%s] %s%s | %s", n->id, n->type <= RR_AG_SINK ? types[n->type] : "?",
                                     provider ? "MISSING" : n->health <= RR_AG_FAILED ? health[n->health] : "?", n->read_only ? " (RO)" : "", telemetry);
-      rrui_form_list_append(routing_view, "nodes", n->id, label);
+      if (rrui_form_list_append(routing_view, "nodes", n->id, label)) {
+         if (selected_node && !strcmp(selected_node, n->id))
+            selected_row = node_rows;
+         node_rows++;
+      }
       g_free(label);
    }
+   if (selected_row != SIZE_MAX)
+      rrui_form_select(routing_view, view_field(routing_view, "nodes"), selected_row);
+   g_free(selected_node);
    for (unsigned i = 0; i < q->link_count; i++) {
       const rr_ag_view_link_t *l = &q->links[i];
       if (l->src >= q->node_count || l->dst >= q->node_count) {
