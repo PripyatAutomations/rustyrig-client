@@ -2684,6 +2684,7 @@ static bool rrclient_tui_action(const char *id, void *input, void *data) {
 /* Ctrl+C opens the same modal form infrastructure used by other TUI
  * dialogs. No direct terminal writes or additional fake window/tab. */
 static rrui_form_t *tui_exit_form;
+static char tui_exit_reason[IRC_MSGLEN];
 void shutdown_app(int signum);
 static void rrclient_tui_exit_close(void) {
    rrui_form_t *f = tui_exit_form;
@@ -2703,12 +2704,13 @@ static void rrclient_tui_exit_action(rrui_form_t *f, const char *id,
    } else if (!strcmp(action, "exit")) {
       rrclient_tui_exit_close();
       Log(LOG_INFO, "tui", "Exit confirmed by user");
+      rrclient_quit_servers(tui_exit_reason);
       shutdown_app(0);
    }
 }
-static void rrclient_tui_exit_ask(tui_window_t *win) {
-   (void)win;
+void rrclient_tui_exit_request(const char *reason) {
    if (tui_exit_form || rrui_tui_modal_active()) return;
+   g_strlcpy(tui_exit_reason, reason && *reason ? reason : "Client exiting", sizeof(tui_exit_reason));
    const rrclient_ui_required_t required[] = {
       {"message", RRUI_LABEL, false}, {"cancel", RRUI_BUTTON, false},
       {"exit", RRUI_BUTTON, false}
@@ -2716,7 +2718,7 @@ static void rrclient_tui_exit_ask(tui_window_t *win) {
    tui_exit_form = rrclient_ui_layout_load("exit-confirm.rrs", RRUI_DIALOG,
       required, G_N_ELEMENTS(required), rrclient_tui_exit_action);
    if (!tui_exit_form) {
-      Log(LOG_WARN, "tui", "Cannot load exit confirmation; ignoring Ctrl+C");
+      Log(LOG_WARN, "tui", "Cannot load exit confirmation; ignoring exit request");
       return;
    }
    /* Make Enter cancel by default; Exit requires deliberate selection. */
@@ -2737,7 +2739,7 @@ static bool rrclient_tui_dispatch(tui_window_t *win,const char *key,unsigned mod
    (void)unused;
    if ((mods & TERMKEY_KEYMOD_CTRL) &&
        (!g_ascii_strcasecmp(key,"C") || (key[0]==3 && !key[1]))) {
-      rrclient_tui_exit_ask(win);
+      rrclient_tui_exit_request(NULL);
       return true;
    }
    if (!(mods & (TERMKEY_KEYMOD_ALT | TERMKEY_KEYMOD_CTRL)) &&
