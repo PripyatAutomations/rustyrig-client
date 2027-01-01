@@ -42,15 +42,17 @@ const char *ui_active_window_name(void) {
    if (ui_mode == UI_MODE_TUI) {
       tui_window_t *window = tui_active_window();
 
-      if (window && window->title[0] && !rrclient_window_is_shared(window->title)) {
-         rrclient_connection_select_window(window->title);
-
-         if (!rrclient_present_context()) {
-            return NULL;
+      if (window && window->title[0]) {
+         /* Workspace tabs have no registered conversation owner. Do not
+          * treat Config, Routing, Explorer etc. as private-message targets. */
+         if (!strcasecmp(window->title, "&local-sdr"))
+            return window->title;
+         if (rrclient_window_server(window->title)) {
+            rrclient_connection_select_window(window->title);
+            return rrclient_window_room(window->title);
          }
-
-         return rrclient_window_room(window->title);
       }
+      return NULL;
    }
 
    if (!rrclient_present_context()) {
@@ -80,11 +82,11 @@ rrconn_t *rrclient_active_connection(void) {
    if (ui_mode == UI_MODE_TUI) {
       tui_window_t *window = tui_active_window();
 
-      if (window && window->cptr && !rrclient_window_is_shared(window->title) && !rrclient_window_is_status(window->title)) {
-         rrconn_t *connection = rrclient_connection_for_window(window->title);
-
-         return connection ? connection : window->cptr;
-      }
+      /* A registered window may survive a disconnect. Resolve its live
+       * connection by owner every time, never reuse a stale cptr or the
+       * connection of a different selected profile. */
+      if (window && rrclient_window_server(window->title))
+         return rrclient_connection_for_window(window->title);
    }
 
    return rrclient_connection_context();
@@ -99,10 +101,13 @@ const char *rrclient_active_room(void) {
    if (ui_mode == UI_MODE_TUI) {
       tui_window_t *window = tui_active_window();
 
-      if (!window || !window->title[0] || rrclient_window_is_shared(window->title)) {
+      if (!window || !window->title[0])
          return NULL;
-      }
-
+      if (!strcasecmp(window->title, "&local-sdr"))
+         return window->title;
+      if (!rrclient_window_server(window->title) ||
+          rrclient_window_is_status(window->title))
+         return NULL;
       return rrclient_window_room(window->title);
    }
 
@@ -263,7 +268,8 @@ bool ui_status_active(void) {
    if (ui_mode == UI_MODE_TUI) {
       tui_window_t *window = tui_active_window();
 
-      return window && rrclient_window_is_shared(window->title);
+      return window && strcasecmp(window->title, "&local-sdr") &&
+             (!rrclient_window_server(window->title) || rrclient_window_is_status(window->title));
    }
 
    return false;
