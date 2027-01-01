@@ -15614,9 +15614,13 @@ static void routing_compact_selector_sync(routing_compact_control_t *control) {
       return;
    }
    if (!strcmp(control->kind,"cvselect")) {
+      GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(control->selector);
+      gboolean popup_shown=FALSE;
+      g_object_get(combo,"popup-shown",&popup_shown,NULL);
+      /* A topology poll must not destroy the dropdown under the mouse. */
+      if(popup_shown)return;
       const gboolean was_updating=control->updating;
       control->updating=TRUE;
-      GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(control->selector);
       gtk_combo_box_text_remove_all(combo);
       unsigned slot=0;
       char kind=0;
@@ -16087,7 +16091,7 @@ static void routing_compact_sync(void) {
       /* Never overwrite a knob/fader mid-drag. */
       /* A CV SELECT's labels can change when outputs are rewired even
        * when the numeric value and its widget remain unchanged. */
-      if(!strcmp(control->kind,"cvselect") && !found &&
+      if(!strcmp(control->kind,"cvselect") && control->selector && !found &&
          !gtk_widget_has_focus(control->selector))
          routing_compact_selector_sync(control);
       if (found && !control->effect_worker[0] && !control->knob_dragging && !gtk_widget_has_focus(control->value)) {
