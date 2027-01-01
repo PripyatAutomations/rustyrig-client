@@ -856,7 +856,7 @@ static unsigned main_panel_category(const char *id) {
 }
 /* The four-square window manager is a persistent popover. Its controls
  * stay interactive until Escape, outside-click or notebook switch. */
-typedef void (*MainPanelAction)(GtkButton *, gpointer);
+typedef void (*MainPanelAction)(GtkWidget *, gpointer);
 static GtkWidget *main_panels_popover;
 static GtkWidget *main_panel_popover_button(GtkWidget *parent,const char *label,
       MainPanelAction callback,const char *id,const char *location) {
@@ -870,14 +870,14 @@ static GtkWidget *main_panel_popover_button(GtkWidget *parent,const char *label,
    gtk_box_pack_start(GTK_BOX(parent),item,FALSE,FALSE,0);
    return item;
 }
-static void main_panel_visibility(GtkButton *item, gpointer unused) {
+static void main_panel_visibility(GtkWidget *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (id) {
       rr_floating_panel_set_visible_named(id, FALSE);
    }
 }
-static void main_panel_reveal(GtkButton *item, gpointer unused) {
+static void main_panel_reveal(GtkWidget *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (id) {
@@ -892,13 +892,13 @@ static void main_panel_view_visibility(GtkToggleButton *item, gpointer unused) {
       rr_floating_panel_set_visible_in_page(id,
          gtk_toggle_button_get_active(item),origin);
 }
-static void main_panel_stacking(GtkButton *item,gpointer unused) {
+static void main_panel_stacking(GtkWidget *item,gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"rr-panel-id");
    const char *action=g_object_get_data(G_OBJECT(item),"rr-panel-stack-action");
    if(id && action) rr_floating_panel_stack_named(id,action);
 }
-static void main_panel_move(GtkButton *item, gpointer unused) {
+static void main_panel_move(GtkWidget *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    const char *where = g_object_get_data(G_OBJECT(item), "rr-panel-location");
@@ -914,7 +914,7 @@ void gtk_resource_meter_present(void) {
 }
 #endif
 
-static void main_panel_open_tool(GtkButton *item, gpointer unused) {
+static void main_panel_open_tool(GtkWidget *item, gpointer unused) {
    (void)unused;
    const char *action = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (!action) {
@@ -1033,7 +1033,7 @@ static void main_panel_bulk_selection_changed(GtkToggleButton *button,
       g_free(text);
    }
 }
-static void main_panel_bulk_open(GtkButton *item,gpointer unused) {
+static void main_panel_bulk_open(GtkWidget *item,gpointer unused) {
    (void)unused;
    /* The chooser is a separate modal surface; dismiss its parent popover. */
    if(main_panels_popover)
@@ -1137,6 +1137,63 @@ static void main_panel_bulk_open(GtkButton *item,gpointer unused) {
    g_ptr_array_unref(checks);
    g_ptr_array_unref(panels);
 }
+static gboolean main_panel_action_idle(gpointer data) {
+   GtkWidget *item = GTK_WIDGET(data);
+   MainPanelAction *callback = g_object_get_data(G_OBJECT(item), "rr-panel-callback");
+   if (callback && *callback) {
+      (*callback)(item, NULL);
+   }
+   return G_SOURCE_REMOVE;
+}
+
+static void main_panel_action_later(GtkWidget *item, gpointer unused) {
+   (void)unused;
+   g_idle_add_full(G_PRIORITY_LOW, main_panel_action_idle, g_object_ref(item), g_object_unref);
+}
+
+static void main_panel_bind_action(GtkWidget *item, const char *signal, MainPanelAction callback) {
+   MainPanelAction *stored = g_new(MainPanelAction, 1);
+   *stored = callback;
+   g_object_set_data_full(G_OBJECT(item), "rr-panel-callback", stored, g_free);
+   g_signal_connect(item, signal, G_CALLBACK(main_panel_action_later), NULL);
+}
+
+static gboolean main_panel_menu_destroy_idle(gpointer data) {
+   gtk_widget_destroy(GTK_WIDGET(data));
+   return G_SOURCE_REMOVE;
+}
+
+static void main_panel_menu_done(GtkMenuShell *shell, gpointer unused) {
+   (void)unused;
+   if (g_object_get_data(G_OBJECT(shell), "rr-panel-destroy-pending")) {
+      return;
+   }
+   g_object_set_data(G_OBJECT(shell), "rr-panel-destroy-pending", GINT_TO_POINTER(1));
+   g_idle_add_full(G_PRIORITY_LOW, main_panel_menu_destroy_idle,
+      g_object_ref_sink(shell), g_object_unref);
+}
+
+static GtkWidget *main_panel_action(GtkWidget *menu, const char *label, MainPanelAction callback, const char *id, const char *location) {
+   GtkWidget *item = gtk_menu_item_new_with_label(label);
+   if (id) {
+      g_object_set_data_full(G_OBJECT(item), "rr-panel-id", g_strdup(id), g_free);
+   }
+   if (location) {
+      g_object_set_data(G_OBJECT(item), "rr-panel-location", (gpointer)location);
+   }
+   main_panel_bind_action(item, "activate", callback);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   return item;
+}
+/* Native-menu visibility uses the originating page, just like the popover. */
+static void main_panel_legacy_view_visibility(GtkWidget *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"rr-panel-id");
+   GtkWidget *origin=g_object_get_data(G_OBJECT(item),"rr-panel-origin-page");
+   if(id && GTK_IS_WIDGET(origin))
+      rr_floating_panel_set_visible_in_page(id,
+          gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)),origin);
+}
 static void main_panels_popup(GtkButton *button, gpointer unused) {
    (void)unused;
    static const char *groups[]={"Radio & Audio","Scripting",
@@ -1166,6 +1223,95 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
                     {"window-state", "Saved Window States", 4},
                     {"client-help", "Help", 5},
                     {"new-sticky-note", "New Sticky Note", 5}};
+
+   if(!cfg_get_bool("ui.new-panel-menu",false)) {
+      if(main_panels_popover && gtk_widget_get_visible(main_panels_popover))
+         gtk_popover_popdown(GTK_POPOVER(main_panels_popover));
+      GPtrArray *panels = g_ptr_array_new_with_free_func(main_panel_entry_free);
+      rr_floating_panel_foreach(main_panel_collect, panels);
+      g_ptr_array_sort(panels, main_panel_compare);
+      GtkWidget *menu = gtk_menu_new();
+      GtkWidget *origin=NULL;
+      if(GTK_IS_NOTEBOOK(main_notebook))
+         origin=gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),
+            gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook)));
+      GtkWidget *bulk=main_panel_action(menu,"Panel Visibility…",
+                         main_panel_bulk_open,NULL,NULL);
+      if(origin)g_object_set_data_full(G_OBJECT(bulk),"rr-panel-origin-page",
+                                       g_object_ref(origin),g_object_unref);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+                            gtk_separator_menu_item_new());
+      GtkWidget *sections[G_N_ELEMENTS(groups)];
+      for (guint group = 0; group < G_N_ELEMENTS(groups); group++) {
+         GtkWidget *item = gtk_menu_item_new_with_label(groups[group]);
+         sections[group] = gtk_menu_new();
+         gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), sections[group]);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+      }
+      for (guint i = 0; i < panels->len; i++) {
+         const MainPanelEntry *panel = g_ptr_array_index(panels, i);
+         GtkWidget *submenu = gtk_menu_new();
+         gboolean rolled = rr_floating_panel_rolled_named(panel->id);
+         char *label = g_strdup_printf("%s  [%s]", panel->title,
+            !panel->visible ? "Hidden" : rolled ? "Rolled up" : "Shown");
+         GtkWidget *entry = gtk_menu_item_new_with_label(label);
+         g_free(label);
+         gtk_menu_item_set_submenu(GTK_MENU_ITEM(entry), submenu);
+         gtk_menu_shell_append(GTK_MENU_SHELL(sections[main_panel_category(panel->id)]), entry);
+         main_panel_action(submenu, rolled || !panel->visible ? "Restore / show" : "Bring into view",
+            main_panel_reveal, panel->id, NULL);
+         if (panel->visible) {
+            main_panel_action(submenu, "Hide", main_panel_visibility, panel->id, NULL);
+         }
+         GtkWidget *this_view = gtk_check_menu_item_new_with_label("Visible in this view");
+         g_object_set_data_full(G_OBJECT(this_view), "rr-panel-id", g_strdup(panel->id), g_free);
+         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(this_view), rr_floating_panel_visible_in_view(panel->id));
+         if(origin)g_object_set_data_full(G_OBJECT(this_view),"rr-panel-origin-page",
+                                         g_object_ref(origin),g_object_unref);
+         main_panel_bind_action(this_view, "toggled", main_panel_legacy_view_visibility);
+         gtk_menu_shell_append(GTK_MENU_SHELL(submenu), this_view);
+         /* Avoid a fourth native menu level: GTK3's idle accessibility
+          * focus tracker can abort while traversing deeply nested submenus.
+          * All destinations and stacking commands are direct action rows. */
+         if (!g_str_has_prefix(panel->id, "connecting-")) {
+            gtk_menu_shell_append(GTK_MENU_SHELL(submenu), gtk_separator_menu_item_new());
+            static const char *labels[] = {"Move to floating", "Move to left dock", "Move to right dock",
+               "Move to top dock", "Move to bottom dock", "Move to top center"};
+            static const char *locations[] = {"M", "W", "E", "N", "S", "T"};
+            for (guint j = 0; j < G_N_ELEMENTS(labels); j++) {
+               main_panel_action(submenu, labels[j], main_panel_move, panel->id, locations[j]);
+            }
+         }
+         gtk_menu_shell_append(GTK_MENU_SHELL(submenu), gtk_separator_menu_item_new());
+         static const char *stack_labels[] = {"Send to Back", "Bring to Front", "Raise", "Lower"};
+         static const char *stack_actions[] = {"back", "front", "raise", "lower"};
+         for (guint j = 0; j < G_N_ELEMENTS(stack_labels); j++) {
+            GtkWidget *action_item = main_panel_action(submenu, stack_labels[j],
+               main_panel_stacking, panel->id, NULL);
+            g_object_set_data(G_OBJECT(action_item), "rr-panel-stack-action", (gpointer)stack_actions[j]);
+         }
+      }
+      for (guint i = 0; i < G_N_ELEMENTS(launchers); i++) {
+         gboolean exists = FALSE;
+         for (guint j = 0; j < panels->len; j++) {
+            MainPanelEntry *p = g_ptr_array_index(panels, j);
+            if (!strcmp(p->id, launchers[i].id)) {
+               exists = TRUE;
+               break;
+            }
+         }
+         if (!exists) {
+            char *label = (!strcmp(launchers[i].id, "window-state") || g_str_has_prefix(launchers[i].id, "new-") || g_str_has_suffix(launchers[i].id, "-setup")) ? g_strdup(launchers[i].label) : g_strdup_printf("%s  [Not opened]", launchers[i].label);
+            main_panel_action(sections[launchers[i].group], label, main_panel_open_tool, launchers[i].id, NULL);
+            g_free(label);
+         }
+      }
+      gtk_widget_show_all(menu);
+      g_signal_connect(menu, "selection-done", G_CALLBACK(main_panel_menu_done), NULL);
+      gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(button), GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST, NULL);
+      g_ptr_array_unref(panels);
+      return;
+   }
 
    /* Never leave an old popover attached to an obsolete tab selection. */
    if(!main_panels_popover) {
