@@ -5834,7 +5834,8 @@ enum { TUI_ADMIN_MAX_ROWS=1000 };
 static tui_window_t *admin_tab;
 static GPtrArray *tui_admin_rows;
 static char *tui_admin_profile;
-static unsigned tui_admin_table, tui_admin_top;
+static unsigned tui_admin_table, tui_admin_top, tui_admin_left;
+static unsigned tui_admin_page_rows=1;
 static char tui_admin_next[32], tui_admin_notice[256];
 static gint64 tui_admin_started;
 static bool tui_admin_waiting, tui_admin_begun, tui_admin_truncated;
@@ -5871,6 +5872,7 @@ static void tui_admin_request(unsigned table,bool older) {
    tui_admin_profile=g_strdup(profile);
    tui_admin_table=table;
    tui_admin_top=0;
+   tui_admin_left=0;
    g_ptr_array_set_size(tui_admin_rows,0);
    tui_admin_next[0]=0;
    tui_admin_truncated=false;
@@ -5947,10 +5949,15 @@ bool rrclient_tui_admin_result(dict *reply,rrconn_t *conn) {
    if(consumed)tui_redraw_request();
    return consumed;
 }
+static const char *tui_admin_scrolled_text(const char *line) {
+   glong chars=g_utf8_strlen(line,-1);
+   return g_utf8_offset_to_pointer(line,MIN((glong)tui_admin_left,chars));
+}
 static void tui_admin_draw(tui_window_t *w,int rows,int cols,void *unused) {
    (void)w;(void)unused;
    if(rows<9 || cols<24)return;
    int width=cols-1,height=rows-1,span=height-5;
+   tui_admin_page_rows=(unsigned)span;
    rrui_canvas_t *c=rrui_canvas_new(width,height);
    if(!c)return;
    char heading[512];
@@ -5963,12 +5970,12 @@ static void tui_admin_draw(tui_window_t *w,int rows,int cols,void *unused) {
       if(i)g_string_append(fields," | ");
       g_string_append(fields,tui_admin_tables[tui_admin_table].fields[i]);
    }
-   rrui_canvas_text(c,0,2,width,fields->str,0xbad8e8);
+   rrui_canvas_text(c,0,2,width,tui_admin_scrolled_text(fields->str),0xbad8e8);
    g_string_free(fields,TRUE);
    for(int y=0;y<span && tui_admin_top+(unsigned)y<tui_admin_rows->len;y++)
-      rrui_canvas_text(c,0,y+3,width,g_ptr_array_index(tui_admin_rows,tui_admin_top+y),0xc2d1da);
+      rrui_canvas_text(c,0,y+3,width,tui_admin_scrolled_text(g_ptr_array_index(tui_admin_rows,tui_admin_top+y)),0xc2d1da);
    rrui_canvas_text(c,0,height-2,width,tui_admin_notice,0xffff70);
-   rrui_canvas_text(c,0,height-1,width,"R refresh | N older page | Up/Down scroll | Alt+X server picker",0xbad8e8);
+   rrui_canvas_text(c,0,height-1,width,"R refresh | N older page | Arrows/PgUp/PgDn scroll | Alt+X server",0xbad8e8);
    rrui_canvas_draw(c,2,1);
    rrui_canvas_free(c);
 }
@@ -5980,8 +5987,12 @@ static bool tui_admin_key(tui_window_t *w,unsigned key,unsigned mods,void *unuse
    else if(key=='n'||key=='N')tui_admin_request(tui_admin_table,true);
    else if(key==TERMKEY_SYM_UP && tui_admin_top)tui_admin_top--;
    else if(key==TERMKEY_SYM_DOWN && tui_admin_top+1<tui_admin_rows->len)tui_admin_top++;
+   else if(key==TERMKEY_SYM_LEFT)tui_admin_left=tui_admin_left>16?tui_admin_left-16:0;
+   else if(key==TERMKEY_SYM_RIGHT)tui_admin_left=MIN(tui_admin_left+16,1024u);
+   else if(key==TERMKEY_SYM_PAGEUP)tui_admin_top=tui_admin_top>tui_admin_page_rows?tui_admin_top-tui_admin_page_rows:0;
+   else if(key==TERMKEY_SYM_PAGEDOWN)tui_admin_top=MIN(tui_admin_top+tui_admin_page_rows,tui_admin_rows->len?tui_admin_rows->len-1:0);
    else if(key==TERMKEY_SYM_HOME)tui_admin_top=0;
-   else if(key==TERMKEY_SYM_END)tui_admin_top=tui_admin_rows->len?tui_admin_rows->len-1:0;
+   else if(key==TERMKEY_SYM_END)tui_admin_top=tui_admin_rows->len>tui_admin_page_rows?tui_admin_rows->len-tui_admin_page_rows:0;
    else return false;
    tui_redraw_request();
    return true;
@@ -6311,7 +6322,7 @@ static void refresh(void) {
       if(!connection || !connection->authenticated ||
          g_get_monotonic_time()-tui_admin_started>20000000) {
          tui_admin_waiting=false;
-         tui_admin_status("Admin request timed out or disconnected; R to retry.");
+         tui_admin_status("Admin request timed out/disconnected; rows may be partial. R to retry.");
       }
    }
    if (explorer_tree && active_window && active_window->view_draw == explorer_draw && g_get_monotonic_time() - explorer_refresh_at >= 15000000) {
