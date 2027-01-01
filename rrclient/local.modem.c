@@ -66,6 +66,7 @@ static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
 #include <rrclient/audio.blocks.h>
 #include <librustyrig/audio.engine.h>
 #include <rrclient/objects.h>
+#include <rrclient/connman.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/sdr.local.h>
 #include <rrclient/local.modem.h>
@@ -569,6 +570,18 @@ static void modem_inventory_rehash(const char *event, const char *data, rrconn_t
  * Modems can receive an output-switch lane or an inline DSP block rather
  * than the original room/SDR source. Follow that graph path, never borrow
  * the currently selected VFO from an unrelated rig. */
+typedef struct {
+   const char *uuid;
+   uint64_t hz;
+} decoder_frequency_query_t;
+static void decoder_frequency_in_context(void *data) {
+   decoder_frequency_query_t *q=data;
+   const dict *frequency=rrclient_object_property(q->uuid,"frequency");
+   if(!frequency || !dict_get_bool((dict *)frequency,"property.known",false) ||
+      !dict_get_bool((dict *)frequency,"property.available",true))return;
+   const long hz=dict_get_long((dict *)frequency,"property.value",0);
+   if(hz>0)q->hz=(uint64_t)hz;
+}
 static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth,
                                                 char *vfo,size_t capacity) {
    if (!source || !*source || depth>8) return 0;
@@ -597,7 +610,10 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
       if (rr_audio_utility_get(slot,&info)) {
          /* A multi-source mixer has no single RF dial to attribute;
           * inline DSP processors with one source do. */
-         if(strchr("MTEP",info.kind))
+         /* A/B and N-way selectors need an authoritative selected
+          * input, not the first configured source. Until that is exposed,
+          * their tuning is unknown. Likewise do not guess stereo ancestry. */
+         if(!info.kind || strchr("MTEPWJ",info.kind) || info.source_b[0])
             return 0;
          if(info.source_a[0] && strcmp(info.source_a,source))
             return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity);
@@ -617,13 +633,14 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
             return hz;
          }
       }
-      if(!streams[i].uuid[0]) return 0;
+      if(!streams[i].uuid[0] || !streams[i].server[0] ||
+         !strcmp(streams[i].server,"Local")) return 0;
+      rrconn_t *connection=rrclient_connection_find(streams[i].server);
+      if(!connection || !connection->is_ws || !connection->authenticated)return 0;
       if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
-      const dict *frequency=rrclient_object_property(streams[i].uuid,"frequency");
-      if(!frequency || !dict_get_bool((dict *)frequency,"property.known",false))
-         return 0;
-      const long hz=dict_get_long((dict *)frequency,"property.value",0);
-      return hz>0 ? (uint64_t)hz : 0;
+      decoder_frequency_query_t query={.uuid=streams[i].uuid};
+      rrclient_connection_dispatch(connection,decoder_frequency_in_context,&query);
+      return query.hz;
    }
    return 0;
 }
