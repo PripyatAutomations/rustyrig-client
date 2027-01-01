@@ -799,6 +799,10 @@ static const char *pb_gen_type(char kind) {
    };
    return rr_audio_utility_testgen(kind) ? types[(unsigned)(kind-'1')] : NULL;
 }
+const char *rr_audio_utility_module_type(char kind) {
+   const pb_utility_module_desc_t *desc=pb_utility_module(kind);
+   return desc ? desc->type_id : pb_gen_type(kind);
+}
 static void pb_gen_attach(unsigned slot) {
    if(!pb_registry || !slot || slot>RR_AUDIO_UTILITY_MAX)return;
    utility_t *u=&utilities[slot-1];
