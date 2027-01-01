@@ -11041,6 +11041,7 @@ static void map_layers_rebuild(MapView *v) {
    v->metar_status=NULL;
    v->iss_status=NULL;
    v->tle_status=NULL;
+   v->satnogs_status=NULL;
    v->satellite_search=NULL;
    v->satellite_pass_status=NULL;
    v->satellite_alert_rows=NULL;
@@ -11114,6 +11115,12 @@ static void map_layers_rebuild(MapView *v) {
          g_strdup(map_layer_names[id]);
       GtkWidget *check=gtk_check_button_new_with_label(checkbox_label);
       g_free(checkbox_label);
+      GtkWidget *check_label=gtk_bin_get_child(GTK_BIN(check));
+      if(GTK_IS_LABEL(check_label)) {
+         gtk_label_set_line_wrap(GTK_LABEL(check_label),TRUE);
+         gtk_label_set_line_wrap_mode(GTK_LABEL(check_label),PANGO_WRAP_WORD_CHAR);
+         gtk_label_set_xalign(GTK_LABEL(check_label),0.);
+      }
       gtk_widget_set_hexpand(check,TRUE);
       gtk_widget_set_halign(check,GTK_ALIGN_FILL);
       if(!can_enable)v->layer_visible[id]=FALSE;
@@ -11158,6 +11165,13 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(group,"drag-data-received",
          G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(group),header,FALSE,FALSE,0);
+      /* Keep all layer toggles immediately browsable; provider details
+       * and per-layer controls are available on demand. */
+      GtkWidget *expander=gtk_expander_new("Options");
+      GtkWidget *details=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
+      gtk_container_add(GTK_CONTAINER(expander),details);
+      gtk_box_pack_start(GTK_BOX(group),expander,FALSE,FALSE,0);
+
 
       GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
       GtkWidget *opacity=gtk_label_new("Opacity");
@@ -11174,7 +11188,7 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(scale,"value-changed",
          G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(controls),scale,TRUE,TRUE,0);
-      gtk_box_pack_start(GTK_BOX(group),controls,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(details),controls,FALSE,FALSE,0);
 
       if(map_layer_refresh_floor(id)) {
          GtkWidget *refresh_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
@@ -11192,7 +11206,7 @@ static void map_layers_rebuild(MapView *v) {
          g_signal_connect(refresh,"value-changed",
             G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
-         gtk_box_pack_start(GTK_BOX(group),refresh_row,FALSE,FALSE,0);
+         gtk_box_pack_start(GTK_BOX(details),refresh_row,FALSE,FALSE,0);
       }
       rr_map_cache_meta_t cache_info={0};
       if(map_cache_metadata(v,id,&cache_info)) {
@@ -11202,19 +11216,19 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_line_wrap_mode(GTK_LABEL(provenance),PANGO_WRAP_WORD_CHAR);
          gtk_widget_set_tooltip_text(provenance,
             cache_info.url?cache_info.url:cache_info.source);
-         gtk_box_pack_start(GTK_BOX(group),provenance,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),provenance,FALSE,FALSE,1);
          v->cache_status[id]=provenance;
       }
       if(id==MAP_SATELLITES) {
          v->iss_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->iss_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->iss_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->iss_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->iss_status,FALSE,FALSE,1);
          map_iss_status_update(v);
          v->tle_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->tle_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->tle_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->tle_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->tle_status,FALSE,FALSE,1);
          map_tle_status_update(v);
          GtkWidget *entry=gtk_entry_new();
          v->satellite_search=entry;
@@ -11229,21 +11243,21 @@ static void map_layers_rebuild(MapView *v) {
          g_signal_connect(entry,"activate",
                           G_CALLBACK(map_satellite_search_enter),v);
          map_satellite_picker_populate(v);
-         gtk_box_pack_start(GTK_BOX(group),entry,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),entry,FALSE,FALSE,1);
          GtkWidget *visible=gtk_button_new_with_label("Choose visible satellites…");
          gtk_widget_set_tooltip_text(visible,
             "Choose exactly which cached satellites appear on the map; "
             "the tracked satellite above is always shown.");
          g_signal_connect(visible,"clicked",
                           G_CALLBACK(map_sat_visible_choose),v);
-         gtk_box_pack_start(GTK_BOX(group),visible,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),visible,FALSE,FALSE,1);
          v->satnogs_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->satnogs_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->satnogs_status),TRUE);
          gtk_widget_set_tooltip_text(v->satnogs_status,
             "SatNOGS community transmitters. Active catalog status is not "
             "proof a satellite was recently heard.");
-         gtk_box_pack_start(GTK_BOX(group),v->satnogs_status,FALSE,FALSE,4);
+         gtk_box_pack_start(GTK_BOX(details),v->satnogs_status,FALSE,FALSE,4);
          map_satnogs_select(v);
          map_satnogs_status_update(v);
          GtkWidget *amsat_note=gtk_label_new(
@@ -11252,15 +11266,15 @@ static void map_layers_rebuild(MapView *v) {
             "not a confirmed inactive satellite. Source: status.amsat.org (CC BY 4.0).");
          gtk_label_set_xalign(GTK_LABEL(amsat_note),0.);
          gtk_label_set_line_wrap(GTK_LABEL(amsat_note),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),amsat_note,FALSE,FALSE,3);
+         gtk_box_pack_start(GTK_BOX(details),amsat_note,FALSE,FALSE,3);
          v->satellite_pass_status=gtk_label_new(NULL);
          gtk_label_set_line_wrap(GTK_LABEL(v->satellite_pass_status),TRUE);
          gtk_label_set_xalign(GTK_LABEL(v->satellite_pass_status),0.);
-         gtk_box_pack_start(GTK_BOX(group),v->satellite_pass_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->satellite_pass_status,FALSE,FALSE,1);
          map_sgp4_pass_refresh(v);
          GtkWidget *alert_header=gtk_label_new("Pass alerts for selected satellites");
          gtk_label_set_xalign(GTK_LABEL(alert_header),0.);
-         gtk_box_pack_start(GTK_BOX(group),alert_header,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),alert_header,FALSE,FALSE,1);
          GtkWidget *alert_controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
          GtkWidget *lead=gtk_combo_box_text_new();
          v->satellite_lead=lead;
@@ -11286,42 +11300,42 @@ static void map_layers_rebuild(MapView *v) {
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(elevation),"10");
          gtk_widget_set_tooltip_text(elevation,"Ignore passes with a lower peak elevation");
          gtk_box_pack_start(GTK_BOX(alert_controls),elevation,TRUE,TRUE,0);
-         gtk_box_pack_start(GTK_BOX(group),alert_controls,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),alert_controls,FALSE,FALSE,1);
          GtkWidget *add_alert=gtk_button_new_with_label("Alert for selected satellite");
          gtk_widget_set_tooltip_text(add_alert,
             "Save a notification for the current NORAD satellite and station");
          g_signal_connect(add_alert,"clicked",G_CALLBACK(map_sat_alert_add),v);
-         gtk_box_pack_start(GTK_BOX(group),add_alert,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),add_alert,FALSE,FALSE,1);
          v->satellite_alert_rows=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
-         gtk_box_pack_start(GTK_BOX(group),v->satellite_alert_rows,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->satellite_alert_rows,FALSE,FALSE,1);
          map_sat_alerts_rebuild(v);
       }
       if(id==MAP_NWS_ALERTS) {
          v->alerts_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->alerts_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->alerts_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->alerts_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->alerts_status,FALSE,FALSE,1);
          map_alerts_status_update(v);
       }
       if(id==MAP_USGS_QUAKES) {
          v->quakes_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->quakes_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->quakes_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->quakes_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->quakes_status,FALSE,FALSE,1);
          map_quakes_status_update(v);
       }
       if(id==MAP_SEA_TEMP_POINTS) {
          v->sea_points_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->sea_points_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->sea_points_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->sea_points_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->sea_points_status,FALSE,FALSE,1);
          map_sea_points_status_update(v);
       }
       if(id==MAP_METAR_OBS) {
          v->metar_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->metar_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->metar_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->metar_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->metar_status,FALSE,FALSE,1);
          map_metar_status_update(v);
       }
       if(id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR ||
@@ -11331,7 +11345,7 @@ static void map_layers_rebuild(MapView *v) {
          v->wms_status[which]=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->wms_status[which]),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->wms_status[which]),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->wms_status[which],FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->wms_status[which],FALSE,FALSE,1);
          map_wms_status_update(v,which);
       }
       gtk_box_pack_start(GTK_BOX(destination),group,FALSE,FALSE,3);
@@ -11909,6 +11923,7 @@ static void map_layers_sidebar_allocate(GtkWidget *widget,
 static void map_layers_sidebar_visible(MapView *v,gboolean visible) {
    v->layers_visible=visible;
    if(v->layers_window) {
+      gtk_widget_set_no_show_all(v->layers_window,!visible);
       if(visible) {
          gtk_widget_show(v->layers_window);
          v->layers_positioned=FALSE;
@@ -12533,6 +12548,7 @@ void rr_gtk_map_show(void) {
    gtk_widget_hide(label);
    gtk_widget_show_all(v->page);
    if(!v->layers_visible) {
+      gtk_widget_set_no_show_all(v->layers_window,TRUE);
       gtk_widget_hide(v->layers_window);
    }
    if (!v->decodes_visible) {
