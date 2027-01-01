@@ -1057,6 +1057,13 @@ static uint32_t patch_boolean_light(const char *id, int pin) {
 static unsigned patch_slot(const char *id, const char *pattern, unsigned max);
 /* Read the same immutable graph snapshot as GTK. Unknown counters are
  * distinct from a known zero, and frame counts are not sample counts. */
+static const char *patch_missing_provider(const rr_ag_view_node_t *n) {
+   if (!n || n->health != RR_AG_FAILED) return NULL;
+   unsigned slot = patch_slot(n->id, "proc.utility.%u%n", RR_AUDIO_UTILITY_MAX);
+   rr_audio_utility_info_t info;
+   return slot && rr_audio_utility_get(slot, &info) ?
+      rr_audio_utility_module_type(info.kind) : NULL;
+}
 static void patch_pcm_summary(const rr_ag_view_node_t *n, char *out, size_t size) {
    char in[32] = "-", output[32] = "-";
    if (!n) {
@@ -1444,8 +1451,12 @@ static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
    rrui_canvas_text(c, 0, patch_rows + 1, patch_cols,
                     route_count ? route_line : "No graph connections for selected block.", 0xc2d1da);
    char telemetry[240];
-   patch_pcm_summary(inspected, telemetry, sizeof(telemetry));
-   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, telemetry, 0xc2d1da);
+   const char *provider = patch_missing_provider(inspected);
+   if (provider)
+      g_snprintf(telemetry, sizeof(telemetry), "MISSING: %s | u: rescan modules", provider);
+   else
+      patch_pcm_summary(inspected, telemetry, sizeof(telemetry));
+   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, telemetry, provider ? 0xf06060 : 0xc2d1da);
    rrui_canvas_text(c, 0, patch_rows + 3, patch_cols,
                     *patch_message ? patch_message : "Arrows block | Tab pin | Enter wire | / find block | Esc cancel | a auto | t list",
                     *patch_message ? 0xc2d1da : UINT32_MAX);
@@ -3081,6 +3092,12 @@ static bool patch_key(tui_window_t *w, unsigned key, unsigned mods, void *unused
       patch_toggle_list();
       return true;
    }
+   if (key == 'u' && !mods) {
+      patch_notice(rr_audio_utility_plugins_reload() ?
+         "Native module rescan queued; reload waits for TX release." :
+         "Native module reload unavailable; saved graph retained.");
+      return true;
+   }
    if (key == 'a') {
       patch_layout(true);
       patch_x = patch_y = 0;
@@ -3404,9 +3421,13 @@ static void routing_result(const rr_event_message_t *m, void *unused) {
       const char *types[] = {"Source", "Processor", "Mixer", "Sink"};
       const char *health[] = {"Stopped", "Starting", "Healthy", "Failed"};
       char telemetry[240];
-      patch_pcm_summary(n, telemetry, sizeof(telemetry));
+      const char *provider = patch_missing_provider(n);
+      if (provider)
+         g_snprintf(telemetry, sizeof(telemetry), "%s", provider);
+      else
+         patch_pcm_summary(n, telemetry, sizeof(telemetry));
       char *label = g_strdup_printf("%s [%s] %s%s | %s", n->id, n->type <= RR_AG_SINK ? types[n->type] : "?",
-                                    n->health <= RR_AG_FAILED ? health[n->health] : "?", n->read_only ? " (RO)" : "", telemetry);
+                                    provider ? "MISSING" : n->health <= RR_AG_FAILED ? health[n->health] : "?", n->read_only ? " (RO)" : "", telemetry);
       rrui_form_list_append(routing_view, "nodes", n->id, label);
       g_free(label);
    }
