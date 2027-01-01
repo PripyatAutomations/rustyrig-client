@@ -859,6 +859,10 @@ bool cmd_quit(int argc, char **args) {
       }
    }
 
+   if (!confirmed && ui_mode == UI_MODE_TUI) {
+      rrclient_tui_exit_request(*message ? message : "no reason given");
+      return false;
+   }
    if ((!confirmed || (ui_mode == UI_MODE_GTK && rrclient_config_is_dirty())) && !ui_confirm_quit()) {
       return false;
    }
