@@ -4735,7 +4735,7 @@ static void sdr_project(void);
 static GPtrArray *explorer_branches;
 static rrui_tree_t *explorer_tree;
 static GHashTable *explorer_resources;
-static rr_event_token_t explorer_tokens[5];
+static rr_event_token_t explorer_tokens[6];
 static unsigned explorer_top;
 static gint64 explorer_refresh_at;
 static int explorer_view_rows;
@@ -4880,7 +4880,9 @@ static void explorer_row(const char *event, const char *payload, rrconn_t *conn,
          g_snprintf(explorer_notice, sizeof(explorer_notice), "Inventory error: %s", dict_get(d, "result.code", "unknown"));
          g_clear_pointer(&b->request, g_free);
          g_ptr_array_set_size(b->pending, 0);
-         tui_redraw_request();
+         b->snapshot_ready=false;
+         explorer_project();
+         if(tui_window_find("SDR Directory"))sdr_project();
       }
    }
    dict_free(d);
@@ -4907,6 +4909,19 @@ static void explorer_connection_state(const char *event,const char *payload,
       if(tui_window_find("SDR Directory"))sdr_project();
    }
    g_free(profile);
+}
+static void explorer_request_failed(const char *event,const char *profile,
+                                   rrconn_t *conn,void *unused) {
+   (void)event;(void)conn;(void)unused;
+   explorer_branch_t *b=explorer_branch(profile);
+   if(!b)return;
+   b->snapshot_ready=false;
+   g_clear_pointer(&b->request,g_free);
+   g_ptr_array_set_size(b->pending,0);
+   g_snprintf(explorer_notice,sizeof(explorer_notice),
+              "Inventory request failed: %s. R to retry.",profile);
+   explorer_project();
+   if(tui_window_find("SDR Directory"))sdr_project();
 }
 static void explorer_refresh(bool force) {
    explorer_refresh_at = g_get_monotonic_time();
@@ -5147,6 +5162,7 @@ static void explorer_init(void) {
    explorer_tokens[2] = event_on_domain_token("client.resources.details-result", explorer_reply, NULL, "core");
    explorer_tokens[3] = event_on_domain_token("client.resources.action-result", explorer_reply, NULL, "core");
    explorer_tokens[4] = event_on_domain_token("client.resources.connection-state", explorer_connection_state, NULL, "core");
+   explorer_tokens[5] = event_on_domain_token("client.resources.request-failed", explorer_request_failed, NULL, "core");
 }
 static void explorer_shutdown(void) {
    for (unsigned i = 0; i < G_N_ELEMENTS(explorer_tokens); i++) {
