@@ -124,3 +124,19 @@ the same scales as their measured markers, but opacity conveys spatial
 confidence. No extrapolation into unsupported regions. This is a derived
 estimate, not direct observation or a propagation forecast. The GTK paint
 path only draws precomputed cells; it does not perform interpolation.
+
+### Global coverage and provenance patterns
+
+Every 5-degree world cell is now categorized. Two valid observations within
+1200 km permit **interpolated** color (subtle dot texture); if not available,
+a valid observation within 5000 km permits **weak extrapolation** (reduced
+saturation/opacity and diagonal hatching). If neither exists, the cell is
+**unknown** (grey crosshatching, with *no* assigned frequency). Measured
+station readings appear as separately enabled colored point markers, not as
+unmarked color cells. These fallback distances are an operator-visible
+approximation policy, not an assertion of global geophysical accuracy.
+
+The preferred next global background is a properly time-stamped model product
+such as KC2G's published nowcast GeoJSON or NOAA GloTEC foF2 grid. Keep
+model output visually distinct from direct station observations and from
+our own IDW interpolation. No model feed is used by this change.

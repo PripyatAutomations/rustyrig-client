@@ -4033,23 +4033,38 @@ static void map_metar_load_cache(void) {
  * NOT fetch time, determines visibility. Native HTTP is used so a clustered
  * rrserver can later supply the same normalized snapshot without curl. */
 #define MAP_IONO_URL "https://prop.kc2g.com/api/stations.json"
+typedef enum {
+   MAP_IONO_UNKNOWN,       /* No valid observations: never invent a value. */
+   MAP_IONO_INTERPOLATED,  /* Multiple reasonably close observations. */
+   MAP_IONO_SPARSE         /* Wide-area estimate: visibly hatched. */
+} MapIonoSupport;
 typedef struct {
    double latitude, longitude, value, confidence;
+   MapIonoSupport support;
 } MapIonoTile;
 static GArray *map_iono_make_tiles(const rr_iono_snapshot *snapshot,
                                   rr_iono_metric metric,gint64 now) {
    GArray *tiles=g_array_sized_new(FALSE,FALSE,sizeof(MapIonoTile),2701);
-   /* 5-degree cells are computed ONCE for each new observation snapshot,
-    * not during Cairo painting or every animation tick. Each cell is only
-    * published when at least two recent ionosondes support it. */
+   /* Global 5-degree coverage, calculated off the GTK thread. Prefer
+    * several close observations, then progressively wider support. Do not
+    * silently extrapolate a numerical result into empty ocean regions. */
    for(int lat=-85;lat<=85;lat+=5) {
       for(int lon=-175;lon<=175;lon+=5) {
+         MapIonoTile tile={(double)lat,(double)lon,NAN,0.,MAP_IONO_UNKNOWN};
          rr_iono_estimate est={0};
-         if(!rr_iono_interpolate(snapshot,metric,lat,lon,now,
-                                7200,900.,2,&est) ||
-            est.confidence<0.05)continue;
-         MapIonoTile tile={(double)lat,(double)lon,
-                           est.value,est.confidence};
+         if(rr_iono_interpolate(snapshot,metric,lat,lon,now,
+                               7200,1200.,2,&est)) {
+            tile.value=est.value;
+            tile.confidence=est.confidence;
+            tile.support=MAP_IONO_INTERPOLATED;
+         } else if(rr_iono_interpolate(snapshot,metric,lat,lon,now,
+                                      7200,5000.,1,&est)) {
+            tile.value=est.value;
+            /* Even if there are many distant sites, this remains a
+             * speculative wide-area estimate, never a station reading. */
+            tile.confidence=fmin(.30,est.confidence);
+            tile.support=MAP_IONO_SPARSE;
+         }
          g_array_append_val(tiles,tile);
       }
    }
@@ -4182,8 +4197,10 @@ static void map_iono_coverage_draw(MapView *v,cairo_t *cr,int w,int h) {
    const guint which=v->active_layer==MAP_IONO_MUF_COVERAGE?0:1;
    GArray *tiles=v->iono_tiles[which];
    if(!tiles || !v->iono_retrieved)return;
-   /* Drawing the cached grid does not touch the network or recompute any
-    * geodesics. The map's common layer compositor controls global opacity. */
+   /* Continuous global grid. Hue means estimated frequency only when a
+    * station-based estimate exists. Small diamonds = interpolated; diagonal
+    * hatching = weak extrapolation; grey crosshatch = unknown. Actual
+    * measurements live exclusively on the separate station-marker layers. */
    cairo_save(cr);
    for(guint i=0;i<tiles->len;i++) {
       const MapIonoTile *t=&g_array_index(tiles,MapIonoTile,i);
@@ -4191,13 +4208,50 @@ static void map_iono_coverage_draw(MapView *v,cairo_t *cr,int w,int h) {
       project(v,t->longitude-2.5,t->latitude+2.5,w,h,&x0,&y0);
       project(v,t->longitude+2.5,t->latitude-2.5,w,h,&x1,&y1);
       if(x1<0 || x0>w || y1<0 || y0>h)continue;
-      double red,green,blue;
-      map_iono_color(t->value,which?RR_IONO_FOF2:RR_IONO_MUF3000,
-                     &red,&green,&blue);
-      cairo_set_source_rgba(cr,red,green,blue,
-                            .65*CLAMP(t->confidence,0.,1.));
-      cairo_rectangle(cr,x0,y0,x1-x0,y1-y0);
+      const double width=x1-x0,height=y1-y0;
+      if(width<=0 || height<=0)continue;
+      if(t->support==MAP_IONO_UNKNOWN) {
+         cairo_set_source_rgba(cr,.42,.44,.49,.08);
+      } else {
+         double red,green,blue;
+         map_iono_color(t->value,which?RR_IONO_FOF2:RR_IONO_MUF3000,
+                        &red,&green,&blue);
+         cairo_set_source_rgba(cr,red,green,blue,
+            t->support==MAP_IONO_SPARSE?
+               .18+.22*CLAMP(t->confidence,0.,1.):
+               .38+.52*CLAMP(t->confidence,0.,1.));
+      }
+      cairo_rectangle(cr,x0,y0,width,height);
       cairo_fill(cr);
+      cairo_save(cr);
+      cairo_rectangle(cr,x0,y0,width,height);
+      cairo_clip(cr);
+      /* In world coordinates, so the pattern stays attached to the map
+       * during pan and zoom. Avoid dozens of strokes for tiny cells. */
+      if(t->support==MAP_IONO_INTERPOLATED) {
+         if(width>=10 && height>=10) {
+            cairo_set_source_rgba(cr,.99,.99,.99,.19);
+            cairo_rectangle(cr,x0+width*.5-1.2,y0+height*.5-1.2,2.4,2.4);
+            cairo_fill(cr);
+         }
+      } else if(width>=4 && height>=4) {
+         const double step=MAX(9.,MIN(20.,width/2.));
+         cairo_set_source_rgba(cr,.95,.96,.98,
+                              t->support==MAP_IONO_UNKNOWN?.16:.40);
+         cairo_set_line_width(cr,1.);
+         for(double offset=-height;offset<width+height;offset+=step) {
+            cairo_move_to(cr,x0+offset,y0+height);
+            cairo_line_to(cr,x0+offset+height,y0);
+         }
+         if(t->support==MAP_IONO_UNKNOWN) {
+            for(double offset=-height;offset<width+height;offset+=step) {
+               cairo_move_to(cr,x0+offset,y0);
+               cairo_line_to(cr,x0+offset+height,y0+height);
+            }
+         }
+         cairo_stroke(cr);
+      }
+      cairo_restore(cr);
    }
    cairo_restore(cr);
 }
