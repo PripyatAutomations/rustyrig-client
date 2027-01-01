@@ -7489,8 +7489,11 @@ static gboolean map_receiver_status_tick(gpointer unused) {
          rr_event_message_t request={.name=RRCLIENT_AUDIO_SNAPSHOT_REQUEST,
                                      .payload=&marker,.length=sizeof(marker)};
          event_emit_message(&request);
+         /* A redraw is needed for graph status, but NOT every second:
+          * on a busy map that repeatedly reruns projection, path SQL and
+          * all visible Cairo layer composition even with no new data. */
+         gtk_widget_queue_draw(map_view.canvas);
       }
-      gtk_widget_queue_draw(map_view.canvas);
    }
    return G_SOURCE_CONTINUE;
 }
@@ -7523,6 +7526,9 @@ static void map_receiver_snapshot(const rr_event_message_t *msg, void *unused) {
    if (map_view.canvas) {
       gtk_widget_queue_draw(map_view.canvas);
    }
+   /* Refresh follow choices when the directory actually changes instead
+    * of doing an eager full directory rebuild each second. */
+   map_follow_refresh(&map_view);
 }
 /* Draw a tiny outlined antenna tower rather than another decoder spot. */
 static void map_receiver_tower(cairo_t *cr, double x, double y) {
@@ -10255,6 +10261,11 @@ static void map_follow_clicked(GtkButton *button,gpointer data) {
 static gboolean map_follow_refresh(gpointer data) {
    MapView *v=data;
    if(!v->follow_combo)return G_SOURCE_CONTINUE;
+   /* Rebuilding a GtkComboBoxText while its popup is open can swallow
+    * pointer releases and make the server/receiver picker impossible to
+    * dismiss. Keep its model stable until the user has closed it. */
+   if(gtk_combo_box_get_popup_shown(GTK_COMBO_BOX(v->follow_combo)))
+      return G_SOURCE_CONTINUE;
    GString *available=g_string_new("");
    for(guint i=0;i<v->rig_locator_count;i++) {
       const rrclient_locator_snapshot_t *r=&v->rig_locators[i];
@@ -12573,7 +12584,9 @@ void rr_gtk_map_init(void) {
    map_receiver_request();
    v->locator_token = event_on_binary_domain_token(RRCLIENT_LOCATOR_SNAPSHOT_EVENT, map_locator_snapshot, NULL, "gtk");
    v->locator_tick = g_timeout_add_seconds(15, map_locator_request, NULL);
-   v->follow_tick = g_timeout_add_seconds(1,map_follow_refresh,v);
+   /* The directory may hold several thousand receivers: scanning every
+    * second makes input handling and popup dismissal sluggish. */
+   v->follow_tick = g_timeout_add_seconds(5,map_follow_refresh,v);
    v->aging_tick = g_timeout_add_seconds(60, age_redraw, NULL);
    map_station_reload(v);
 }
