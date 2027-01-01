@@ -6,6 +6,7 @@
 #include <rrclient/roomtx.h>
 #include <rrclient/roomtx.codec-policy.h>
 #include <rrclient/audio.h>
+#include <rrclient/audio.engine.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/logic.model.h>
 #include <stdio.h>
