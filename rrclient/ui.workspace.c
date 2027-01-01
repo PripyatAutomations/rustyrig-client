@@ -5911,11 +5911,7 @@ static bool sdr_mouse(tui_window_t *w, int row, int col, int button, int action,
    tui_redraw_request();
    return true;
 }
-static void sdr_show(const char *event, const char *payload, rrconn_t *conn, void *unused) {
-   (void)event;
-   (void)payload;
-   (void)conn;
-   (void)unused;
+static void sdr_open(bool focus) {
    if (!sdr_tree) {
       return;
    }
@@ -5935,7 +5931,7 @@ static void sdr_show(const char *event, const char *payload, rrconn_t *conn, voi
    w->view_key = sdr_key;
    w->view_mouse = sdr_mouse;
    w->view_full_height = true;
-   tui_window_focus("SDR Directory");
+   if(focus)tui_window_focus("SDR Directory");
    tui_redraw_request();
    sdr_sources_mask = rr_sdr_sources_load();
    sdr_available = !sdr_pref("receiver-directory.show-unavailable");
@@ -5949,6 +5945,10 @@ static void sdr_show(const char *event, const char *payload, rrconn_t *conn, voi
    char force = 0;
    rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
    event_emit_message(&request);
+}
+static void sdr_show(const char *event,const char *payload,rrconn_t *conn,void *unused) {
+   (void)event;(void)payload;(void)conn;(void)unused;
+   sdr_open(true);
 }
 static void sdr_changed(const char *event, const char *payload, rrconn_t *conn, void *unused) {
    (void)event;
@@ -6194,6 +6194,7 @@ static void tui_admin_shutdown(void) {
 static void views_init(void) {
    sdr_init();
    explorer_init();
+   sdr_open(false);
    tui_admin_init();
    rr_logic_model_init();
    logic_ptt_token = event_on_message_domain_token(RRCLIENT_ROUTING_PTT_SIGNAL, logic_ptt_event, NULL, "core");
