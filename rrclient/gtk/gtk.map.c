@@ -10714,10 +10714,32 @@ static gboolean map_layer_rebuild_idle(gpointer unused) {
    if(map_view.layer_list)map_layers_rebuild(&map_view);
    return G_SOURCE_REMOVE;
 }
+/* Insert relative to a stable target ID, not the filtered row index.
+ * Calculate the destination after removing the source. */
+static gboolean map_layer_move(MapView *v,guint source,guint target,gboolean after) {
+   if(source==target || source>=MAP_LAYER_COUNT || target>=MAP_LAYER_COUNT)
+      return FALSE;
+   guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
+   for(guint i=0;i<MAP_LAYER_COUNT;i++) {
+      if(v->layer_order[i]==source)from=i;
+      if(v->layer_order[i]==target)to=i;
+   }
+   if(from>=MAP_LAYER_COUNT || to>=MAP_LAYER_COUNT)return FALSE;
+   guint dest=to-(from<to?1u:0u)+(after?1u:0u);
+   if(dest==from)return FALSE;
+   if(from<dest)
+      memmove(&v->layer_order[from],&v->layer_order[from+1],
+              (dest-from)*sizeof(guint));
+   else
+      memmove(&v->layer_order[dest+1],&v->layer_order[dest],
+              (from-dest)*sizeof(guint));
+   v->layer_order[dest]=source;
+   return TRUE;
+}
 static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
                                     gint x,gint y,GtkSelectionData *data,
                                     guint info,guint time_,gpointer user) {
-   (void)widget;(void)x;(void)y;(void)info;
+   (void)x;(void)info;
    gboolean success=FALSE;
    if(gtk_selection_data_get_length(data)==sizeof(guint) &&
       gtk_selection_data_get_format(data)==8) {
@@ -10739,23 +10761,10 @@ static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
             map_layer_hidden_save(&map_view);
             success=TRUE;
          }
-         if(target<MAP_LAYER_COUNT && source!=target) {
-            guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
-            for(guint i=0;i<MAP_LAYER_COUNT;i++) {
-               if(map_view.layer_order[i]==source)from=i;
-               if(map_view.layer_order[i]==target)to=i;
-            }
-            if(from<MAP_LAYER_COUNT && to<MAP_LAYER_COUNT) {
-               if(from<to)
-                  memmove(&map_view.layer_order[from],&map_view.layer_order[from+1],
-                          (to-from)*sizeof(guint));
-               else
-                  memmove(&map_view.layer_order[to+1],&map_view.layer_order[to],
-                          (from-to)*sizeof(guint));
-               map_view.layer_order[to]=source;
-               success=TRUE;
-            }
-         }
+         if(target<MAP_LAYER_COUNT &&
+            map_layer_move(&map_view,source,target,
+                           y>=gtk_widget_get_allocated_height(widget)/2))
+            success=TRUE;
          if(success) {
             map_layers_apply(&map_view);
             g_idle_add(map_layer_rebuild_idle,NULL);
@@ -11097,9 +11106,14 @@ static void map_layers_rebuild(MapView *v) {
       gboolean found=!needle || !*needle || strstr(folded,needle)!=NULL;
       g_free(folded);
       if(!found)continue;
+      /* GtkBox has no event window. Give each row a real DnD target
+       * while keeping its checkbox, expander and slider interactive. */
+      GtkWidget *row=gtk_event_box_new();
+      gtk_event_box_set_visible_window(GTK_EVENT_BOX(row),FALSE);
       GtkWidget *group=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
-      gtk_widget_add_events(group,GDK_BUTTON_PRESS_MASK);
-      g_signal_connect(group,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
+      gtk_container_add(GTK_CONTAINER(row),group);
+      gtk_widget_add_events(row,GDK_BUTTON_PRESS_MASK);
+      g_signal_connect(row,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
       const char *required=map_layer_api_credential(id);
       const gboolean has_key=map_layer_has_key(id);
@@ -11151,7 +11165,10 @@ static void map_layers_rebuild(MapView *v) {
       }
       GtkWidget *grip=gtk_event_box_new();
       GtkWidget *drag_label=gtk_label_new("⠿");
-      gtk_widget_set_tooltip_text(grip,"Drag to reorder, or across the Hidden Layers divider to turn off/on");
+      gtk_widget_set_size_request(grip,30,26);
+      gtk_widget_add_events(grip,GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK|GDK_POINTER_MOTION_MASK);
+      gtk_widget_set_tooltip_text(grip,"Drag to the upper/lower half of another row to move before/after it; drag across Hidden Layers to hide/show");
+      g_signal_connect(grip,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       gtk_container_add(GTK_CONTAINER(grip),drag_label);
       gtk_drag_source_set(grip,GDK_BUTTON1_MASK,
          map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
@@ -11159,10 +11176,17 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(grip,"drag-data-get",
          G_CALLBACK(map_layer_drag_data_get),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),grip,FALSE,FALSE,3);
-      gtk_drag_dest_set(group,GTK_DEST_DEFAULT_ALL,
+      /* The grip is a child event window; accept drops there as well
+       * as on the enclosing row, so handle-to-handle dragging works. */
+      gtk_drag_dest_set(row,GTK_DEST_DEFAULT_ALL,
          map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
          GDK_ACTION_MOVE);
-      g_signal_connect(group,"drag-data-received",
+      g_signal_connect(row,"drag-data-received",
+         G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(id));
+      gtk_drag_dest_set(grip,GTK_DEST_DEFAULT_ALL,
+         map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
+         GDK_ACTION_MOVE);
+      g_signal_connect(grip,"drag-data-received",
          G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(group),header,FALSE,FALSE,0);
       /* Keep all layer toggles immediately browsable; provider details
@@ -11348,7 +11372,7 @@ static void map_layers_rebuild(MapView *v) {
          gtk_box_pack_start(GTK_BOX(details),v->wms_status[which],FALSE,FALSE,1);
          map_wms_status_update(v,which);
       }
-      gtk_box_pack_start(GTK_BOX(destination),group,FALSE,FALSE,3);
+      gtk_box_pack_start(GTK_BOX(destination),row,FALSE,FALSE,3);
       gtk_box_pack_start(GTK_BOX(destination),
          gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,0);
    }
