@@ -24,6 +24,10 @@ assert 'g_str_has_prefix(source,"url:")' in match
 assert 'g_str_has_prefix(source,"room:")' in match
 assert "return count==1" not in match
 assert "map_listening_match(graph,sources,count,source)" in paths
+assert "receiver_grid" in paths
+assert "map_path_distance_bearing(receiver.lat,receiver.lon" in paths
+assert "map_path_distance_bearing(sources[k].lat,sources[k].lon" not in paths
+assert "map_captured_receiver_details" in s
 assert "map_great_circle_stroke(v,cr,w,h," in paths
 assert all(x in paths for x in ("MAP_LOCAL_PATHS","MAP_WSPR","MAP_LOCAL_FT_PATHS"))
 assert "map_local_paths_draw(" not in s
