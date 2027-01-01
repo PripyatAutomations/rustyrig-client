@@ -230,6 +230,17 @@ static void admin_server_choice_clicked(GtkButton *button,gpointer unused) {
       event_emit("client.admin.select-profile",NULL,profile);
    admin_apply_profile(profile,TRUE);
 }
+/* Escape must close the Admin picker even while the application has an
+ * Escape-prefix hotkey. Handle the key on the popover and its focusable
+ * contents before it can bubble to the main-window hotkey dispatcher. */
+static gboolean admin_server_picker_key(GtkWidget *widget,GdkEventKey *event,
+                                        gpointer unused) {
+   (void)widget;(void)unused;
+   if(event->keyval!=GDK_KEY_Escape || !GTK_IS_POPOVER(admin_server_popup))
+      return FALSE;
+   gtk_popover_popdown(GTK_POPOVER(admin_server_popup));
+   return TRUE;
+}
 static void admin_server_picker_open(GtkWidget *popover,gpointer unused) {
    (void)popover;(void)unused;
    if(!GTK_IS_BOX(admin_server_list))return;
@@ -242,6 +253,8 @@ static void admin_server_picker_open(GtkWidget *popover,gpointer unused) {
                           g_strdup("local"),g_free);
    g_signal_connect(local,"clicked",
                     G_CALLBACK(admin_server_choice_clicked),NULL);
+   g_signal_connect(local,"key-press-event",
+                    G_CALLBACK(admin_server_picker_key),NULL);
    gtk_box_pack_start(GTK_BOX(admin_server_list),local,FALSE,FALSE,0);
    for(unsigned i=0;;i++) {
       const char *profile=rrclient_connection_iter(i);
@@ -254,9 +267,14 @@ static void admin_server_picker_open(GtkWidget *popover,gpointer unused) {
                              g_strdup(profile),g_free);
       g_signal_connect(choice,"clicked",
                        G_CALLBACK(admin_server_choice_clicked),NULL);
+      g_signal_connect(choice,"key-press-event",
+                       G_CALLBACK(admin_server_picker_key),NULL);
       gtk_box_pack_start(GTK_BOX(admin_server_list),choice,FALSE,FALSE,0);
    }
    gtk_widget_show_all(admin_server_list);
+   /* Give the popup keyboard focus: without a focusable child Escape can
+    * be dispatched to the parent window instead of the active popover. */
+   gtk_widget_grab_focus(local);
 }
 static void admin_apply_profile(const char *profile, gboolean refresh) {
    if (profile && !strcmp(profile, "local")) profile = "";
@@ -1941,6 +1959,8 @@ GtkWidget *init_admin_tab(void) {
    gtk_widget_set_tooltip_text(admin_server_picker,
       "Select the rrserver used throughout Admin; This Client shows local-only controls");
    admin_server_popup=gtk_popover_new(admin_server_picker);
+   g_signal_connect(admin_server_popup,"key-press-event",
+                    G_CALLBACK(admin_server_picker_key),NULL);
    gtk_popover_set_position(GTK_POPOVER(admin_server_popup),GTK_POS_BOTTOM);
    gtk_popover_set_modal(GTK_POPOVER(admin_server_popup),TRUE);
    GtkWidget *server_scroll=gtk_scrolled_window_new(NULL,NULL);
