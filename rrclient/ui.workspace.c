@@ -5818,9 +5818,198 @@ static void sdr_shutdown(void) {
    g_clear_pointer(&sdr_cluster_items, g_hash_table_unref);
 }
 
+/* Read-only administrative tables. The transport is pinned to the chosen
+ * native profile; the owning server remains responsible for every ACL. */
+static const struct {
+   const char *name, *fields[7];
+} tui_admin_tables[] = {
+   {"users", {"name","enabled","permissions","maxsessions"}},
+   {"rooms", {"name","uuid","deleted","topic"}},
+   {"sessions", {"id","username","client","connected","server"}},
+   {"quotas", {"name","tx_remaining","tx_used","bandwidth_remaining"}},
+   {"audit", {"id","timestamp","username","event_type","details"}},
+   {"ptt", {"id","start_time","username","frequency","duration","stop_reason"}}
+};
+enum { TUI_ADMIN_MAX_ROWS=1000 };
+static tui_window_t *admin_tab;
+static GPtrArray *tui_admin_rows;
+static char *tui_admin_profile;
+static unsigned tui_admin_table, tui_admin_top;
+static char tui_admin_next[32], tui_admin_notice[256];
+static gint64 tui_admin_started;
+static bool tui_admin_waiting, tui_admin_begun, tui_admin_truncated;
+static void tui_admin_status(const char *message) {
+   g_strlcpy(tui_admin_notice,message,sizeof(tui_admin_notice));
+   tui_redraw_request();
+}
+static void tui_admin_request(unsigned table,bool older) {
+   if(!tui_admin_rows || table>=G_N_ELEMENTS(tui_admin_tables))return;
+   if(tui_admin_waiting) {
+      tui_admin_status("Request outstanding; wait for the server reply.");
+      return;
+   }
+   const char *profile=rrclient_selected_server();
+   rrconn_t *conn=profile?rrclient_connection_find(profile):NULL;
+   if(!conn || !conn->is_ws || !conn->authenticated) {
+      tui_admin_status("Choose an authenticated native server (Alt+X), then R.");
+      return;
+   }
+   if(older && (table!=tui_admin_table || g_strcmp0(profile,tui_admin_profile) ||
+       !*tui_admin_next || !strcmp(tui_admin_next,"0"))) {
+      tui_admin_status("No older page for this server/table; use R to refresh.");
+      return;
+   }
+   dict *d=dict_new();
+   if(!d)return;
+   char tail[96];
+   g_snprintf(tail,sizeof(tail),"%s%s%s",tui_admin_tables[table].name,
+              older?" ":"",older?tui_admin_next:"");
+   dict_add(d,"msg.type","talk");
+   dict_add(d,"talk.cmd","admin");
+   dict_add(d,"talk.data",tail);
+   g_free(tui_admin_profile);
+   tui_admin_profile=g_strdup(profile);
+   tui_admin_table=table;
+   tui_admin_top=0;
+   g_ptr_array_set_size(tui_admin_rows,0);
+   tui_admin_next[0]=0;
+   tui_admin_truncated=false;
+   tui_admin_begun=false;
+   tui_admin_waiting=true;
+   tui_admin_started=g_get_monotonic_time();
+   tui_admin_status("Request sent; awaiting server response.");
+   if(!ws_send_dict(NULL,conn,d,WEBSOCKET_OP_TEXT)) {
+      tui_admin_waiting=false;
+      tui_admin_status("Request not sent; check connection and client log.");
+   }
+   dict_free(d);
+}
+/* Keep remote control characters out of terminal rendering and limit
+ * displayed field length. Never dump unrecognized account/security data. */
+static void tui_admin_append_field(GString *line,const char *value) {
+   char *valid=g_utf8_make_valid(value?value:"",-1);
+   unsigned count=0;
+   for(const char *p=valid;*p && count<160;p=g_utf8_next_char(p),count++) {
+      gunichar ch=g_utf8_get_char(p);
+      g_string_append_unichar(line,g_unichar_iscntrl(ch)?' ':ch);
+   }
+   g_free(valid);
+}
+bool rrclient_tui_admin_result(dict *reply,rrconn_t *conn) {
+   if(!admin_tab || !tui_admin_rows || !tui_admin_waiting ||
+      !conn || !conn->is_ws || !conn->authenticated ||
+      g_strcmp0(tui_admin_profile,rrclient_connection_name(conn)) ||
+      strcmp(dict_get(reply,"talk.target",""),tui_admin_tables[tui_admin_table].name))
+      return false;
+   dict *row=json2dict(dict_get(reply,"talk.data","{}"));
+   if(!row)return false;
+   /* Direct selected server only. Mesh replies use a different owner
+    * identity and must not be mistaken for direct administrative rows. */
+   if(dict_get_bool(row,"mesh.reply.relayed",false) ||
+      *dict_get(row,"mesh.reply.owner","")) {
+      dict_free(row);
+      return false;
+   }
+   const char *action=dict_get(reply,"talk.action","");
+   bool consumed=true;
+   if(!strcmp(action,"begin")) {
+      tui_admin_begun=true;
+      g_ptr_array_set_size(tui_admin_rows,0);
+      tui_admin_top=0;
+   } else if(!strcmp(action,"row") && tui_admin_begun) {
+      if(tui_admin_rows->len<TUI_ADMIN_MAX_ROWS) {
+         GString *line=g_string_new("");
+         for(unsigned i=0;tui_admin_tables[tui_admin_table].fields[i];i++) {
+            if(i)g_string_append(line," | ");
+            tui_admin_append_field(line,dict_get(row,tui_admin_tables[tui_admin_table].fields[i],""));
+         }
+         g_ptr_array_add(tui_admin_rows,g_string_free(line,FALSE));
+      } else tui_admin_truncated=true;
+   } else if(!strcmp(action,"end") && tui_admin_begun) {
+      const char *next=dict_get(row,"next","0");
+      if(*next && strlen(next)<sizeof(tui_admin_next) &&
+         strspn(next,"0123456789")==strlen(next))
+         g_strlcpy(tui_admin_next,next,sizeof(tui_admin_next));
+      tui_admin_waiting=false;
+      char note[128];
+      g_snprintf(note,sizeof(note),"%u rows%s%s",tui_admin_rows->len,
+                 tui_admin_truncated?" (display limit reached)":"",
+                 *tui_admin_next && strcmp(tui_admin_next,"0")?" | N: older page":"");
+      tui_admin_status(note);
+   } else if(!strcmp(action,"error")) {
+      tui_admin_waiting=false;
+      GString *line=g_string_new("Server: ");
+      tui_admin_append_field(line,dict_get(row,"message","Administration request rejected"));
+      tui_admin_status(line->str);
+      g_string_free(line,TRUE);
+   } else consumed=false;
+   dict_free(row);
+   if(consumed)tui_redraw_request();
+   return consumed;
+}
+static void tui_admin_draw(tui_window_t *w,int rows,int cols,void *unused) {
+   (void)w;(void)unused;
+   if(rows<9 || cols<24)return;
+   int width=cols-1,height=rows-1,span=height-5;
+   rrui_canvas_t *c=rrui_canvas_new(width,height);
+   if(!c)return;
+   char heading[512];
+   g_snprintf(heading,sizeof(heading),"Admin — %s | %s",
+      tui_admin_profile?tui_admin_profile:"no request",tui_admin_tables[tui_admin_table].name);
+   rrui_canvas_text(c,0,0,width,heading,0xbad8e8);
+   rrui_canvas_text(c,0,1,width,"1 Users  2 Rooms  3 Sessions  4 Quotas  5 Audit  6 PTT",0xbad8e8);
+   GString *fields=g_string_new("");
+   for(unsigned i=0;tui_admin_tables[tui_admin_table].fields[i];i++) {
+      if(i)g_string_append(fields," | ");
+      g_string_append(fields,tui_admin_tables[tui_admin_table].fields[i]);
+   }
+   rrui_canvas_text(c,0,2,width,fields->str,0xbad8e8);
+   g_string_free(fields,TRUE);
+   for(int y=0;y<span && tui_admin_top+(unsigned)y<tui_admin_rows->len;y++)
+      rrui_canvas_text(c,0,y+3,width,g_ptr_array_index(tui_admin_rows,tui_admin_top+y),0xc2d1da);
+   rrui_canvas_text(c,0,height-2,width,tui_admin_notice,0xffff70);
+   rrui_canvas_text(c,0,height-1,width,"R refresh | N older page | Up/Down scroll | Alt+X server picker",0xbad8e8);
+   rrui_canvas_draw(c,2,1);
+   rrui_canvas_free(c);
+}
+static bool tui_admin_key(tui_window_t *w,unsigned key,unsigned mods,void *unused) {
+   (void)w;(void)unused;
+   if(mods&(TERMKEY_KEYMOD_ALT|TERMKEY_KEYMOD_CTRL))return false;
+   if(key>='1' && key<='6')tui_admin_request(key-'1',false);
+   else if(key=='r'||key=='R')tui_admin_request(tui_admin_table,false);
+   else if(key=='n'||key=='N')tui_admin_request(tui_admin_table,true);
+   else if(key==TERMKEY_SYM_UP && tui_admin_top)tui_admin_top--;
+   else if(key==TERMKEY_SYM_DOWN && tui_admin_top+1<tui_admin_rows->len)tui_admin_top++;
+   else if(key==TERMKEY_SYM_HOME)tui_admin_top=0;
+   else if(key==TERMKEY_SYM_END)tui_admin_top=tui_admin_rows->len?tui_admin_rows->len-1:0;
+   else return false;
+   tui_redraw_request();
+   return true;
+}
+static void tui_admin_init(void) {
+   admin_tab=tui_window_create("Admin");
+   if(!admin_tab)return;
+   tui_admin_rows=g_ptr_array_new_with_free_func(g_free);
+   admin_tab->view_draw=tui_admin_draw;
+   admin_tab->view_key=tui_admin_key;
+   admin_tab->view_full_height=true;
+   tui_admin_status("Read-only tables. Choose a native server, then 1–6 or R.");
+}
+static void tui_admin_shutdown(void) {
+   if(admin_tab) {
+      admin_tab->view_draw=NULL;
+      admin_tab->view_key=NULL;
+      admin_tab=NULL;
+   }
+   g_clear_pointer(&tui_admin_rows,g_ptr_array_unref);
+   g_clear_pointer(&tui_admin_profile,g_free);
+   tui_admin_waiting=false;
+}
+
 static void views_init(void) {
    sdr_init();
    explorer_init();
+   tui_admin_init();
    rr_logic_model_init();
    logic_ptt_token = event_on_message_domain_token(RRCLIENT_ROUTING_PTT_SIGNAL, logic_ptt_event, NULL, "core");
    logic_disconnect_token = event_on_domain_token("disconnected", logic_connection_lost, NULL, "core");
@@ -5855,6 +6044,7 @@ static void views_init(void) {
 static void views_shutdown(void) {
    sdr_shutdown();
    explorer_shutdown();
+   tui_admin_shutdown();
    if (logic_ptt_token) {
       event_off_token(logic_ptt_token);
       logic_ptt_token = 0;
@@ -6116,6 +6306,14 @@ static bool label(rrui_form_t *f, const char *id, const char *value) {
 }
 static void refresh(void) {
    tui_window_t *active_window = tui_active_window();
+   if(tui_admin_waiting) {
+      rrconn_t *connection=rrclient_connection_find(tui_admin_profile);
+      if(!connection || !connection->authenticated ||
+         g_get_monotonic_time()-tui_admin_started>20000000) {
+         tui_admin_waiting=false;
+         tui_admin_status("Admin request timed out or disconnected; R to retry.");
+      }
+   }
    if (explorer_tree && active_window && active_window->view_draw == explorer_draw && g_get_monotonic_time() - explorer_refresh_at >= 15000000) {
       explorer_refresh(false);
    }
