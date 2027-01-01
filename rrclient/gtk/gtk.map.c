@@ -6189,7 +6189,7 @@ static guint map_listening_sources(MapView *v,
             repeated=TRUE;
       if(repeated)continue;
       MapListeningSource *item=&items[count];
-      g_strlcpy(item->id,node->id,sizeof(item->id));
+      g_strlcpy(item->id,node->receiver_url[0]?node->receiver_url:node->id,sizeof(item->id));
       g_strlcpy(item->profile,node->stream_profile,sizeof(item->profile));
       g_strlcpy(item->room,node->stream_room,sizeof(item->room));
       g_strlcpy(item->name,name && *name?name:
@@ -6265,6 +6265,26 @@ static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
                                 const MapListeningSource *items,guint count,
                                 const char *source) {
    if(!source || !*source)return -1;
+   /* Historical observations carry a captured identity, not a graph
+    * socket that may have been rewired. Never fall through to tracing. */
+   if(g_str_has_prefix(source,"url:") || g_str_has_prefix(source,"room:")) {
+      gint match=-1;
+      for(guint k=0;k<count;k++) {
+         gboolean exact=FALSE;
+         if(g_str_has_prefix(source,"url:"))
+            exact=!strcmp(source+4,items[k].id);
+         else if(items[k].profile[0] && items[k].room[0]) {
+            char identity[sizeof(items[k].profile)+sizeof(items[k].room)+8];
+            g_snprintf(identity,sizeof(identity),"room:%s/%s",items[k].profile,items[k].room);
+            exact=!strcmp(source,identity);
+         }
+         if(exact) {
+            if(match>=0)return -1;
+            match=(gint)k;
+         }
+      }
+      return match;
+   }
    /* Decoder source IDs can directly name a live receiver or rig. */
    for(guint k=0;k<count;k++)
       if(!strcmp(items[k].id,source))return (gint)k;
@@ -6356,11 +6376,11 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
       GArray *path_segments=g_array_new(FALSE,FALSE,sizeof(MapPathSegment));
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
-         "SELECT source,lat,lon,received_at,callsign,grid,mode FROM ("
-         "SELECT source,lat,lon,received_at,callsign,grid,mode,"
-         "ROW_NUMBER() OVER (PARTITION BY source,callsign COLLATE NOCASE "
+         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode FROM ("
+         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode,"
+         "ROW_NUMBER() OVER (PARTITION BY receiver_origin,callsign COLLATE NOCASE "
          "ORDER BY received_at DESC,id DESC) AS rn "
-         "FROM spots WHERE received_at>=?1) "
+         "FROM spots WHERE received_at>=?1 AND receiver_origin<>'') "
          "WHERE rn=1 ORDER BY received_at DESC LIMIT 240",
          -1,&q,NULL)==SQLITE_OK) {
          const gint64 now=(gint64)time(NULL);
@@ -8603,6 +8623,7 @@ static gboolean map_receiver_context(GtkWidget *widget, GdkEventButton *event, g
 typedef struct {
    MapUserMarker marker;
    char *details;
+   char receiver_origin[1024];
 } MapDecodedContext;
 static void map_decode_context_free(gpointer data) {
    MapDecodedContext *ctx=data;
@@ -8629,7 +8650,7 @@ static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
    if(!ctx || !ctx->details)return;
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
    gchar *details=map_marker_details_with_receiver(&map_view,ctx->details,
-        ctx->marker.lat,ctx->marker.lon,ctx->marker.source);
+        ctx->marker.lat,ctx->marker.lon,ctx->receiver_origin);
    gchar *cached=rrclient_callsign_cached_details(ctx->marker.callsign);
    gchar *display=cached?
       g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",details,cached):
@@ -8693,47 +8714,21 @@ static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
    sqlite3_finalize(stmt);
    if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
 }
-/* Resolve the recorded modem stream to its actual PCM origin, rather
- * than exposing an intermediate switch outlet such as proc.utility.N.N3.
- * Never invent a single rig if a mixer has several possible origins. */
-static char *map_decode_source_name(const char *stream) {
-   if (!stream || !*stream) return g_strdup("Unknown");
-   const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
-   if (!graph) return g_strdup(stream);
-   rr_ag_origins_t origins={0};
-   if (!rr_audio_graph_snapshot_origins(graph,stream,RR_AG_CHANNEL_STEREO,&origins))
-      return g_strdup(stream);
-   if (origins.status==RR_AG_ORIGIN_AMBIGUOUS)
-      return g_strdup_printf("Multiple receivers (%u sources)",origins.candidate_count);
-   if (origins.status!=RR_AG_ORIGIN_SINGLE_CANDIDATE ||
-       origins.candidate_count!=1 || origins.nodes[0]>=graph->node_count)
-      return g_strdup(stream);
-   const rr_ag_view_node_t *node=&graph->nodes[origins.nodes[0]];
-   if (node->receiver_url[0] && node->receiver_room_confirmed) {
-      const rr_receiver_directory_snapshot_row_t *receiver=NULL;
-      for (size_t i=0;i<map_view.receiver_count;i++)
-         if (!strcmp(map_view.receivers[i].url,node->receiver_url)) {
-            receiver=&map_view.receivers[i];
-            break;
-         }
-      const char *name=receiver && receiver->name[0] ?
-         receiver->name : node->receiver_url;
-      const char *type=receiver && receiver->hardware[0] ?
-         receiver->hardware : receiver && receiver->driver[0] ?
-         receiver->driver : "SDR";
-      const char *grid=receiver && receiver->grid[0] ?
-         receiver->grid : node->receiver_grid;
-      return grid[0] ? g_strdup_printf("%s [%s] · %s",name,type,grid) :
-                       g_strdup_printf("%s [%s]",name,type);
+/* A historic decode is labeled from its captured identity. A later
+ * graph or a reused local VFO must never rewrite that attribution. */
+static char *map_decode_source_name(const char *origin) {
+   if(!origin || !*origin)return g_strdup("Unknown (not captured)");
+   if(g_str_has_prefix(origin,"url:")) {
+      const char *url=origin+4;
+      for(size_t i=0;i<map_view.receiver_count;i++) {
+         const rr_receiver_directory_snapshot_row_t *r=&map_view.receivers[i];
+         if(!strcmp(r->url,url))
+            return g_strdup_printf("%s (%s)",r->name[0]?r->name:url,url);
+      }
+      return g_strdup(url);
    }
-   if (node->rig[0]) {
-      char *label=g_strdup(node->rig);
-      /* The core's site.rig display identity is readable as site-rig. */
-      char *dot=strrchr(label,'.');
-      if (dot) *dot='-';
-      return label;
-   }
-   return g_strdup(node->id);
+   if(g_str_has_prefix(origin,"room:"))return g_strdup(origin+5);
+   return g_strdup("Unknown (unrecognized identity)");
 }
 /* Right-click a decoded marker for its provenance and precision.
  * Grid positions remain approximate; packet coordinates are reported fixes.
@@ -8917,7 +8912,7 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
    }
    sqlite3_stmt *q = NULL;
    if (sqlite3_prepare_v2(map_view.store.spots,
-                          "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source "
+                          "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin "
                           "FROM spots ORDER BY received_at DESC LIMIT 700",
                           -1, &q, NULL) != SQLITE_OK) {
       return FALSE;
@@ -8987,13 +8982,15 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       g_strlcpy(picked->marker.source,
          sqlite3_column_text(q,8)?(const char *)sqlite3_column_text(q,8):"",
          sizeof(picked->marker.source));
+      g_strlcpy(picked->receiver_origin,sqlite3_column_text(q,9)?
+                (const char *)sqlite3_column_text(q,9):"",sizeof(picked->receiver_origin));
       picked->marker.lat=lat;
       picked->marker.lon=lon;
       picked->marker.frequency_hz=frequency>0?(guint64)frequency:0;
       picked->marker.created_at=(gint64)time(NULL);
       picked->marker.last_decoded_at=received;
       gdk_rgba_parse(&picked->marker.color,"#ffcc44");
-      char *source_label=map_decode_source_name(picked->marker.source);
+      char *source_label=map_decode_source_name(picked->receiver_origin);
       picked->details = g_strdup_printf("%s (%s)\n%s\n"
                                 "Latitude %.5f, longitude %.5f\n"
                                 "%s\nFrequency: %s\nHeard: %s (%s)\nSource: %s\n\n%s",
@@ -9218,7 +9215,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
    rr_map_decode_add(&map_view.store, d->source, d->engine, d->frequency_hz, d->line, timestamp);
    gboolean located = FALSE;
    if (!g_ascii_strcasecmp(d->engine, "aprs")) {
-      located = rr_map_aprs_position_add(&map_view.store, d->source, d->frequency_hz, plain, timestamp);
+      located = rr_map_aprs_position_add_origin(&map_view.store, d->source, d->frequency_hz, plain, timestamp,d->receiver_origin);
       if(located) {
          rr_map_aprs_position_t position={0};
          if(rr_map_aprs_position_parse(plain,&position))
@@ -9236,7 +9233,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
          if (strlen(tokens[i]) < 4 || !rr_map_decode_grid_token(d->engine,tokens[i], &bounds) || !valid_call(tokens[i - 1])) {
             continue;
          }
-         located = rr_map_spot_add(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp);
+         located = rr_map_spot_add_origin(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp,d->receiver_origin);
          if(located) map_saved_marker_heard(tokens[i-1],tokens[i],timestamp);
          if (located && has_snr) {
             rr_map_spot_set_latest_snr(&map_view.store, snr);
@@ -10603,14 +10600,14 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
    if(!v->store.spots)return FALSE;
    sqlite3_stmt *q=NULL;
    if(sqlite3_prepare_v2(v->store.spots,
-      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source "
+      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin "
       "FROM spots ORDER BY received_at DESC LIMIT 700",
       -1,&q,NULL)!=SQLITE_OK)return FALSE;
    gboolean found=FALSE;
    double closest=14.*14.;
    char *summary=NULL;
    double selected_lat=0.,selected_lon=0.;
-   char selected_source[128]={0};
+   char selected_source[1024]={0};
    while(sqlite3_step(q)==SQLITE_ROW) {
       const char *call=(const char *)sqlite3_column_text(q,0);
       const char *grid=(const char *)sqlite3_column_text(q,1);
@@ -10634,7 +10631,7 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       closest=dist;
       selected_lat=sqlite3_column_double(q,2);
       selected_lon=sqlite3_column_double(q,3);
-      const char *rx_source=(const char *)sqlite3_column_text(q,8);
+      const char *rx_source=(const char *)sqlite3_column_text(q,9);
       g_strlcpy(selected_source,rx_source?rx_source:"",
                 sizeof(selected_source));
       gint64 hz=sqlite3_column_int64(q,7);
