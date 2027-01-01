@@ -4735,7 +4735,7 @@ static void sdr_project(void);
 static GPtrArray *explorer_branches;
 static rrui_tree_t *explorer_tree;
 static GHashTable *explorer_resources;
-static rr_event_token_t explorer_tokens[4];
+static rr_event_token_t explorer_tokens[5];
 static unsigned explorer_top;
 static gint64 explorer_refresh_at;
 static int explorer_view_rows;
@@ -4884,6 +4884,29 @@ static void explorer_row(const char *event, const char *payload, rrconn_t *conn,
       }
    }
    dict_free(d);
+}
+/* Invalidate immediately on connection lifecycle events, even when a
+ * reconnect completes between the terminal's periodic refresh ticks. */
+static void explorer_connection_state(const char *event,const char *payload,
+                                      rrconn_t *conn,void *unused) {
+   (void)event;(void)conn;(void)unused;
+   const char *split=payload?strrchr(payload,'|'):NULL;
+   if(!split || split==payload)return;
+   const char *state=split+1;
+   if(strcmp(state,"authorized") && strcmp(state,"disconnected") &&
+      strcmp(state,"irc.disconnected") && strcmp(state,"http.error") &&
+      strcmp(state,"auth.error"))return;
+   char *profile=g_strndup(payload,split-payload);
+   explorer_branch_t *b=explorer_branch(profile);
+   if(b) {
+      b->snapshot_ready=false;
+      g_clear_pointer(&b->request,g_free);
+      g_ptr_array_set_size(b->pending,0);
+      explorer_refresh_at=0;
+      explorer_project();
+      if(tui_window_find("SDR Directory"))sdr_project();
+   }
+   g_free(profile);
 }
 static void explorer_refresh(bool force) {
    explorer_refresh_at = g_get_monotonic_time();
@@ -5123,6 +5146,7 @@ static void explorer_init(void) {
    explorer_tokens[1] = event_on_domain_token("client.resources.row", explorer_row, NULL, "core");
    explorer_tokens[2] = event_on_domain_token("client.resources.details-result", explorer_reply, NULL, "core");
    explorer_tokens[3] = event_on_domain_token("client.resources.action-result", explorer_reply, NULL, "core");
+   explorer_tokens[4] = event_on_domain_token("client.resources.connection-state", explorer_connection_state, NULL, "core");
 }
 static void explorer_shutdown(void) {
    for (unsigned i = 0; i < G_N_ELEMENTS(explorer_tokens); i++) {
@@ -6381,7 +6405,9 @@ static void refresh(void) {
          explorer_refresh_at=0;
       }
    }
-   if (explorer_tree && active_window && active_window->view_draw == explorer_draw && g_get_monotonic_time() - explorer_refresh_at >= 15000000) {
+   if (explorer_tree && active_window &&
+       (active_window->view_draw == explorer_draw || active_window->view_draw == sdr_draw) &&
+       g_get_monotonic_time() - explorer_refresh_at >= 15000000) {
       explorer_refresh(false);
    }
    if (modem_view && (tui_active_window() == modem_tab || tui_active_window() == routing_tab) && g_get_monotonic_time() - modem_requested >= 1000000) {
