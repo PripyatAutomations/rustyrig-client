@@ -245,6 +245,8 @@ void rr_audio_utility_request(const rr_audio_utility_request_t *request);
 void rr_audio_utility_init(void);
 void rr_audio_utility_stop(void);
 void rr_audio_utility_publish(rr_audio_graph_t *graph);
+/* Static provider type ID, or NULL for host-owned orchestration. */
+const char *rr_audio_utility_module_type(char kind);
 /* Core-owned mixer telemetry; never returns a borrowed engine pointer. */
 bool rr_audio_utility_mixer_observation(unsigned slot, rr_audio_mixer_observation_t *out);
 bool rr_audio_utility_get(unsigned slot, rr_audio_utility_info_t *out);
