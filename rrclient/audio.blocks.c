@@ -3001,6 +3001,14 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
          u->mixer_running = r->kind != 'E' && r->kind != 'P' && r->kind != 'J';
       }
+      /* Register known zero for actual PCM consumers before the first
+       * accepted input. Mixers report their own engine observations.
+       * RF/VFO viewers and free-running generators have no PCM input. */
+      if (!u->mixer && (r->kind == RR_UTILITY_AF_VIEW ||
+          r->kind == RR_UTILITY_RECORDER ||
+          (!rr_audio_utility_radio_view(r->kind) &&
+           !rr_audio_utility_testgen(r->kind) && r->kind != 'N')))
+         rr_audio_graph_pcm_account(id, FALSE, 0);
       if (r->slot == 0 || !r->property[0]) {
          util_save(slot, "kind", (char[]){r->kind, 0});
          if (auto_rate) {
