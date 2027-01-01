@@ -1058,7 +1058,8 @@ static gboolean af_motion(GtkWidget *widget, GdkEventMotion *event, gpointer dat
 }
 static gboolean af_leave(GtkWidget *widget, GdkEventCrossing *event, gpointer data) {
    spectrum_panel_t *p = data;
-   (void)event;
+   /* Moving into a child render window is not leaving the waterfall. */
+   if(event->detail == GDK_NOTIFY_INFERIOR)return FALSE;
    widget = af_input_drawing(widget);
    if (p->hover_widget == widget) {
       p->hover_widget = NULL;
@@ -1133,15 +1134,21 @@ static GtkWidget *af_input_new(GtkWidget *drawing, spectrum_panel_t *p) {
     * the old Cairo-only drawing. Attach to both possible event targets.
     * Returning TRUE for a handled right click prevents duplicate popups
     * if the event propagates to the parent event box. */
-   gtk_widget_add_events(drawing,GDK_BUTTON_PRESS_MASK);
-   g_signal_connect(drawing,"button-press-event",G_CALLBACK(af_click),p);
+   GtkWidget *targets[] = { drawing,
 #ifdef RR_WATERFALL_GPU_GL
-   GtkWidget *gpu=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
-   if(gpu) {
-      gtk_widget_add_events(gpu,GDK_BUTTON_PRESS_MASK);
-      g_signal_connect(gpu,"button-press-event",G_CALLBACK(af_click),p);
-   }
+      g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area"),
 #endif
+   };
+   for(guint i=0;i<G_N_ELEMENTS(targets);i++) {
+      GtkWidget *target=targets[i];
+      if(!target)continue;
+      gtk_widget_add_events(target,GDK_BUTTON_PRESS_MASK |
+         GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
+      g_signal_connect(target,"button-press-event",G_CALLBACK(af_click),p);
+      g_signal_connect(target,"button-release-event",G_CALLBACK(af_release),p);
+      g_signal_connect(target,"motion-notify-event",G_CALLBACK(af_motion),p);
+      g_signal_connect(target,"leave-notify-event",G_CALLBACK(af_leave),p);
+   }
    g_signal_connect(input, "button-press-event", G_CALLBACK(af_click), p);
    g_signal_connect(input, "button-release-event", G_CALLBACK(af_release), p);
    g_signal_connect(input, "motion-notify-event", G_CALLBACK(af_motion), p);
