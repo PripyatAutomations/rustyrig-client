@@ -27,6 +27,7 @@
 #include <rrclient/connman.h>
 #include <rrclient/cmd.h>
 #include <rrclient/ui.h>
+#include <rrclient/irc.h>
 #include <rrclient/irc.whois.h>
 
 extern bool dying;
