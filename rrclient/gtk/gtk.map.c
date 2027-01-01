@@ -2544,10 +2544,10 @@ static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
    const double period=w*v->zoom;
    double px,py;
    project(v,v->iss_lon,v->iss_lat,w,h,&px,&py);
+   if(period>0.)px+=round((w*.5-px)/period)*period;
    cairo_save(cr);
-   /* Draw separate segments across the date line, never a horizontal
-    * wraparound line crossing the entire viewport. */
-   for(int tile=-2;tile<=2;tile++) {
+   /* Unwrap the footprint just like the propagated satellite ring. */
+   if(period>0.)for(int tile=-2;tile<=2;tile++) {
       gboolean started=FALSE;
       double last_x=0.;
       cairo_set_source_rgba(cr,.98,.67,.24,.88);
@@ -2560,13 +2560,13 @@ static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
                             cos(radius)-sin(lat0)*sin(lat));
          double x,y;
          project(v,remainder(lon*180./M_PI,360.),lat*180./M_PI,w,h,&x,&y);
+         x+=round(((started?last_x:w*.5)-x)/period)*period;
+         last_x=x;
          x+=tile*period;
-         if(!started || fabs(x-last_x)>period*.5) {
-            if(started)cairo_stroke(cr);
+         if(!started) {
             cairo_new_path(cr);cairo_move_to(cr,x,y);
             started=TRUE;
          } else cairo_line_to(cr,x,y);
-         last_x=x;
       }
       if(started)cairo_stroke(cr);
    }
