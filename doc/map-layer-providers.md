@@ -140,3 +140,14 @@ The preferred next global background is a properly time-stamped model product
 such as KC2G's published nowcast GeoJSON or NOAA GloTEC foF2 grid. Keep
 model output visually distinct from direct station observations and from
 our own IDW interpolation. No model feed is used by this change.
+
+### Modeled global contours (source integrated; unverified)
+
+Two independent opt-in layers render KC2G's model GeoJSON contours for MUF3000
+and foF2. The bounded native HTTP fetch and last-good disk cache are separate
+from measured station snapshots. Model lines are dashed and are NEVER used as
+station observations. Refresh defaults to 15 minutes (minimum 5); model
+contours are hidden six hours after successful retrieval. The source
+publishes contour values as GeoJSON `properties.level-value`. Model source
+availability and schema have not been verified live in this environment;
+source integration requires local build and endpoint validation.
