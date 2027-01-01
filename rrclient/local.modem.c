@@ -67,6 +67,7 @@ static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
 #include <librustyrig/audio.engine.h>
 #include <rrclient/objects.h>
 #include <rrclient/connman.h>
+#include <rrclient/receiver.connect.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/sdr.local.h>
 #include <rrclient/local.modem.h>
@@ -582,8 +583,14 @@ static void decoder_frequency_in_context(void *data) {
    const long hz=dict_get_long((dict *)frequency,"property.value",0);
    if(hz>0)q->hz=(uint64_t)hz;
 }
+static void decoder_local_origin(char vfo,char *origin,size_t capacity) {
+   if(!origin || capacity<=4)return;
+   if(rrclient_local_bridge_url_vfo(vfo,origin+4,capacity-4))
+      memcpy(origin,"url:",4);
+}
 static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth,
-                                                char *vfo,size_t capacity) {
+                                                char *vfo,size_t capacity,
+                                                char *origin,size_t origin_capacity) {
    if (!source || !*source || depth>8) return 0;
    if (g_str_has_prefix(source,"local.sdr.") &&
        source[10]>='A' && source[10]<='Z' && !source[11]) {
@@ -591,6 +598,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
       /* VFO association is useful even when its current dial has not
        * arrived. Keep identity and RF frequency separate. */
       if(vfo && capacity)g_strlcpy(vfo,source,capacity);
+      decoder_local_origin(source[10],origin,origin_capacity);
       return rrclient_local_bridge_state_vfo(source[10],&hz,NULL) ? hz : 0;
    }
    unsigned slot=0,output=0;
@@ -602,7 +610,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
        * rr_audio_utility_input() is mixer-only and would *always* fail. */
       if (rr_audio_utility_get(slot,&info) && info.kind=='Z' &&
           info.source_a[0] && strcmp(info.source_a,source))
-         return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity);
+         return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity,origin,origin_capacity);
       return 0;
    }
    if (sscanf(source,"proc.utility.%u%c",&slot,&extra)==1 && slot) {
@@ -616,7 +624,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
          if(!info.kind || strchr("MTEPWJ",info.kind) || info.source_b[0])
             return 0;
          if(info.source_a[0] && strcmp(info.source_a,source))
-            return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity);
+            return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity,origin,origin_capacity);
       }
    }
    struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS]={0};
@@ -630,6 +638,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
             !vfo_suffix[2] &&
             rrclient_local_bridge_state_vfo((char)g_ascii_toupper(vfo_suffix[1]),&hz,NULL)) {
             if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
+            decoder_local_origin((char)g_ascii_toupper(vfo_suffix[1]),origin,origin_capacity);
             return hz;
          }
       }
@@ -638,6 +647,13 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
       rrconn_t *connection=rrclient_connection_find(streams[i].server);
       if(!connection || !connection->is_ws || !connection->authenticated)return 0;
       if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
+      if(origin && origin_capacity && streams[i].room[0]) {
+         char *url=rrclient_receiver_room_url(streams[i].server,streams[i].room);
+         int n=url && *url?g_snprintf(origin,origin_capacity,"url:%s",url):
+             g_snprintf(origin,origin_capacity,"room:%s/%s",streams[i].server,streams[i].room);
+         if(n<0 || (size_t)n>=origin_capacity)origin[0]=0;
+         g_free(url);
+      }
       decoder_frequency_query_t query={.uuid=streams[i].uuid};
       rrclient_connection_dispatch(connection,decoder_frequency_in_context,&query);
       return query.hz;
@@ -649,13 +665,14 @@ bool rr_local_modem_source_vfo(const char *source,char *vfo_id,size_t capacity,
    if(vfo_id && capacity)vfo_id[0]=0;
    if(dial_hz)*dial_hz=0;
    if(!vfo_id || !capacity)return false;
-   const uint64_t hz=decoder_source_frequency_chain(source,0,vfo_id,capacity);
+   const uint64_t hz=decoder_source_frequency_chain(source,0,vfo_id,capacity,NULL,0);
    if(!vfo_id[0])return false;
    if(dial_hz)*dial_hz=hz;
    return true;
 }
-static uint64_t decoder_source_frequency(const char *source) {
-   return decoder_source_frequency_chain(source,0,NULL,0);
+static void decoder_capture_origin(rr_local_modem_decode_t *item) {
+   item->frequency_hz=decoder_source_frequency_chain(item->source,0,NULL,0,
+                    item->receiver_origin,sizeof(item->receiver_origin));
 }
 
 /* Whole-token matching, independent of GTK and active Terminal tabs. */
@@ -1026,7 +1043,7 @@ static void decode_bytes(decoder_t *d, unsigned slot, const char *bytes, size_t 
             g_strlcpy(item.source, d->source, sizeof(item.source));
             g_strlcpy(item.engine, d->engine, sizeof(item.engine));
             g_strlcpy(item.mode, d->option, sizeof(item.mode));
-            item.frequency_hz = decoder_source_frequency(d->source);
+            decoder_capture_origin(&item);
             g_strlcpy(item.line, d->line, sizeof(item.line));
             rr_event_message_t msg = {.name = RR_LOCAL_MODEM_DECODE, .payload = &item, .length = sizeof(item)};
             event_emit_message(&msg);
@@ -1061,7 +1078,7 @@ static void local_aprs_kiss_frame(void *user, uint8_t command, const uint8_t *fr
    g_strlcpy(item.source, d->source, sizeof(item.source));
    g_strlcpy(item.engine, "aprs", sizeof(item.engine));
    g_strlcpy(item.mode, d->option, sizeof(item.mode));
-   item.frequency_hz = decoder_source_frequency(d->source);
+   decoder_capture_origin(&item);
    g_strlcpy(item.line, line, sizeof(item.line));
    rr_event_message_t event = {.name = RR_LOCAL_MODEM_DECODE, .payload = &item, .length = sizeof(item)};
    event_emit_message(&event);
