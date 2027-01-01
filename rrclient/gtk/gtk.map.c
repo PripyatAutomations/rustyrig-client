@@ -4368,6 +4368,12 @@ static void map_iono_movie_start(GtkWidget *image,GtkWidget *status,
    g_object_unref(task);
 }
 
+static void map_iono_movie_select(GtkComboBox *combo,gpointer user) {
+   GtkWidget *image=GTK_WIDGET(user);
+   GtkWidget *status=g_object_get_data(G_OBJECT(image),"iono-movie-status");
+   const char *ursi=gtk_combo_box_get_active_id(combo);
+   if(ursi && status)map_iono_movie_start(image,status,ursi);
+}
 static void map_iono_station_details(const rr_iono_station *station) {
    if(!station)return;
    GtkWidget *window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -4431,23 +4437,36 @@ static void map_iono_station_details(const rr_iono_station *station) {
       "GIRO's animated 24-hour ionogram movie for this station. "
       "For individual historical soundings, use the DIDBase portal.":
       "No verified GIRO movie code matched this station. "
-      "Use DIDBase to select it and browse historical soundings.");
+      "Choose a GIRO station below to view its 24-hour movie, or use DIDBase.");
    gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
    gtk_label_set_xalign(GTK_LABEL(hint),0.);
    gtk_box_pack_start(GTK_BOX(layout),hint,FALSE,FALSE,5);
-   if(ursi) {
-      GtkWidget *movie_status=gtk_label_new("Loading ionogram movie…");
-      gtk_label_set_xalign(GTK_LABEL(movie_status),0.);
-      gtk_box_pack_start(GTK_BOX(layout),movie_status,FALSE,FALSE,0);
-      GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-                                     GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
-      gtk_widget_set_size_request(scroll,420,280);
-      GtkWidget *movie=gtk_image_new();
-      gtk_container_add(GTK_CONTAINER(scroll),movie);
-      gtk_box_pack_start(GTK_BOX(layout),scroll,TRUE,TRUE,2);
-      map_iono_movie_start(movie,movie_status,ursi);
+   GtkWidget *station_picker=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(station_picker),
+                             "none","Select a GIRO ionogram station…");
+   for(guint i=0;i<G_N_ELEMENTS(map_iono_movie_stations);i++) {
+      const MapIonoMovieStation *entry=&map_iono_movie_stations[i];
+      gchar *label=g_strdup_printf("%s (%s)",entry->name,entry->ursi);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(station_picker),
+                                entry->ursi,label);
+      g_free(label);
    }
+   gtk_box_pack_start(GTK_BOX(layout),station_picker,FALSE,FALSE,0);
+   GtkWidget *movie_status=gtk_label_new("Select a station to load its GIRO movie.");
+   gtk_label_set_xalign(GTK_LABEL(movie_status),0.);
+   gtk_box_pack_start(GTK_BOX(layout),movie_status,FALSE,FALSE,0);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                  GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_size_request(scroll,420,280);
+   GtkWidget *movie=gtk_image_new();
+   gtk_container_add(GTK_CONTAINER(scroll),movie);
+   gtk_box_pack_start(GTK_BOX(layout),scroll,TRUE,TRUE,2);
+   g_object_set_data(G_OBJECT(movie),"iono-movie-status",movie_status);
+   g_signal_connect(station_picker,"changed",
+                    G_CALLBACK(map_iono_movie_select),movie);
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(station_picker),
+                               ursi?ursi:"none");
    GtkWidget *open=gtk_button_new_with_label("Browse GIRO ionograms…");
    g_signal_connect(open,"clicked",G_CALLBACK(map_iono_open_portal),NULL);
    gtk_box_pack_start(GTK_BOX(layout),open,FALSE,FALSE,0);

@@ -174,3 +174,8 @@ opening station details. The DIDBase portal button remains for individual
 historic soundings and stations without a matching movie. URSI station names
 must match the allowlist; unmatched sites are never assigned a guessed code.
 Full per-sounding image retrieval/navigation is still pending.
+
+A GIRO station picker now accompanies the movie viewer, so stations not
+matched by KC2G's naming convention can still be selected explicitly.
+The picker identifies each station by both name and authoritative URSI code.
+Changing station loads its own cached 24h movie on demand.
