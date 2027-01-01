@@ -101,3 +101,15 @@ PSK Reporter: https://pskreporter.info/pskdev
 
 Only source `v1.2.1-pre` branches are modified. Do not alter rrpk master or
 source main, and do not trigger CI unless explicitly requested.
+
+## Ionosonde observation markers (source integration; unverified)
+
+Two independently switchable layers, MUF3000 and foF2, use the same KC2G
+stations.json request and shared librustyrig ionosonde parser. Native RustyAxe
+HTTP, bounded responses, 15-minute default refresh (5-minute minimum),
+last-good disk cache, and measurement-age fading/hiding at two hours. The
+marker number is MHz; distinct color scales are MUF 0–50 and foF2 0–15 MHz.
+This is measured-station data, not a worldwide prediction. Attribution:
+GIRO observatories, KC2G propagation data; noncommercial use only.
+Interpolation, cluster delivery, station detail interaction and ionogram
+viewer are still pending. These source changes have not been built/tested.
