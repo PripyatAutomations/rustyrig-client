@@ -626,19 +626,22 @@ static void api_keys_remove(GtkButton *button,gpointer user) {
         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_QUESTION,GTK_BUTTONS_YES_NO,
         "Remove the saved credential for %s?",row->id);
+   gchar *provider=g_strdup(row->id);
+   ApiKeysDialog *manager=row->manager;
    gint answer=gtk_dialog_run(GTK_DIALOG(question));
    gtk_widget_destroy(question);
-   if(answer!=GTK_RESPONSE_YES)return;
+   if(answer!=GTK_RESPONSE_YES) {g_free(provider);return;}
    GError *error=NULL;
-   if(api_keys_remote(row->manager)) {
-      if(api_keys_remote_send(row->manager,"server-api-key-remove",row->id,NULL))
-         api_keys_message(row->manager,"Removal sent to selected server.");
+   if(api_keys_remote(manager)) {
+      if(api_keys_remote_send(manager,"server-api-key-remove",provider,NULL))
+         api_keys_message(manager,"Removal sent to selected server.");
       else api_keys_message(row->manager,"Unable to request remote removal.");
-   } else if(rrclient_api_key_remove(row->id,&error))
+   } else if(rrclient_api_key_remove(provider,&error))
       api_keys_message(row->manager,"Credential removed.");
    else api_keys_message(row->manager,error?error->message:"Unable to remove key.");
    g_clear_error(&error);
-   api_keys_refresh(row->manager);
+   g_free(provider);
+   api_keys_refresh(manager);
 }
 static void api_keys_append_row(ApiKeysDialog *manager,const char *id,
                                 GHashTable *saved) {
