@@ -4727,6 +4727,9 @@ typedef struct {
    char *profile, *request;
    GPtrArray *rows, *pending;
    gint64 requested;
+   int displayed_state;
+   bool displayed_authenticated;
+   bool snapshot_ready;
 } explorer_branch_t;
 static void sdr_project(void);
 static GPtrArray *explorer_branches;
@@ -4766,15 +4769,24 @@ static void explorer_project(void) {
    if (!explorer_tree) {
       return;
    }
+   char *selected = g_strdup(rrui_tree_selected(explorer_tree));
    rrui_tree_clear(explorer_tree);
    g_hash_table_remove_all(explorer_resources);
    for (unsigned i = 0; i < explorer_branches->len; i++) {
       explorer_branch_t *b = g_ptr_array_index(explorer_branches, i);
       char *root = g_strdup_printf("profile:%s", b->profile);
       int state = rrclient_connection_state(b->profile);
-      char *label = g_strdup_printf("%s [%s]", b->profile, state == 1 ? "online" : state < 0 ? "connecting" : "offline");
-      rrui_tree_add(explorer_tree, root, NULL, label, state == 1 ? 0x55dd88 : 0x92a6b3, true);
+      rrconn_t *connection=rrclient_connection_find(b->profile);
+      bool authenticated=state==1 && connection && connection->authenticated;
+      b->displayed_state=state;
+      b->displayed_authenticated=authenticated;
+      const char *status=authenticated ? (b->snapshot_ready ? "online" : "awaiting inventory") :
+                         state<0 ? "connecting" : state==1 ? "signing in" : "offline";
+      char *label = g_strdup_printf("%s [%s]", b->profile, status);
+      rrui_tree_add(explorer_tree, root, NULL, label, authenticated && b->snapshot_ready ? 0x55dd88 : 0x92a6b3, true);
       g_free(label);
+      /* One level below the profile; retain parent IDs in raw inventory.
+       * Show the nearest site/rig name to disambiguate short labels. */
       char *parents[5] = {0};
       for (unsigned k = 0; k < b->rows->len; k++) {
          const char *raw = g_ptr_array_index(b->rows, k);
@@ -4790,23 +4802,22 @@ static void explorer_project(void) {
          const char *kind = dict_get(d, "inventory.kind", "resource");
          const char *uuid = dict_get(d, "inventory.uuid", "");
          const char *name = dict_get(d, "inventory.name", "");
-         const char *owner = dict_get(d, "inventory.parent", "");
          char *id = *uuid ? g_strdup_printf("%s/%s", root, uuid) : g_strdup_printf("%s/row:%u:%s:%s", root, k, kind, name);
-         char *owner_id = *owner ? g_strdup_printf("%s/%s", root, owner) : NULL;
-         const char *parent = depth && parents[depth - 1] ? parents[depth - 1] : root;
-         if (owner_id && g_hash_table_contains(explorer_resources, owner_id)) {
-            parent = owner_id;
-         }
-         char *caption = g_strdup_printf("%s  %s%s", kind, name, dict_get_bool(d, "client.room.joined", false) ? " [joined]" : "");
-         if (rrui_tree_add(explorer_tree, id, parent, caption, 0xc2d1da, depth < 2)) {
-            g_hash_table_insert(explorer_resources, g_strdup(id), g_strdup(raw));
-            for (unsigned n = depth; n < G_N_ELEMENTS(parents); n++) {
-               g_clear_pointer(&parents[n], g_free);
-            }
-            parents[depth] = g_strdup(id);
-         }
+         const char *context=depth && parents[depth-1]?parents[depth-1]:"";
+         bool offline=dict_get_bool(d,"client.room.offline",false) ||
+             (dict_get_bool(d,"client.object.online.known",false) &&
+              !dict_get_bool(d,"client.object.online.value",false));
+         const char *state_text=!authenticated || !b->snapshot_ready?" [cached]":
+             offline?" [inactive]":dict_get_bool(d,"client.room.joined",false)?" [joined]":"";
+         char *caption=g_strdup_printf("%s  %s%s%s%s",kind,name,state_text,
+                                       *context?" — ":"",context);
+         if (rrui_tree_add(explorer_tree,id,root,caption,
+                          !authenticated || !b->snapshot_ready || offline?0x92a6b3:0xc2d1da,false))
+            g_hash_table_insert(explorer_resources,g_strdup(id),g_strdup(raw));
+         for (unsigned n=depth;n<G_N_ELEMENTS(parents);n++)
+            g_clear_pointer(&parents[n],g_free);
+         parents[depth]=g_strdup(name);
          g_free(caption);
-         g_free(owner_id);
          g_free(id);
          dict_free(d);
       }
@@ -4815,6 +4826,8 @@ static void explorer_project(void) {
       }
       g_free(root);
    }
+   if(selected)rrui_tree_select(explorer_tree,selected);
+   g_free(selected);
    tui_redraw_request();
 }
 static void explorer_show(const char *event, const void *data, size_t length, rrconn_t *conn, void *unused) {
@@ -4858,6 +4871,7 @@ static void explorer_row(const char *event, const char *payload, rrconn_t *conn,
          b->pending = old;
          g_ptr_array_set_size(b->pending, 0);
          g_clear_pointer(&b->request, g_free);
+         b->snapshot_ready=true;
          explorer_project();
          if (tui_window_find("SDR Directory")) {
             sdr_project();
@@ -4901,6 +4915,15 @@ static void explorer_action(const char *action) {
    const char *profile = dict_get(d, "client.profile", ""), *uuid = dict_get(d, "inventory.uuid", "");
    const char *room = dict_get(d, "inventory.room", "");
    const char *kind = dict_get(d, "inventory.kind", "");
+   rrconn_t *connection=rrclient_connection_find(profile);
+   explorer_branch_t *branch=explorer_branch(profile);
+   if(!connection || !connection->authenticated ||
+      rrclient_connection_state(profile)!=1 || !branch || !branch->snapshot_ready) {
+      g_strlcpy(explorer_notice,"Resource inventory is cached; reconnect and refresh before acting.",sizeof(explorer_notice));
+      dict_free(d);
+      tui_redraw_request();
+      return;
+   }
    dict *req = dict_new();
    if (req) {
       dict_add(req, "profile", profile);
@@ -5362,7 +5385,7 @@ static void sdr_cluster_project(void) {
    for (guint i = 0; i < explorer_branches->len; i++) {
       const explorer_branch_t *b = g_ptr_array_index(explorer_branches, i);
       rrconn_t *conn = rrclient_connection_find(b->profile);
-      if (!conn || !conn->authenticated || !conn->is_ws ||
+      if (!conn || !conn->authenticated || !conn->is_ws || !b->snapshot_ready ||
           rrclient_connection_state(b->profile) != 1) {
          continue;
       }
@@ -5457,6 +5480,7 @@ static void sdr_project(void) {
    if (!sdr_tree) {
       return;
    }
+   char *selected=g_strdup(rrui_tree_selected(sdr_tree));
    rrui_tree_clear(sdr_tree);
    GHashTable *counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    GPtrArray *entries = g_ptr_array_new();
@@ -5541,6 +5565,8 @@ static void sdr_project(void) {
    g_hash_table_unref(counts);
    g_ptr_array_unref(entries);
    g_ptr_array_unref(connected_entries);
+   if(selected)rrui_tree_select(sdr_tree,selected);
+   g_free(selected);
    tui_redraw_request();
 }
 static const char *sdr_selected_url(void) {
@@ -6323,6 +6349,27 @@ static void refresh(void) {
          g_get_monotonic_time()-tui_admin_started>20000000) {
          tui_admin_waiting=false;
          tui_admin_status("Admin request timed out/disconnected; rows may be partial. R to retry.");
+      }
+   }
+   if(explorer_tree && explorer_branches) {
+      bool changed=false;
+      for(guint i=0;i<explorer_branches->len;i++) {
+         explorer_branch_t *b=g_ptr_array_index(explorer_branches,i);
+         int state=rrclient_connection_state(b->profile);
+         rrconn_t *connection=rrclient_connection_find(b->profile);
+         bool authenticated=state==1 && connection && connection->authenticated;
+         if(!authenticated && b->displayed_authenticated) {
+            b->snapshot_ready=false;
+            g_clear_pointer(&b->request,g_free);
+            g_ptr_array_set_size(b->pending,0);
+         }
+         if(state!=b->displayed_state || authenticated!=b->displayed_authenticated)
+            changed=true;
+      }
+      if(changed) {
+         explorer_project();
+         if(sdr_tree)sdr_project();
+         explorer_refresh_at=0;
       }
    }
    if (explorer_tree && active_window && active_window->view_draw == explorer_draw && g_get_monotonic_time() - explorer_refresh_at >= 15000000) {
