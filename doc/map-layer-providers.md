@@ -151,3 +151,13 @@ contours are hidden six hours after successful retrieval. The source
 publishes contour values as GeoJSON `properties.level-value`. Model source
 availability and schema have not been verified live in this environment;
 source integration requires local build and endpoint validation.
+
+### Ionosonde station inspection (GTK)
+
+Right-click a recent measured MUF or foF2 station marker to open a native GTK
+station-details window with timestamp, coordinates, MUF3000, foF2, foE,
+hmF2, TEC and confidence. The **Browse GIRO ionograms** control opens
+GIRO's documented DIDBase portal for ionogram images and sounding history.
+KC2G station snapshots do not supply DIDBase image/session keys, so direct
+in-app image rendering and automatic station selection remain outstanding.
+Do not claim that clicking the portal opens a specific ionogram automatically.

@@ -4203,6 +4203,126 @@ static void map_iono_color(double value, rr_iono_metric metric,
    *g=stops[i][1]*(1.-f)+stops[i+1][1]*f;
    *b=stops[i][2]*(1.-f)+stops[i+1][2]*f;
 }
+/* The native station-details panel is the entry point to GIRO's ionogram
+ * image browser. KC2G station records do not contain the DIDBase MID or
+ * image time identifier, so NEVER synthesize a direct image URL. */
+static void map_iono_open_portal(GtkButton *button,gpointer user) {
+   (void)button;(void)user;
+   GError *error=NULL;
+   if(!gtk_show_uri_on_window(NULL,"https://giro.uml.edu/ionoweb/",
+                              GDK_CURRENT_TIME,&error)) {
+      g_warning("map: cannot open GIRO ionogram portal: %s",
+                error?error->message:"unknown error");
+      g_clear_error(&error);
+   }
+}
+static void map_iono_station_details(const rr_iono_station *station) {
+   if(!station)return;
+   GtkWidget *window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   gchar *title=g_strdup_printf("Ionosonde — %s",station->name);
+   gtk_window_set_title(GTK_WINDOW(window),title);
+   g_free(title);
+   gtk_window_set_default_size(GTK_WINDOW(window),430,340);
+   gtk_window_set_position(GTK_WINDOW(window),GTK_WIN_POS_CENTER);
+   GtkWidget *layout=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+   gtk_container_set_border_width(GTK_CONTAINER(layout),12);
+   gtk_container_add(GTK_CONTAINER(window),layout);
+   GtkWidget *heading=gtk_label_new(NULL);
+   gchar *markup=g_markup_printf_escaped("<b>%s</b>",station->name);
+   gtk_label_set_markup(GTK_LABEL(heading),markup);
+   g_free(markup);
+   gtk_label_set_xalign(GTK_LABEL(heading),0.);
+   gtk_box_pack_start(GTK_BOX(layout),heading,FALSE,FALSE,0);
+   gchar *location=g_strdup_printf("%.4f°, %.4f°",
+                                   station->latitude,station->longitude);
+   GtkWidget *coords=gtk_label_new(location);
+   gtk_label_set_xalign(GTK_LABEL(coords),0.);
+   gtk_box_pack_start(GTK_BOX(layout),coords,FALSE,FALSE,0);
+   g_free(location);
+   gchar *date=station->observed_at?
+      NULL:NULL; /* initialized just below to release the temporary GDateTime */
+   if(station->observed_at) {
+      GDateTime *utc=g_date_time_new_from_unix_utc(station->observed_at);
+      if(utc) {
+         date=g_date_time_format(utc,"%Y-%m-%d %H:%M UTC");
+         g_date_time_unref(utc);
+      }
+   }
+   GtkWidget *observed=gtk_label_new(date?date:"Observation time unknown");
+   gtk_label_set_xalign(GTK_LABEL(observed),0.);
+   gtk_box_pack_start(GTK_BOX(layout),observed,FALSE,FALSE,0);
+   g_free(date);
+   const char *names[RR_IONO_COUNT]={
+      "MUF3000","foF2","foE","hmF2","TEC"
+   };
+   const char *units[RR_IONO_COUNT]={
+      "MHz","MHz","MHz","km","TECU"
+   };
+   for(guint i=0;i<RR_IONO_COUNT;i++) {
+      gchar *value=isfinite(station->value[i])?
+         g_strdup_printf("%s: %.2f %s",names[i],station->value[i],units[i]):
+         g_strdup_printf("%s: unavailable",names[i]);
+      GtkWidget *line=gtk_label_new(value);
+      gtk_label_set_xalign(GTK_LABEL(line),0.);
+      gtk_box_pack_start(GTK_BOX(layout),line,FALSE,FALSE,0);
+      g_free(value);
+   }
+   gchar *confidence=isfinite(station->confidence)?
+      g_strdup_printf("Autoscaling confidence: %.0f / 100",
+                      station->confidence):
+      g_strdup("Autoscaling confidence: unknown");
+   GtkWidget *score=gtk_label_new(confidence);
+   gtk_label_set_xalign(GTK_LABEL(score),0.);
+   gtk_box_pack_start(GTK_BOX(layout),score,FALSE,FALSE,0);
+   g_free(confidence);
+   GtkWidget *hint=gtk_label_new(
+      "Ionogram images and sounding history are available in GIRO's "
+      "DIDBase browser. Select the station there to view its ionograms.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(hint),0.);
+   gtk_box_pack_start(GTK_BOX(layout),hint,FALSE,FALSE,5);
+   GtkWidget *open=gtk_button_new_with_label("Browse GIRO ionograms…");
+   g_signal_connect(open,"clicked",G_CALLBACK(map_iono_open_portal),NULL);
+   gtk_box_pack_start(GTK_BOX(layout),open,FALSE,FALSE,0);
+   GtkWidget *attribution=gtk_label_new(
+      "Observations: KC2G / GIRO. Noncommercial data; credit source observatories.");
+   gtk_label_set_line_wrap(GTK_LABEL(attribution),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(attribution),0.);
+   gtk_box_pack_start(GTK_BOX(layout),attribution,FALSE,FALSE,0);
+   gtk_widget_show_all(window);
+}
+static gboolean map_iono_marker_context(GtkWidget *widget,
+                                         GdkEventButton *event,gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(event->button!=GDK_BUTTON_SECONDARY || event->type!=GDK_BUTTON_PRESS ||
+      !(v->layer_visible[MAP_IONO_MUF_MARKERS] ||
+        v->layer_visible[MAP_IONO_FOF2_MARKERS]) ||
+      !v->iono_snapshot || !v->iono_snapshot->stations)return FALSE;
+   int w=gtk_widget_get_allocated_width(widget);
+   int h=gtk_widget_get_allocated_height(widget);
+   const gint64 now=time(NULL);
+   const rr_iono_station *best=NULL;
+   double closest=14.*14.;
+   for(guint i=0;i<v->iono_snapshot->stations->len;i++) {
+      const rr_iono_station *s=&g_array_index(
+          v->iono_snapshot->stations,rr_iono_station,i);
+      if(!s->observed_at || s->observed_at>now ||
+         now-s->observed_at>7200 ||
+         (!isfinite(s->value[RR_IONO_MUF3000]) &&
+          !isfinite(s->value[RR_IONO_FOF2])))continue;
+      double x,y;
+      project(v,s->longitude,s->latitude,w,h,&x,&y);
+      double dx=x-event->x,dy=y-event->y;
+      if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
+      double dist=dx*dx+dy*dy;
+      if(dist<closest){closest=dist;best=s;}
+   }
+   if(!best)return FALSE;
+   map_iono_station_details(best);
+   return TRUE;
+}
+
 static void map_iono_coverage_draw(MapView *v,cairo_t *cr,int w,int h) {
    const guint which=v->active_layer==MAP_IONO_MUF_COVERAGE?0:1;
    GArray *tiles=v->iono_tiles[which];
@@ -12917,6 +13037,7 @@ void rr_gtk_map_show(void) {
                     G_CALLBACK(map_listening_marker_context),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_weather_icons_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_iono_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_eonet_context), NULL);
