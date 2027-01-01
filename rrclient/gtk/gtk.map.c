@@ -11006,6 +11006,32 @@ static void map_layer_hide_activate(GtkMenuItem *item,gpointer user) {
    map_layers_apply(&map_view);
    map_layers_rebuild(&map_view);
 }
+/* Keyboard/context-menu alternative to dragging. Skip the other section
+ * and non-geographic feeds, but keep their saved order intact. */
+static guint map_layer_neighbor(MapView *v,guint id,gint direction) {
+   gint position=-1;
+   for(guint i=0;i<MAP_LAYER_COUNT;i++)
+      if(v->layer_order[i]==id) { position=(gint)i; break; }
+   if(position<0)return MAP_LAYER_COUNT;
+   for(gint i=position+direction;i>=0 && i<(gint)MAP_LAYER_COUNT;i+=direction) {
+      guint candidate=v->layer_order[i];
+      if(candidate<MAP_LAYER_COUNT && map_layer_is_geographic(candidate) &&
+         v->layer_hidden[candidate]==v->layer_hidden[id])
+         return candidate;
+   }
+   return MAP_LAYER_COUNT;
+}
+static void map_layer_move_activate(GtkMenuItem *item,gpointer user) {
+   guint id=GPOINTER_TO_UINT(user);
+   if(id>=MAP_LAYER_COUNT)return;
+   gint direction=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item),"layer-direction"));
+   if(direction!=1 && direction!=-1)return;
+   guint target=map_layer_neighbor(&map_view,id,direction);
+   if(target<MAP_LAYER_COUNT && map_layer_move(&map_view,id,target,direction>0)) {
+      map_layers_apply(&map_view);
+      g_idle_add(map_layer_rebuild_idle,NULL);
+   }
+}
 static gboolean map_layer_row_context(GtkWidget *row,GdkEventButton *event,
                                       gpointer user) {
    (void)row;
@@ -11017,6 +11043,14 @@ static gboolean map_layer_row_context(GtkWidget *row,GdkEventButton *event,
       map_view.layer_hidden[id]?"Show in list":"Hide");
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
    g_signal_connect(item,"activate",G_CALLBACK(map_layer_hide_activate),GUINT_TO_POINTER(id));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   for(gint direction=-1;direction<=1;direction+=2) {
+      GtkWidget *move=gtk_menu_item_new_with_label(direction<0?"Move up":"Move down");
+      gtk_widget_set_sensitive(move,map_layer_neighbor(&map_view,id,direction)<MAP_LAYER_COUNT);
+      g_object_set_data(G_OBJECT(move),"layer-direction",GINT_TO_POINTER(direction));
+      g_signal_connect(move,"activate",G_CALLBACK(map_layer_move_activate),GUINT_TO_POINTER(id));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),move);
+   }
    g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
