@@ -10,6 +10,7 @@
 #include "gtk.tree-style.h"
 #include <librustyui/groups.h>
 #include <rrclient/channel.presets.h>
+#include <rrclient/database.h>
 #include <rrclient/vfo.h>
 #include <rrclient/vfo.snapshot.h>
 #include <rrclient/local.bridge.h>
@@ -25,6 +26,8 @@ typedef struct {
    GtkWidget *window, *tree, *status, *group, *slot, *name, *freq, *mode, *width, *power, *notes, *room, *vfo, *server;
    GtkTreeStore *store;
    GHashTable *group_rows;
+   GHashTable *collapsed_groups; /* User view state, separate from presets. */
+   gboolean restoring_expansion;
    char *drag_group;
    unsigned drag_slot;
 } PresetUI;
@@ -135,41 +138,106 @@ static void row_append(const rr_channel_preset_t *p, void *user) {
                       P_NAME, p->name, P_FREQ, freq, P_MODE, p->mode,
                       P_WIDTH, width, P_POWER, power, P_NOTES, p->notes, -1);
 }
-static void remember_group_expansion(GtkTreeView *view, GtkTreePath *path,
-                                     gpointer data) {
-   (void)view;
-   GHashTable *expanded = data;
-   GtkTreeIter row;
-   GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(active->tree));
-   if (gtk_tree_model_get_iter(model, &row, path)) {
-      gchar *group = NULL;
-      gtk_tree_model_get(model, &row, P_GROUP, &group, -1);
-      if (group) g_hash_table_add(expanded, group);
+/* Store only explicitly collapsed group names; all other groups remain
+ * open by default, including groups created after the preference was saved.
+ * A GVariant string array handles Unicode and punctuation without inventing
+ * a delimiter or scattering one DB setting per group. */
+#define MEMORY_COLLAPSED_SETTING "ui.channel-memories.collapsed-groups"
+static void memory_collapsed_load(PresetUI *ui) {
+   char *value=rrclient_database_setting_get(MEMORY_COLLAPSED_SETTING);
+   if(!value || !*value) {g_free(value);return;}
+   GError *error=NULL;
+   GVariant *names=g_variant_parse(G_VARIANT_TYPE("as"),value,
+                                   NULL,NULL,&error);
+   if(names) {
+      GVariantIter iter;
+      const char *name=NULL;
+      g_variant_iter_init(&iter,names);
+      while(g_variant_iter_next(&iter,"&s",&name)) {
+         if(*name)g_hash_table_add(ui->collapsed_groups,g_strdup(name));
+      }
+      g_variant_unref(names);
    }
+   g_clear_error(&error);
+   g_free(value);
+}
+static void memory_collapsed_save(PresetUI *ui) {
+   GVariantBuilder builder;
+   g_variant_builder_init(&builder,G_VARIANT_TYPE("as"));
+   GHashTableIter it;
+   gpointer key;
+   g_hash_table_iter_init(&it,ui->collapsed_groups);
+   while(g_hash_table_iter_next(&it,&key,NULL))
+      g_variant_builder_add(&builder,"s",(const char*)key);
+   GVariant *names=g_variant_builder_end(&builder);
+   gchar *serialized=g_variant_print(names,FALSE);
+   rrclient_database_setting_set(MEMORY_COLLAPSED_SETTING,serialized);
+   g_free(serialized);
+   g_variant_unref(names);
+}
+static void memory_group_expansion_changed(GtkTreeView *tree,
+                                            GtkTreeIter *iter,
+                                            GtkTreePath *path,
+                                            gpointer user) {
+   PresetUI *ui=user;
+   if(ui->restoring_expansion || gtk_tree_path_get_depth(path)!=1)return;
+   gchar *name=NULL;
+   gtk_tree_model_get(gtk_tree_view_get_model(tree),iter,P_GROUP,&name,-1);
+   if(name && *name) {
+      if(gtk_tree_view_row_expanded(tree,path))
+         g_hash_table_remove(ui->collapsed_groups,name);
+      else
+         g_hash_table_add(ui->collapsed_groups,g_strdup(name));
+      memory_collapsed_save(ui);
+   }
+   g_free(name);
+}
+static void memory_groups_toggle_all(GtkButton *button,gpointer user) {
+   PresetUI *ui=user;
+   gboolean expand=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button),
+                                                     "memory-expand"));
+   ui->restoring_expansion=TRUE;
+   if(expand)gtk_tree_view_expand_all(GTK_TREE_VIEW(ui->tree));
+   else gtk_tree_view_collapse_all(GTK_TREE_VIEW(ui->tree));
+   /* Save once, not once per row during the bulk operation. */
+   GtkTreeModel *model=GTK_TREE_MODEL(ui->store);
+   GtkTreeIter iter;
+   for(gboolean valid=gtk_tree_model_get_iter_first(model,&iter);valid;
+       valid=gtk_tree_model_iter_next(model,&iter)) {
+      gchar *name=NULL;
+      gtk_tree_model_get(model,&iter,P_GROUP,&name,-1);
+      if(name && *name) {
+         if(expand)g_hash_table_remove(ui->collapsed_groups,name);
+         else g_hash_table_add(ui->collapsed_groups,g_strdup(name));
+      }
+      g_free(name);
+   }
+   ui->restoring_expansion=FALSE;
+   memory_collapsed_save(ui);
 }
 static void refresh(PresetUI *ui) {
-   GHashTable *expanded = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-   gboolean first = gtk_tree_model_iter_n_children(GTK_TREE_MODEL(ui->store), NULL) == 0;
-   gtk_tree_view_map_expanded_rows(GTK_TREE_VIEW(ui->tree), remember_group_expansion, expanded);
+   /* Rebuilding the tree must not reset group visibility or write a DB
+    * preference for every row. Collapse state belongs to group names. */
+   ui->restoring_expansion=TRUE;
    gtk_tree_store_clear(ui->store);
    g_hash_table_remove_all(ui->group_rows);
-   group_append("Ungrouped", ui);
-   rr_channel_group_foreach(group_append, ui);
-   rr_channel_preset_foreach(row_append, ui);
-   GtkTreeModel *model = GTK_TREE_MODEL(ui->store);
+   group_append("Ungrouped",ui);
+   rr_channel_group_foreach(group_append,ui);
+   rr_channel_preset_foreach(row_append,ui);
+   GtkTreeModel *model=GTK_TREE_MODEL(ui->store);
    GtkTreeIter row;
-   for (gboolean valid = gtk_tree_model_get_iter_first(model, &row); valid;
-        valid = gtk_tree_model_iter_next(model, &row)) {
-      gchar *group = NULL;
-      gtk_tree_model_get(model, &row, P_GROUP, &group, -1);
-      if (first || (group && g_hash_table_contains(expanded, group))) {
-         GtkTreePath *path = gtk_tree_model_get_path(model, &row);
-         gtk_tree_view_expand_row(GTK_TREE_VIEW(ui->tree), path, FALSE);
+   for(gboolean valid=gtk_tree_model_get_iter_first(model,&row);valid;
+       valid=gtk_tree_model_iter_next(model,&row)) {
+      gchar *group=NULL;
+      gtk_tree_model_get(model,&row,P_GROUP,&group,-1);
+      if(group && !g_hash_table_contains(ui->collapsed_groups,group)) {
+         GtkTreePath *path=gtk_tree_model_get_path(model,&row);
+         gtk_tree_view_expand_row(GTK_TREE_VIEW(ui->tree),path,FALSE);
          gtk_tree_path_free(path);
       }
       g_free(group);
    }
-   g_hash_table_destroy(expanded);
+   ui->restoring_expansion=FALSE;
 }
 /* Drag only leaf memories. Dropping onto a group heading or a child
  * of that group moves the selected memory, not the group itself. */
@@ -755,6 +823,7 @@ static void destroyed(GtkWidget *widget, gpointer user) {
    memory_copy_pending = FALSE;
    g_clear_pointer(&ui->drag_group, g_free);
    g_hash_table_destroy(ui->group_rows);
+   g_hash_table_destroy(ui->collapsed_groups);
    g_object_unref(ui->store);
    if (active == ui) {
       active = NULL;
@@ -812,6 +881,8 @@ void gtk_channel_presets_show(void) {
    gtk_container_set_border_width(GTK_CONTAINER(main), 6);
    gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(ui->panel)), main, TRUE, TRUE, 0);
    ui->group_rows = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   ui->collapsed_groups = g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   memory_collapsed_load(ui);
    ui->store =
       gtk_tree_store_new(P_COUNT, G_TYPE_STRING, G_TYPE_UINT, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
    ui->tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(ui->store));
@@ -833,6 +904,15 @@ void gtk_channel_presets_show(void) {
       }
       gtk_tree_view_append_column(GTK_TREE_VIEW(ui->tree), column);
    }
+   GtkWidget *group_view_actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+   GtkWidget *collapse=gtk_button_new_with_label("Collapse All");
+   GtkWidget *expand=gtk_button_new_with_label("Expand All");
+   g_object_set_data(G_OBJECT(expand),"memory-expand",GINT_TO_POINTER(1));
+   g_signal_connect(collapse,"clicked",G_CALLBACK(memory_groups_toggle_all),ui);
+   g_signal_connect(expand,"clicked",G_CALLBACK(memory_groups_toggle_all),ui);
+   gtk_box_pack_start(GTK_BOX(group_view_actions),collapse,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(group_view_actions),expand,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(main),group_view_actions,FALSE,FALSE,0);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_widget_set_vexpand(scroll, TRUE);
    gtk_container_add(GTK_CONTAINER(scroll), ui->tree);
@@ -841,6 +921,10 @@ void gtk_channel_presets_show(void) {
    g_signal_connect(ui->tree,"row-activated",G_CALLBACK(memory_row_activated),ui);
    g_signal_connect(ui->tree,"key-press-event",G_CALLBACK(memory_tree_key_press),ui);
    g_signal_connect(ui->tree, "button-press-event", G_CALLBACK(group_tree_context), ui);
+   g_signal_connect(ui->tree,"row-expanded",
+                    G_CALLBACK(memory_group_expansion_changed),ui);
+   g_signal_connect(ui->tree,"row-collapsed",
+                    G_CALLBACK(memory_group_expansion_changed),ui);
    gtk_drag_source_set(ui->tree, GDK_BUTTON1_MASK,
                        memory_drag_targets, G_N_ELEMENTS(memory_drag_targets),
                        GDK_ACTION_MOVE);
