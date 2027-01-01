@@ -5610,6 +5610,10 @@ static void sdr_project(void) {
    if (!sdr_tree) {
       return;
    }
+   if(receiver_directory_busy()) {
+      tui_redraw_request();
+      return;
+   }
    char *selected=g_strdup(rrui_tree_selected(sdr_tree));
    rrui_tree_clear(sdr_tree);
    GHashTable *counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -5774,7 +5778,9 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
          "No receivers available yet; R to refresh.";
       rrui_canvas_text(c,0,1,width,empty,0xffff70);
    }
-   rrui_canvas_text(c, 0, height - 4, width, receiver_directory_status(), 0x92a6b3);
+   rrui_canvas_text(c, 0, height - 4, width,
+      receiver_directory_busy()?"Please wait, updating directories!":receiver_directory_status(),
+      receiver_directory_busy()?0xffff70:0x92a6b3);
    rrui_canvas_text(c, 0, height - 3, width, sdr_notice, 0xc2d1da);
    rrui_canvas_text(c, 0, height - 2, width, "Enter connect | / search | F favorites | A available | W web | H hidden | U unreachable", 0xbad8e8);
    rrui_canvas_text(c, 0, height - 1, width, "N Add | D Directories | C connected | * favorite | I info | M mark | P proxy | X random | R refresh", 0xbad8e8);
@@ -5784,6 +5790,7 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
 static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) {
    (void)w;
    (void)unused;
+   if(receiver_directory_busy() && !(mods&(TERMKEY_KEYMOD_ALT|TERMKEY_KEYMOD_CTRL)))return true;
    if (mods & (TERMKEY_KEYMOD_CTRL | TERMKEY_KEYMOD_ALT)) {
       return false;
    }
@@ -5890,6 +5897,7 @@ static bool sdr_mouse(tui_window_t *w, int row, int col, int button, int action,
    (void)w;
    (void)mods;
    (void)unused;
+   if(receiver_directory_busy())return true;
    if (action != TERMKEY_MOUSE_PRESS) {
       return false;
    }
