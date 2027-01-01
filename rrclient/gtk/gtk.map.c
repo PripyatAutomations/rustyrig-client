@@ -7479,6 +7479,7 @@ static void map_receiver_request(void) {
    rr_event_message_t request = {.name = "client.receiver.snapshot.request"};
    event_emit_message(&request);
 }
+static gboolean map_follow_refresh(gpointer data);
 static gboolean map_receiver_status_tick(gpointer unused) {
    (void)unused;
    if (map_view.canvas && gtk_widget_get_mapped(map_view.canvas)) {
@@ -10264,8 +10265,9 @@ static gboolean map_follow_refresh(gpointer data) {
    /* Rebuilding a GtkComboBoxText while its popup is open can swallow
     * pointer releases and make the server/receiver picker impossible to
     * dismiss. Keep its model stable until the user has closed it. */
-   if(gtk_combo_box_get_popup_shown(GTK_COMBO_BOX(v->follow_combo)))
-      return G_SOURCE_CONTINUE;
+   gboolean popup_shown=FALSE;
+   g_object_get(G_OBJECT(v->follow_combo),"popup-shown",&popup_shown,NULL);
+   if(popup_shown)return G_SOURCE_CONTINUE;
    GString *available=g_string_new("");
    for(guint i=0;i<v->rig_locator_count;i++) {
       const rrclient_locator_snapshot_t *r=&v->rig_locators[i];
