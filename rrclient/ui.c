@@ -304,7 +304,8 @@ bool ui_confirm_quit(void) {
    }
 
    if (ui_mode == UI_MODE_TUI) {
-      ui_print(NULL, "Confirm quit? (Y/N) - NYI");
+      rrclient_tui_exit_request(NULL);
+      return false;
    }
    dying = true;
 
