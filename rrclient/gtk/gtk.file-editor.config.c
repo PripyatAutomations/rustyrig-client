@@ -862,8 +862,8 @@ void rrclient_cfg_api_keys_show(GtkWidget *parent) {
    gtk_label_set_line_wrap(GTK_LABEL(manager.status),TRUE);
    gtk_box_pack_start(GTK_BOX(area),manager.status,FALSE,FALSE,4);
    GtkWidget *notice=gtk_label_new(
-      "Local keys live in the client 0600 file; server keys live in each selected "
-      "server\x27s private 0600 file. Credentials are not exported or shown.");
+      "Local keys live in the client private credential file; server keys are "
+      "stored in the selected server\x27s master database. Values are never displayed.");
    gtk_label_set_line_wrap(GTK_LABEL(notice),TRUE);
    gtk_label_set_xalign(GTK_LABEL(notice),0.);
    gtk_box_pack_start(GTK_BOX(area),notice,FALSE,FALSE,4);
