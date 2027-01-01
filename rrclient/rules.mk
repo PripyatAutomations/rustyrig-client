@@ -146,6 +146,7 @@ rrclient_objs += map.pskreporter.o # Headless PSK Reporter XML parser, used by G
 rrclient_objs += sgp4.o # Native SGP4/SDP4 orbit propagation (MIT, vendored source)
 rrclient_objs += map.alerts.o # NWS GeoJSON alert snapshot adapter
 rrclient_objs += map.metar.o # Aviation Weather Center observation parser
+rrclient_objs += map.iono-model.o # KC2G ionospheric nowcast GeoJSON contours
 rrclient_objs += map.wms.o # Validated OGC raster request construction
 rrclient_objs += map.quakes.o # Headless USGS earthquake GeoJSON points
 rrclient_objs += backup.o
