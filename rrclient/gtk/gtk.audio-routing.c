@@ -14018,14 +14018,9 @@ static void routing_restore_missing_utility(GtkMenuItem *item,gpointer unused) {
          "No saved utility type; use its original configuration to recreate it");
       return;
    }
-   const unsigned rate=saved->downstream_rate_hz?
-                       saved->downstream_rate_hz:saved->rate_hz;
-   if(rate && rate!=16000 && rate!=44100 && rate!=48000) {
-      routing_connection_refused(id,"Restore Block","Unsupported saved PCM clock");
-      return;
-   }
-   rr_audio_utility_request_t req={.action='A',.slot=slot,
-                                    .kind=kind,.value=(float)(rate?rate:16000)};
+   /* The core restores the database record (including AUTO and all
+    * saved bindings), not a guessed clock from this retained face. */
+   rr_audio_utility_request_t req={.action='z',.slot=slot};
    rr_audio_utility_request(&req);
    /* Refresh merges the new runtime node into its retained visual identity.
     * Saved wires remain inactive until the core confirms their bindings. */
