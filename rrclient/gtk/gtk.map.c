@@ -63,6 +63,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_EONET, MAP_EONET_FIRES, MAP_EONET_VOLCANOES,
        MAP_EONET_STORMS, MAP_EONET_FLOODS, MAP_EONET_LANDSLIDES,
        MAP_IONO_MUF_MARKERS, MAP_IONO_FOF2_MARKERS,
+       MAP_IONO_MUF_COVERAGE, MAP_IONO_FOF2_COVERAGE,
        MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
@@ -80,7 +81,8 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "POTA activators (Parks on the Air)", "Weather Underground PWS",
    "NASA events — Other", "NASA wildfires", "NASA volcanoes",
    "NASA severe storms", "NASA floods", "NASA landslides",
-   "Ionosonde MUF3000 observations", "Ionosonde foF2 observations"
+   "Ionosonde MUF3000 observations", "Ionosonde foF2 observations",
+   "Ionosonde MUF3000 interpolated coverage", "Ionosonde foF2 interpolated coverage"
 };
 /* All EONET categories use one feed and cache, with separate visibility. */
 static gboolean map_eonet_layer(guint id) {
@@ -135,6 +137,7 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
           id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER ||
           id==MAP_IONO_MUF_MARKERS || id==MAP_IONO_FOF2_MARKERS ||
+          id==MAP_IONO_MUF_COVERAGE || id==MAP_IONO_FOF2_COVERAGE ||
           map_eonet_layer(id); /* WU awaits validated fetch adapter */
 }
 static guint map_layer_refresh_default(guint id) {
@@ -152,7 +155,8 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
-   case MAP_IONO_MUF_MARKERS: case MAP_IONO_FOF2_MARKERS: return 15;
+   case MAP_IONO_MUF_MARKERS: case MAP_IONO_FOF2_MARKERS:
+   case MAP_IONO_MUF_COVERAGE: case MAP_IONO_FOF2_COVERAGE: return 15;
    case MAP_MUF: return 30;
    case MAP_REPEATERS: return 1440;
    case MAP_POTA: return 5;
@@ -185,7 +189,8 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
-   case MAP_IONO_MUF_MARKERS: case MAP_IONO_FOF2_MARKERS: return 5;
+   case MAP_IONO_MUF_MARKERS: case MAP_IONO_FOF2_MARKERS:
+   case MAP_IONO_MUF_COVERAGE: case MAP_IONO_FOF2_COVERAGE: return 5;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: case MAP_MUF: return 15;
    default: return 0;
    }
@@ -247,6 +252,7 @@ typedef struct {
    rr_map_alerts_t *alerts_snapshot;
    rr_map_metar_snapshot_t *metar_snapshot;
    rr_iono_snapshot *iono_snapshot;
+   GArray *iono_tiles[2]; /* MapIonoTile, generated off GUI thread */
    guint iono_timer;
    gint64 iono_attempt, iono_retrieved;
    gboolean iono_fetching, iono_stopping;
@@ -4028,8 +4034,31 @@ static void map_metar_load_cache(void) {
  * rrserver can later supply the same normalized snapshot without curl. */
 #define MAP_IONO_URL "https://prop.kc2g.com/api/stations.json"
 typedef struct {
+   double latitude, longitude, value, confidence;
+} MapIonoTile;
+static GArray *map_iono_make_tiles(const rr_iono_snapshot *snapshot,
+                                  rr_iono_metric metric,gint64 now) {
+   GArray *tiles=g_array_sized_new(FALSE,FALSE,sizeof(MapIonoTile),2701);
+   /* 5-degree cells are computed ONCE for each new observation snapshot,
+    * not during Cairo painting or every animation tick. Each cell is only
+    * published when at least two recent ionosondes support it. */
+   for(int lat=-85;lat<=85;lat+=5) {
+      for(int lon=-175;lon<=175;lon+=5) {
+         rr_iono_estimate est={0};
+         if(!rr_iono_interpolate(snapshot,metric,lat,lon,now,
+                                7200,900.,2,&est) ||
+            est.confidence<0.05)continue;
+         MapIonoTile tile={(double)lat,(double)lon,
+                           est.value,est.confidence};
+         g_array_append_val(tiles,tile);
+      }
+   }
+   return tiles;
+}
+typedef struct {
    gboolean cached;
    rr_iono_snapshot *snapshot;
+   GArray *tiles[2];
    gchar *body;
    gint64 stamp;
 } MapIonoJob;
@@ -4041,6 +4070,7 @@ static void map_iono_job_free(gpointer ptr) {
    MapIonoJob *job=ptr;
    if (!job)return;
    rr_iono_snapshot_free(job->snapshot);
+   for(guint i=0;i<2;i++)if(job->tiles[i])g_array_unref(job->tiles[i]);
    g_free(job->body);
    g_free(job);
 }
@@ -4069,6 +4099,10 @@ static void map_iono_worker(GTask *task,gpointer object,gpointer data,
       job->stamp=time(NULL);
    }
    if(job->body)job->snapshot=rr_iono_parse_kc2g(job->body,strlen(job->body));
+   if(job->snapshot) {
+      job->tiles[0]=map_iono_make_tiles(job->snapshot,RR_IONO_MUF3000,time(NULL));
+      job->tiles[1]=map_iono_make_tiles(job->snapshot,RR_IONO_FOF2,time(NULL));
+   }
    if(job->snapshot && !job->cached) {
       gchar *path=map_iono_cache_path(),*dir=g_path_get_dirname(path);
       if(g_mkdir_with_parents(dir,0700)==0)
@@ -4089,6 +4123,11 @@ static void map_iono_done(GObject *object,GAsyncResult *result,gpointer unused) 
    rr_iono_snapshot_free(v->iono_snapshot);
    v->iono_snapshot=job->snapshot;
    job->snapshot=NULL;
+   for(guint i=0;i<2;i++) {
+      if(v->iono_tiles[i])g_array_unref(v->iono_tiles[i]);
+      v->iono_tiles[i]=job->tiles[i];
+      job->tiles[i]=NULL;
+   }
    v->iono_retrieved=job->stamp;
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
 }
@@ -4097,10 +4136,13 @@ static gboolean map_iono_refresh(gpointer unused) {
    MapView *v=&map_view;
    if(v->iono_stopping || v->iono_fetching ||
       !(v->layer_visible[MAP_IONO_MUF_MARKERS] ||
-        v->layer_visible[MAP_IONO_FOF2_MARKERS]))return G_SOURCE_CONTINUE;
+        v->layer_visible[MAP_IONO_FOF2_MARKERS] ||
+        v->layer_visible[MAP_IONO_MUF_COVERAGE] ||
+        v->layer_visible[MAP_IONO_FOF2_COVERAGE]))return G_SOURCE_CONTINUE;
    gint64 now=time(NULL);
-   guint minutes=MIN(v->layer_refresh_min[MAP_IONO_MUF_MARKERS],
-                     v->layer_refresh_min[MAP_IONO_FOF2_MARKERS]);
+   guint minutes=G_MAXUINT;
+   for(guint id=MAP_IONO_MUF_MARKERS;id<=MAP_IONO_FOF2_COVERAGE;id++)
+      if(v->layer_visible[id])minutes=MIN(minutes,v->layer_refresh_min[id]);
    if(minutes<5)minutes=5;
    if(v->iono_attempt && now-v->iono_attempt<(gint64)minutes*60)
       return G_SOURCE_CONTINUE;
@@ -4135,6 +4177,29 @@ static void map_iono_color(double value, rr_iono_metric metric,
    *r=stops[i][0]*(1.-f)+stops[i+1][0]*f;
    *g=stops[i][1]*(1.-f)+stops[i+1][1]*f;
    *b=stops[i][2]*(1.-f)+stops[i+1][2]*f;
+}
+static void map_iono_coverage_draw(MapView *v,cairo_t *cr,int w,int h) {
+   const guint which=v->active_layer==MAP_IONO_MUF_COVERAGE?0:1;
+   GArray *tiles=v->iono_tiles[which];
+   if(!tiles || !v->iono_retrieved)return;
+   /* Drawing the cached grid does not touch the network or recompute any
+    * geodesics. The map's common layer compositor controls global opacity. */
+   cairo_save(cr);
+   for(guint i=0;i<tiles->len;i++) {
+      const MapIonoTile *t=&g_array_index(tiles,MapIonoTile,i);
+      double x0,y0,x1,y1;
+      project(v,t->longitude-2.5,t->latitude+2.5,w,h,&x0,&y0);
+      project(v,t->longitude+2.5,t->latitude-2.5,w,h,&x1,&y1);
+      if(x1<0 || x0>w || y1<0 || y0>h)continue;
+      double red,green,blue;
+      map_iono_color(t->value,which?RR_IONO_FOF2:RR_IONO_MUF3000,
+                     &red,&green,&blue);
+      cairo_set_source_rgba(cr,red,green,blue,
+                            .65*CLAMP(t->confidence,0.,1.));
+      cairo_rectangle(cr,x0,y0,x1-x0,y1-y0);
+      cairo_fill(cr);
+   }
+   cairo_restore(cr);
 }
 static void map_iono_draw(MapView *v,cairo_t *cr,int w,int h) {
    if(!v->iono_snapshot || !v->iono_snapshot->stations)return;
@@ -5948,6 +6013,9 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_IONO_MUF_MARKERS ||
        v->active_layer == MAP_IONO_FOF2_MARKERS)
       map_iono_draw(v,cr,w,h);
+   if (v->active_layer == MAP_IONO_MUF_COVERAGE ||
+       v->active_layer == MAP_IONO_FOF2_COVERAGE)
+      map_iono_coverage_draw(v,cr,w,h);
    if (v->active_layer == MAP_PSKREPORTER) map_psk_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
@@ -10362,7 +10430,8 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_eonet_refresh(NULL);
    if(id==MAP_POTA && !previous && map_view.layer_visible[id])
       (void)map_pota_refresh(NULL);
-   if((id==MAP_IONO_MUF_MARKERS || id==MAP_IONO_FOF2_MARKERS) &&
+   if((id==MAP_IONO_MUF_MARKERS || id==MAP_IONO_FOF2_MARKERS ||
+       id==MAP_IONO_MUF_COVERAGE || id==MAP_IONO_FOF2_COVERAGE) &&
       !previous && map_view.layer_visible[id])
       (void)map_iono_refresh(NULL);
    if(id==MAP_PSKREPORTER && !previous && map_view.layer_visible[id])
@@ -12823,6 +12892,10 @@ void rr_gtk_map_shutdown(void) {
    v->iono_stopping=TRUE;
    if(v->iono_timer){g_source_remove(v->iono_timer);v->iono_timer=0;}
    rr_iono_snapshot_free(v->iono_snapshot);v->iono_snapshot=NULL;
+   for(guint i=0;i<2;i++) {
+      if(v->iono_tiles[i])g_array_unref(v->iono_tiles[i]);
+      v->iono_tiles[i]=NULL;
+   }
    v->sea_points_stopping=TRUE;
    if(v->sea_points_tick){g_source_remove(v->sea_points_tick);v->sea_points_tick=0;}
    if(v->sea_points){g_array_unref(v->sea_points);v->sea_points=NULL;}

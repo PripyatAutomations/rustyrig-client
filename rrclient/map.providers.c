@@ -33,7 +33,9 @@ static const rr_map_provider_desc_t providers[] = {
    {RR_MAP_LAYER_EONET_FLOODS,"nasa.eonet.floods","NASA floods",        "NASA EONET",            RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true},
    {RR_MAP_LAYER_EONET_LANDSLIDES,"nasa.eonet.landslides","NASA landslides","NASA EONET",       RR_MAP_PROVIDER_HTTP_JSON,3600,900,false,true},
    {RR_MAP_LAYER_IONO_MUF_MARKERS,"space.iono.muf3000.markers","Ionosonde MUF3000 observations","KC2G / GIRO",RR_MAP_PROVIDER_HTTP_JSON,900,300,false,true},
-   {RR_MAP_LAYER_IONO_FOF2_MARKERS,"space.iono.fof2.markers","Ionosonde foF2 observations","KC2G / GIRO",RR_MAP_PROVIDER_HTTP_JSON,900,300,false,true}
+   {RR_MAP_LAYER_IONO_FOF2_MARKERS,"space.iono.fof2.markers","Ionosonde foF2 observations","KC2G / GIRO",RR_MAP_PROVIDER_HTTP_JSON,900,300,false,true},
+   {RR_MAP_LAYER_IONO_MUF_COVERAGE,"space.iono.muf3000.coverage","Interpolated MUF3000 coverage","KC2G / GIRO",RR_MAP_PROVIDER_HTTP_JSON,900,300,false,true},
+   {RR_MAP_LAYER_IONO_FOF2_COVERAGE,"space.iono.fof2.coverage","Interpolated foF2 coverage","KC2G / GIRO",RR_MAP_PROVIDER_HTTP_JSON,900,300,false,true}
 };
 _Static_assert(sizeof(providers)/sizeof(providers[0]) == RR_MAP_LAYER_PROVIDER_COUNT,
                "provider registry and IDs out of sync");

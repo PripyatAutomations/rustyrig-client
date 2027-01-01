@@ -113,3 +113,14 @@ This is measured-station data, not a worldwide prediction. Attribution:
 GIRO observatories, KC2G propagation data; noncommercial use only.
 Interpolation, cluster delivery, station detail interaction and ionogram
 viewer are still pending. These source changes have not been built/tested.
+
+## Interpolated ionosonde coverage (unverified)
+
+Two independently switchable coverage layers, MUF3000 and foF2, share the
+numerical observation fetch/cache with the point layers. Each snapshot is
+sampled on an approximately 5-degree plate-carree grid in a worker thread;
+only cells with two recent stations within 900 km are painted. Colors use
+the same scales as their measured markers, but opacity conveys spatial
+confidence. No extrapolation into unsupported regions. This is a derived
+estimate, not direct observation or a propagation forecast. The GTK paint
+path only draws precomputed cells; it does not perform interpolation.
