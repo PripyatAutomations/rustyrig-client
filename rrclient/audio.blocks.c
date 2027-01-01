@@ -3772,11 +3772,33 @@ static void utility_macro_register(void) {
       utility_macro_token=event_on_message_domain_token(
          RR_AUDIO_UTILITY_APPLIED_EVENT,utility_macro_confirmed,NULL,"core");
 }
+static void utility_restore_slot(unsigned slot);
 static void util_request_core(const rr_event_message_t *msg, void *unused) {
    (void)unused;
-   if (msg && msg->payload && msg->length == sizeof(rr_audio_utility_request_t)) {
-      util_apply(msg->payload);
+   if (!msg || !msg->payload || msg->length != sizeof(rr_audio_utility_request_t))
+      return;
+   const rr_audio_utility_request_t *req=msg->payload;
+   if (req->action == 'z') {
+      if (!req->slot || req->slot > RR_AUDIO_UTILITY_MAX ||
+          utilities[req->slot - 1].info.active || utility_restoring)
+         return;
+      rrclient_ptt_reload_inhibit(true);
+      if (pb_tx_ongoing()) {
+         Log(LOG_WARN,"module.patchbay","Restore Block refused during TX; retry after release");
+      } else {
+         utility_restoring=true;
+         utility_restore_slot(req->slot);
+         utility_restoring=false;
+         Log(utilities[req->slot-1].info.active ? LOG_INFO : LOG_WARN,
+             "module.patchbay","Restore Block slot %u: %s",req->slot,
+             utilities[req->slot-1].info.active ? "saved configuration restored" :
+             "no usable saved configuration; block retained");
+         event_emit("client.audio.route.changed",NULL,NULL);
+      }
+      rrclient_ptt_reload_inhibit(false);
+      return;
    }
+   util_apply(req);
 }
 void rr_audio_utility_request(const rr_audio_utility_request_t *r) {
    if (!r) {
@@ -4978,6 +5000,215 @@ static bool utility_property_resolve(const char *id,void *user,rr_block_property
    *out=(rr_block_property_binding_t){.provider=&rr_audio_utility_property_provider};
    return true;
 }
+/* The startup and explicit Restore Block paths use the same saved
+ * configuration. Never reconstruct a block from a display-only snapshot. */
+static void utility_restore_slot(unsigned slot) {
+   if (!slot || slot > RR_AUDIO_UTILITY_MAX || utilities[slot - 1].info.active)
+      return;
+   char key[96];
+   util_key(key, sizeof(key), slot, "kind");
+   char *kind = rrclient_database_setting_get(key);
+   if (!kind || !kind[0] || !valid_kind(kind[0])) {
+      g_free(kind);
+      return;
+   }
+   util_key(key, sizeof(key), slot, "rate");
+   char *saved_rate = rrclient_database_setting_get(key);
+   float rate = saved_rate ? (float)g_ascii_strtod(saved_rate, NULL) : 16000.f;
+   if ((kind[0] == 'R' && (!saved_rate || !strcmp(saved_rate, "auto"))) ||
+        ((strchr("FGSLVCYlbh",kind[0]) || kind[0]=='Z' ||
+           kind[0]==RR_UTILITY_AF_VIEW || strchr("MTEPJ",kind[0])) &&
+          saved_rate && !strcmp(saved_rate,"auto"))) {
+      rate = 0.f;
+   }
+   g_free(saved_rate);
+   util_apply(&(rr_audio_utility_request_t){.action = 'A', .slot = slot, .kind = kind[0], .value = rate, .property = "restore"});
+   g_free(kind);
+   if (!utilities[slot - 1].info.active)
+      return; /* Do not apply properties to a failed or occupied slot. */
+   const struct {
+      const char *key;
+      char action;
+   } binds[] = {{"input", 'I'}, {"input_b", 'J'}, {"control", 'C'}};
+   for (unsigned i = 0; i < G_N_ELEMENTS(binds); i++) {
+      util_key(key, sizeof(key), slot, binds[i].key);
+      char *value = rrclient_database_setting_get(key);
+      if (value && *value) {
+         rr_audio_utility_request_t req = {.slot = slot, .action = binds[i].action};
+         g_strlcpy(req.source, value, sizeof(req.source));
+         util_apply(&req);
+      }
+      g_free(value);
+   }
+   if (utilities[slot - 1].info.kind == 'F') {
+      util_key(key,sizeof(key),slot,"sensitivity_source");
+      char *sensitivity_wire=rrclient_database_setting_get(key);
+      if (sensitivity_wire && *sensitivity_wire) {
+         rr_audio_utility_request_t req={.slot=slot,.action='W',.port_id=RR_UTILITY_SENSITIVITY,.value=1.f};
+         g_strlcpy(req.source,sensitivity_wire,sizeof(req.source));
+         util_apply(&req);
+      }
+      g_free(sensitivity_wire);
+      util_key(key,sizeof(key),slot,"bypass_source");
+      char *value=rrclient_database_setting_get(key);
+      if (value && *value) {
+         rr_audio_utility_request_t req={.slot=slot,.action='W',.port_id=RR_UTILITY_BYPASS,.value=1.f};
+         g_strlcpy(req.source,value,sizeof(req.source));
+         util_apply(&req);
+      }
+      g_free(value);
+   }
+   if (rr_audio_utility_testgen(utilities[slot - 1].info.kind)) {
+      for (unsigned k = 0; k < 5; k++) {
+         util_key(key, sizeof(key), slot, generator_binding_keys[k]);
+         char *value = rrclient_database_setting_get(key);
+         if (value && *value) {
+            rr_audio_utility_request_t req = {.slot = slot, .action = 'W',
+               .port_id = RR_UTILITY_GENERATOR_LEVEL << k, .value = 1.f};
+            g_strlcpy(req.source, value, sizeof(req.source));
+            util_apply(&req);
+         }
+         g_free(value);
+      }
+   }
+   if (rr_audio_utility_filter(utilities[slot - 1].info.kind)) {
+      for (unsigned k = 0; k < 2; k++) {
+         util_key(key, sizeof(key), slot, filter_binding_keys[k]);
+         char *value = rrclient_database_setting_get(key);
+         if (value && *value) {
+            rr_audio_utility_request_t req = {.slot = slot, .action = 'W',
+               .port_id = rr_audio_utility_numeric_port(utilities[slot - 1].info.kind, k), .value = 1.f};
+            g_strlcpy(req.source, value, sizeof(req.source));
+            util_apply(&req);
+         }
+         g_free(value);
+      }
+   }
+   if (utilities[slot - 1].info.kind == 'Y') {
+      for (unsigned k = 0; k < 3; k++) {
+         util_key(key, sizeof(key), slot, tone_binding_keys[k]);
+         char *value = rrclient_database_setting_get(key);
+         if (value && *value) {
+            rr_audio_utility_request_t req = {.slot = slot, .action = 'W', .port_id = rr_audio_tone_port_id(k), .value = 1.f};
+            g_strlcpy(req.source, value, sizeof(req.source));
+            util_apply(&req);
+         }
+         g_free(value);
+      }
+   }
+   util_key(key, sizeof(key), slot, "tx_mask");
+   char *tx_mask = rrclient_database_setting_get(key);
+   const unsigned mask = tx_mask ? (unsigned)g_ascii_strtoull(tx_mask, NULL, 10) : 0;
+   g_free(tx_mask);
+   if (mask && mask <= 3) {
+      /* Restore in one operation so a failed second ear cannot lose
+       * the originally saved mask. */
+      char id[64];
+      util_id(slot, id, sizeof(id));
+      utility_t *u = &utilities[slot - 1];
+      if (u->info.active && audio_utility_set_tx_route(id, u->info.rate_hz, mask)) {
+         u->info.tx_mask = mask;
+      }
+   }
+   util_key(key, sizeof(key), slot, "mic_src");
+   char *mic_src = rrclient_database_setting_get(key);
+   if (mic_src && !strcmp(mic_src, "1")) {
+      util_apply(&(rr_audio_utility_request_t){.slot = slot, .action = 'r', .value = 1.f});
+   }
+   g_free(mic_src);
+   util_key(key, sizeof(key), slot, "route");
+   char *route = rrclient_database_setting_get(key);
+   if (route && route[0] && strchr("LRSM", route[0])) {
+      util_apply(&(rr_audio_utility_request_t){.slot = slot, .action = 'O', .route = route[0]});
+   }
+   g_free(route);
+   util_key(key, sizeof(key), slot, "route_b");
+   route = rrclient_database_setting_get(key);
+   if (route && route[0] && strchr("LRSM", route[0])) {
+      util_apply(&(rr_audio_utility_request_t){.slot = slot, .action = 'Q', .route = route[0]});
+   }
+   g_free(route);
+   util_key(key, sizeof(key), slot, "muted_pcm");
+   char *muted = rrclient_database_setting_get(key);
+   if (muted && !strcmp(muted, "1")) {
+      util_apply(&(rr_audio_utility_request_t){.action = 'U', .slot = slot, .value = 1.f});
+   }
+   g_free(muted);
+   if (utilities[slot - 1].mixer) {
+      for (unsigned j = 0; j < RR_AUDIO_MIX_INPUT_MAX; j++) {
+         char name[32];
+         g_snprintf(name, sizeof(name), "mix.%u", j);
+         util_key(key, sizeof(key), slot, name);
+         char *value = rrclient_database_setting_get(key);
+         if (value && value[0] >= '1' && value[0] <= '3' && value[1] == ':' && value[2]) {
+            rr_audio_utility_request_t req = {
+               .slot = slot,
+               .port_id = utilities[slot - 1].info.kind == 'J' ? j + 1u : 0u
+            };
+            g_strlcpy(req.source, value + 2, sizeof(req.source));
+            unsigned mask = value[0] - '0';
+            if (mask & 1) {
+               req.action = 'I';
+               util_apply(&req);
+            }
+            if (mask & 2) {
+               req.action = 'J';
+               util_apply(&req);
+            }
+         }
+         g_free(value);
+      }
+   }
+   if (utilities[slot - 1].info.kind == 'E' || utilities[slot - 1].info.kind == 'P') {
+      for (unsigned j = 0; j < RR_AUDIO_MIX_INPUT_MAX; j++) {
+         utility_t *listener = &utilities[slot - 1];
+         if (!listener->mix_masks[j]) {
+            continue;
+         }
+         char name[32];
+         g_snprintf(name, sizeof(name), "enabled.%u", j);
+         util_key(key, sizeof(key), slot, name);
+         char *saved = rrclient_database_setting_get(key);
+         if (saved && (saved[0] == '0' || saved[0] == '1') && saved[1] == ':' && !strcmp(saved + 2, listener->mix_sources[j])) {
+            listener->mix_checked[j] = saved[0] == '1';
+         }
+         g_free(saved);
+      }
+      util_key(key, sizeof(key), slot, "manual");
+      char *manual = rrclient_database_setting_get(key);
+      if (!manual) {
+         util_key(key, sizeof(key), slot, "selected");
+         manual = rrclient_database_setting_get(key);
+      }
+      if (manual) {
+         g_strlcpy(utilities[slot - 1].info.manual_source, manual, sizeof(utilities[slot - 1].info.manual_source));
+         g_free(manual);
+      }
+      util_key(key, sizeof(key), slot, "auto");
+      char *auto_setting = rrclient_database_setting_get(key);
+      bool enabled = !auto_setting || strcmp(auto_setting, "0");
+      g_free(auto_setting);
+      utilities[slot - 1].info.auto_follow = enabled;
+      /* Manual checked inputs are tracked in mix_checked[], never by
+       * the Auto-only selected_source field. */
+   }
+   const char *props[] = {"recorder_format", "recorder_tail_ms", "recorder_pause_silence", "generator_level", "generator_frequency", "generator_second", "generator_end", "generator_seconds", "filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
+   for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
+      util_key(key, sizeof(key), slot, props[i]);
+      char *value = rrclient_database_setting_get(key);
+      if (value && *value) {
+         char *end = NULL;
+         double v = g_ascii_strtod(value, &end);
+         if (end != value && !*end && isfinite(v)) {
+            rr_audio_utility_request_t req = {.action = 'P', .slot = slot, .value = (float)v};
+            g_strlcpy(req.property, props[i], sizeof(req.property));
+            util_apply(&req);
+         }
+      }
+      g_free(value);
+   }
+}
+
 void rr_audio_utility_init(void) {
    pb_start();
    if(!utility_property_registration)
@@ -4986,208 +5217,8 @@ void rr_audio_utility_init(void) {
    if (!utility_token) {
       utility_token = event_on_message_domain_token(RR_AUDIO_UTILITY_EVENT, util_request_core, NULL, "core");
    }
-   for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
-      char key[96];
-      util_key(key, sizeof(key), slot, "kind");
-      char *kind = rrclient_database_setting_get(key);
-      if (!kind || !kind[0] || !valid_kind(kind[0])) {
-         g_free(kind);
-         continue;
-      }
-      util_key(key, sizeof(key), slot, "rate");
-      char *saved_rate = rrclient_database_setting_get(key);
-      float rate = saved_rate ? (float)g_ascii_strtod(saved_rate, NULL) : 16000.f;
-      if ((kind[0] == 'R' && (!saved_rate || !strcmp(saved_rate, "auto"))) ||
-           ((strchr("FGSLVCYlbh",kind[0]) || kind[0]=='Z' ||
-              kind[0]==RR_UTILITY_AF_VIEW || strchr("MTEPJ",kind[0])) &&
-             saved_rate && !strcmp(saved_rate,"auto"))) {
-         rate = 0.f;
-      }
-      g_free(saved_rate);
-      util_apply(&(rr_audio_utility_request_t){.action = 'A', .slot = slot, .kind = kind[0], .value = rate, .property = "restore"});
-      g_free(kind);
-      const struct {
-         const char *key;
-         char action;
-      } binds[] = {{"input", 'I'}, {"input_b", 'J'}, {"control", 'C'}};
-      for (unsigned i = 0; i < G_N_ELEMENTS(binds); i++) {
-         util_key(key, sizeof(key), slot, binds[i].key);
-         char *value = rrclient_database_setting_get(key);
-         if (value && *value) {
-            rr_audio_utility_request_t req = {.slot = slot, .action = binds[i].action};
-            g_strlcpy(req.source, value, sizeof(req.source));
-            util_apply(&req);
-         }
-         g_free(value);
-      }
-      if (utilities[slot - 1].info.kind == 'F') {
-         util_key(key,sizeof(key),slot,"sensitivity_source");
-         char *sensitivity_wire=rrclient_database_setting_get(key);
-         if (sensitivity_wire && *sensitivity_wire) {
-            rr_audio_utility_request_t req={.slot=slot,.action='W',.port_id=RR_UTILITY_SENSITIVITY,.value=1.f};
-            g_strlcpy(req.source,sensitivity_wire,sizeof(req.source));
-            util_apply(&req);
-         }
-         g_free(sensitivity_wire);
-         util_key(key,sizeof(key),slot,"bypass_source");
-         char *value=rrclient_database_setting_get(key);
-         if (value && *value) {
-            rr_audio_utility_request_t req={.slot=slot,.action='W',.port_id=RR_UTILITY_BYPASS,.value=1.f};
-            g_strlcpy(req.source,value,sizeof(req.source));
-            util_apply(&req);
-         }
-         g_free(value);
-      }
-      if (rr_audio_utility_testgen(utilities[slot - 1].info.kind)) {
-         for (unsigned k = 0; k < 5; k++) {
-            util_key(key, sizeof(key), slot, generator_binding_keys[k]);
-            char *value = rrclient_database_setting_get(key);
-            if (value && *value) {
-               rr_audio_utility_request_t req = {.slot = slot, .action = 'W',
-                  .port_id = RR_UTILITY_GENERATOR_LEVEL << k, .value = 1.f};
-               g_strlcpy(req.source, value, sizeof(req.source));
-               util_apply(&req);
-            }
-            g_free(value);
-         }
-      }
-      if (rr_audio_utility_filter(utilities[slot - 1].info.kind)) {
-         for (unsigned k = 0; k < 2; k++) {
-            util_key(key, sizeof(key), slot, filter_binding_keys[k]);
-            char *value = rrclient_database_setting_get(key);
-            if (value && *value) {
-               rr_audio_utility_request_t req = {.slot = slot, .action = 'W',
-                  .port_id = rr_audio_utility_numeric_port(utilities[slot - 1].info.kind, k), .value = 1.f};
-               g_strlcpy(req.source, value, sizeof(req.source));
-               util_apply(&req);
-            }
-            g_free(value);
-         }
-      }
-      if (utilities[slot - 1].info.kind == 'Y') {
-         for (unsigned k = 0; k < 3; k++) {
-            util_key(key, sizeof(key), slot, tone_binding_keys[k]);
-            char *value = rrclient_database_setting_get(key);
-            if (value && *value) {
-               rr_audio_utility_request_t req = {.slot = slot, .action = 'W', .port_id = rr_audio_tone_port_id(k), .value = 1.f};
-               g_strlcpy(req.source, value, sizeof(req.source));
-               util_apply(&req);
-            }
-            g_free(value);
-         }
-      }
-      util_key(key, sizeof(key), slot, "tx_mask");
-      char *tx_mask = rrclient_database_setting_get(key);
-      const unsigned mask = tx_mask ? (unsigned)g_ascii_strtoull(tx_mask, NULL, 10) : 0;
-      g_free(tx_mask);
-      if (mask && mask <= 3) {
-         /* Restore in one operation so a failed second ear cannot lose
-          * the originally saved mask. */
-         char id[64];
-         util_id(slot, id, sizeof(id));
-         utility_t *u = &utilities[slot - 1];
-         if (u->info.active && audio_utility_set_tx_route(id, u->info.rate_hz, mask)) {
-            u->info.tx_mask = mask;
-         }
-      }
-      util_key(key, sizeof(key), slot, "mic_src");
-      char *mic_src = rrclient_database_setting_get(key);
-      if (mic_src && !strcmp(mic_src, "1")) {
-         util_apply(&(rr_audio_utility_request_t){.slot = slot, .action = 'r', .value = 1.f});
-      }
-      g_free(mic_src);
-      util_key(key, sizeof(key), slot, "route");
-      char *route = rrclient_database_setting_get(key);
-      if (route && route[0] && strchr("LRSM", route[0])) {
-         util_apply(&(rr_audio_utility_request_t){.slot = slot, .action = 'O', .route = route[0]});
-      }
-      g_free(route);
-      util_key(key, sizeof(key), slot, "route_b");
-      route = rrclient_database_setting_get(key);
-      if (route && route[0] && strchr("LRSM", route[0])) {
-         util_apply(&(rr_audio_utility_request_t){.slot = slot, .action = 'Q', .route = route[0]});
-      }
-      g_free(route);
-      util_key(key, sizeof(key), slot, "muted_pcm");
-      char *muted = rrclient_database_setting_get(key);
-      if (muted && !strcmp(muted, "1")) {
-         util_apply(&(rr_audio_utility_request_t){.action = 'U', .slot = slot, .value = 1.f});
-      }
-      g_free(muted);
-      if (utilities[slot - 1].mixer) {
-         for (unsigned j = 0; j < RR_AUDIO_MIX_INPUT_MAX; j++) {
-            char name[32];
-            g_snprintf(name, sizeof(name), "mix.%u", j);
-            util_key(key, sizeof(key), slot, name);
-            char *value = rrclient_database_setting_get(key);
-            if (value && value[0] >= '1' && value[0] <= '3' && value[1] == ':' && value[2]) {
-               rr_audio_utility_request_t req = {
-                  .slot = slot,
-                  .port_id = utilities[slot - 1].info.kind == 'J' ? j + 1u : 0u
-               };
-               g_strlcpy(req.source, value + 2, sizeof(req.source));
-               unsigned mask = value[0] - '0';
-               if (mask & 1) {
-                  req.action = 'I';
-                  util_apply(&req);
-               }
-               if (mask & 2) {
-                  req.action = 'J';
-                  util_apply(&req);
-               }
-            }
-            g_free(value);
-         }
-      }
-      if (utilities[slot - 1].info.kind == 'E' || utilities[slot - 1].info.kind == 'P') {
-         for (unsigned j = 0; j < RR_AUDIO_MIX_INPUT_MAX; j++) {
-            utility_t *listener = &utilities[slot - 1];
-            if (!listener->mix_masks[j]) {
-               continue;
-            }
-            char name[32];
-            g_snprintf(name, sizeof(name), "enabled.%u", j);
-            util_key(key, sizeof(key), slot, name);
-            char *saved = rrclient_database_setting_get(key);
-            if (saved && (saved[0] == '0' || saved[0] == '1') && saved[1] == ':' && !strcmp(saved + 2, listener->mix_sources[j])) {
-               listener->mix_checked[j] = saved[0] == '1';
-            }
-            g_free(saved);
-         }
-         util_key(key, sizeof(key), slot, "manual");
-         char *manual = rrclient_database_setting_get(key);
-         if (!manual) {
-            util_key(key, sizeof(key), slot, "selected");
-            manual = rrclient_database_setting_get(key);
-         }
-         if (manual) {
-            g_strlcpy(utilities[slot - 1].info.manual_source, manual, sizeof(utilities[slot - 1].info.manual_source));
-            g_free(manual);
-         }
-         util_key(key, sizeof(key), slot, "auto");
-         char *auto_setting = rrclient_database_setting_get(key);
-         bool enabled = !auto_setting || strcmp(auto_setting, "0");
-         g_free(auto_setting);
-         utilities[slot - 1].info.auto_follow = enabled;
-         /* Manual checked inputs are tracked in mix_checked[], never by
-          * the Auto-only selected_source field. */
-      }
-      const char *props[] = {"recorder_format", "recorder_tail_ms", "recorder_pause_silence", "generator_level", "generator_frequency", "generator_second", "generator_end", "generator_seconds", "filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
-      for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
-         util_key(key, sizeof(key), slot, props[i]);
-         char *value = rrclient_database_setting_get(key);
-         if (value && *value) {
-            char *end = NULL;
-            double v = g_ascii_strtod(value, &end);
-            if (end != value && !*end && isfinite(v)) {
-               rr_audio_utility_request_t req = {.action = 'P', .slot = slot, .value = (float)v};
-               g_strlcpy(req.property, props[i], sizeof(req.property));
-               util_apply(&req);
-            }
-         }
-         g_free(value);
-      }
-   }
+   for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++)
+      utility_restore_slot(slot);
    utility_restoring = false;
    utility_macro_register();
    if (!noise_timer) {
