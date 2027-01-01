@@ -2026,6 +2026,18 @@ static char routing_saved_utility_kind(const char *id) {
    return routing_saved_utility_kinds ?
       (char)GPOINTER_TO_UINT(g_hash_table_lookup(routing_saved_utility_kinds, id)) : 0;
 }
+/* A missing DSO can leave a perfectly valid, registered graph node.
+ * Distinguish that failure from a missing hardware/session endpoint. */
+static const char *routing_utility_provider(const rr_ag_view_node_t *node) {
+   unsigned slot=0;
+   char tail=0;
+   if(!node || sscanf(node->id,"proc.utility.%u%c",&slot,&tail)!=1)
+      return NULL;
+   rr_audio_utility_info_t live={0};
+   char kind=rr_audio_utility_get(slot,&live) ? live.kind :
+      routing_saved_utility_kind(node->id);
+   return rr_audio_utility_module_type(kind);
+}
 static void routing_saved_utility_set(const char *id, char kind) {
    if (!id || !*id || !kind) return;
    if (!routing_saved_utility_kinds)
@@ -10905,8 +10917,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       const gboolean room_runtime_inactive = graph_missing_since[i] &&
          (g_str_has_prefix(n->id, "room.audio.") ||
           g_str_has_prefix(n->id, "room.ptt."));
-      const gboolean missing_provider = graph_missing_since[i] &&
-         !audio_local_sdr_source_id(n->id) && !room_runtime_inactive;
+      const gboolean missing_provider = (graph_missing_since[i] &&
+         !audio_local_sdr_source_id(n->id) && !room_runtime_inactive) ||
+         (n->health == RR_AG_FAILED && routing_utility_provider(n));
       gboolean source = n->type == RR_AG_SOURCE;
       /* Canonical IDs are already present in the graph. Display no alternate
        * identity: user labels remain a separate optional annotation. */
@@ -14080,6 +14093,12 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
          gtk_widget_show_all(menu);
          gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
          return TRUE;
+      }
+      if (n->health == RR_AG_FAILED && routing_utility_provider(n)) {
+         GtkWidget *rescan=gtk_menu_item_new_with_label("Rescan / Reload Native Modules");
+         g_signal_connect(rescan,"activate",
+                          G_CALLBACK(routing_rescan_missing_modules),NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),rescan);
       }
       routing_block_menu_items(menu, n->id);
       /* Common actions below already add the canonical Properties item. */
@@ -21093,7 +21112,15 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + routing_pcm_height(n)) {
          continue;
       }
-      if (graph_missing_since[i]) {
+      if (graph_missing_since[i] && (audio_local_sdr_source_id(n->id) ||
+          g_str_has_prefix(n->id,"room.audio.") || g_str_has_prefix(n->id,"room.ptt."))) {
+         gchar *details=g_strdup_printf("%s\nINACTIVE — waiting for the receiver or room session; saved wiring retained",n->id);
+         gtk_tooltip_set_text(tooltip,details);
+         g_free(details);
+         return TRUE;
+      }
+      const char *native_type=routing_utility_provider(n);
+      if (graph_missing_since[i] || (native_type && n->health==RR_AG_FAILED)) {
          /* Persisted offline block: never confuse an absent implementation
           * with an instruction to delete the graph node or its wires. */
          /* rr_ag_view_node_t does not expose plugin_id. The persisted
@@ -21103,7 +21130,7 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
          if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0])
             provider = n->rig;
          else if (g_str_has_prefix(n->id, "proc.utility."))
-            provider = "RustyRig utility processor";
+            provider = native_type ? native_type : "RustyRig utility processor";
          else if (g_str_has_prefix(n->id, "decoder."))
             provider = "RustyRig decoder";
          else if (g_str_has_prefix(n->id, "local."))
