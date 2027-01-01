@@ -31,7 +31,7 @@ bool rr_map_message_is_cq(const char *message) {
 static bool run(sqlite3 *db, const char *sql);
 static bool spot_schema_upgrade(sqlite3 *db) {
    sqlite3_stmt *q = NULL;
-   bool column = false;
+   bool column = false, has_origin = false;
    if (sqlite3_prepare_v2(db, "PRAGMA table_info(spots)", -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -40,8 +40,11 @@ static bool spot_schema_upgrade(sqlite3 *db) {
       if (name && !strcmp(name, "is_cq")) {
          column = true;
       }
+      if(name && !strcmp(name,"receiver_origin"))has_origin=true;
    }
    sqlite3_finalize(q);
+   if(!has_origin && !run(db,"ALTER TABLE spots ADD COLUMN receiver_origin TEXT NOT NULL DEFAULT ''"))
+      return false;
    /* Old databases do not carry numeric signal reports. Preserve the
     * difference between unknown SNR and a measured 0 dB value. */
    sqlite3_stmt *snr_columns = NULL;
@@ -419,6 +422,11 @@ bool rr_map_grid_place_lookup(const char *grid, rr_map_grid_place_t *out) {
 }
 bool rr_map_spot_add(rr_map_store_t *store, const char *source, const char *mode, const char *callsign, const char *grid, uint64_t frequency_hz,
                      const char *message, int64_t timestamp) {
+   return rr_map_spot_add_origin(store,source,mode,callsign,grid,frequency_hz,message,timestamp,NULL);
+}
+bool rr_map_spot_add_origin(rr_map_store_t *store,const char *source,const char *mode,
+   const char *callsign,const char *grid,uint64_t frequency_hz,const char *message,
+   int64_t timestamp,const char *origin) {
    if (!store || !store->spots || !source || !mode || !callsign || !grid) {
       return false;
    }
@@ -428,7 +436,7 @@ bool rr_map_spot_add(rr_map_store_t *store, const char *source, const char *mode
    }
    sqlite3_stmt *q = NULL;
    const char *sql = "INSERT INTO spots(received_at,source,mode,callsign,"
-                     "grid,lat,lon,frequency_hz,message,is_cq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)";
+                     "grid,lat,lon,frequency_hz,message,is_cq,receiver_origin) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)";
    if (sqlite3_prepare_v2(store->spots, sql, -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -442,6 +450,7 @@ bool rr_map_spot_add(rr_map_store_t *store, const char *source, const char *mode
    sqlite3_bind_int64(q, 8, (sqlite3_int64)frequency_hz);
    sqlite3_bind_text(q, 9, message ? message : "", -1, SQLITE_TRANSIENT);
    sqlite3_bind_int(q, 10, rr_map_message_is_cq(message));
+   sqlite3_bind_text(q,11,origin && strlen(origin)<1024?origin:"",-1,SQLITE_TRANSIENT);
    bool ok = sqlite3_step(q) == SQLITE_DONE;
    sqlite3_finalize(q);
    return ok;
@@ -602,6 +611,10 @@ bool rr_map_aprs_position_parse(const char *line, rr_map_aprs_position_t *out) {
    return false;
 }
 bool rr_map_aprs_position_add(rr_map_store_t *store, const char *source, uint64_t frequency_hz, const char *message, int64_t timestamp) {
+   return rr_map_aprs_position_add_origin(store,source,frequency_hz,message,timestamp,NULL);
+}
+bool rr_map_aprs_position_add_origin(rr_map_store_t *store,const char *source,
+   uint64_t frequency_hz,const char *message,int64_t timestamp,const char *origin) {
    if (!store || !store->spots || !source || !message || strlen(source) > 128 || strlen(message) > 2048) {
       return false;
    }
@@ -611,8 +624,8 @@ bool rr_map_aprs_position_add(rr_map_store_t *store, const char *source, uint64_
    }
    sqlite3_stmt *q = NULL;
    const char *sql = "INSERT INTO spots(received_at,source,mode,callsign,"
-                     "grid,lat,lon,frequency_hz,message,is_cq) "
-                     "VALUES(?1,?2,'aprs',?3,'',?4,?5,?6,?7,0)";
+                     "grid,lat,lon,frequency_hz,message,is_cq,receiver_origin) "
+                     "VALUES(?1,?2,'aprs',?3,'',?4,?5,?6,?7,0,?8)";
    if (sqlite3_prepare_v2(store->spots, sql, -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -623,6 +636,7 @@ bool rr_map_aprs_position_add(rr_map_store_t *store, const char *source, uint64_
    sqlite3_bind_double(q, 5, position.lon);
    sqlite3_bind_int64(q, 6, (sqlite3_int64)frequency_hz);
    sqlite3_bind_text(q, 7, message, -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(q,8,origin && strlen(origin)<1024?origin:"",-1,SQLITE_TRANSIENT);
    bool ok = sqlite3_step(q) == SQLITE_DONE;
    sqlite3_finalize(q);
    return ok;
