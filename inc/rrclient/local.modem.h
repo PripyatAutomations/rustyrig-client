@@ -41,6 +41,8 @@ typedef struct {
    unsigned slot;
    char source[64], engine[16], mode[24];
    uint64_t frequency_hz; /* RF dial frequency at decode time; 0 = unavailable. */
+   char receiver_origin[1024]; /* Decode-time url: or room: identity; empty means unresolved. */
+   char receiver_grid[16]; /* Captured Maidenhead locator, empty if unknown. */
    char line[RR_LOCAL_MODEM_TEXT];
 } rr_local_modem_decode_t;
 typedef enum {

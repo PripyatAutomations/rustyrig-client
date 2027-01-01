@@ -870,9 +870,34 @@ static gboolean tabs_chat_layout_idle(gpointer user_data) {
    GtkNotebook *book = GTK_NOTEBOOK(user_data);
    g_object_set_data(G_OBJECT(book), "rr-chat-scroll-pending", NULL);
    GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
-   if (GTK_IS_SCROLLED_WINDOW(viewport))
+   if (GTK_IS_SCROLLED_WINDOW(viewport)) {
+      GtkWidget *page=gtk_notebook_get_nth_page(book,
+                                  gtk_notebook_get_current_page(book));
+      GtkWidget *chat=page ? g_object_get_data(G_OBJECT(page),"rr-chat-box") : NULL;
+      GtkWidget *composer=GTK_IS_WIDGET(chat) ?
+         g_object_get_data(G_OBJECT(chat),"rr-chat-composer") : NULL;
+      gint x=0,y=0;
+      /* GTK can keep a 368px notebook-page allocation after a dock shrinks
+       * MAIN to 228px. With POLICY_NEVER there is then no scroll range and
+       * the composer disappears below the visible workspace. Recover by
+       * enabling an outer scroll ONLY for this genuinely clipped case. */
+      if(GTK_IS_WIDGET(composer) && gtk_widget_get_mapped(composer) &&
+         gtk_widget_translate_coordinates(composer,viewport,0,0,&x,&y) &&
+         y+gtk_widget_get_allocated_height(composer)>
+            gtk_widget_get_allocated_height(viewport)+2) {
+         GtkPolicyType horizontal,vertical;
+         gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(viewport),
+                                        &horizontal,&vertical);
+         if(vertical==GTK_POLICY_NEVER) {
+            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(viewport),
+                                           horizontal,GTK_POLICY_AUTOMATIC);
+            gtk_widget_queue_resize(GTK_WIDGET(book));
+            gtk_widget_queue_resize(viewport);
+         }
+      }
       tabs_keep_chat_composer_visible(
-         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)), book);
+         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)),book);
+   }
    tabs_diagnose_clipped_composer(book);
    return G_SOURCE_REMOVE;
 }

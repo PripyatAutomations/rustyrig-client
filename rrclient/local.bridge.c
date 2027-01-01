@@ -956,6 +956,18 @@ bool rrclient_local_bridge_state_vfo(char vfo, uint64_t *hz, const char **mode) 
    return true;
 }
 
+bool rrclient_local_bridge_url_vfo(char vfo,char *url,size_t capacity) {
+   if(!url || !capacity)return false;
+   url[0]=0;
+   unsigned slot=(unsigned)(vfo-'A');
+   if(slot>=G_N_ELEMENTS(bridges))return false;
+   bridge_instance *b=bridges[slot];
+   if(!b || !b->online || b->pid<=0 || !b->url || !*b->url ||
+      strlen(b->url)>=capacity)return false;
+   g_strlcpy(url,b->url,capacity);
+   return true;
+}
+
 bool rrclient_local_bridge_state(uint64_t *hz, const char **mode) {
    return rrclient_local_bridge_state_vfo(rrclient_room_active_vfo("&local-sdr"), hz, mode);
 }

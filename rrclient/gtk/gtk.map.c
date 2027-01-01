@@ -10,6 +10,9 @@
 #include <rrclient/map.providers.h>
 #include <rrclient/map.alerts.h>
 #include <rrclient/map.metar.h>
+#include <librustyrig/ionosonde.h>
+#include <rrclient/map.iono-model.h>
+#include <librustyaxe/http.client.h>
 #include <rrclient/satellite.events.h>
 #include <rrclient/sgp4.h>
 #include <rrclient/map.wms.h>
@@ -60,6 +63,9 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_NWS_ALERTS, MAP_METAR_OBS, MAP_NEXRAD, MAP_GOES_IR, MAP_SOLAR_SUBPOINT, MAP_ANTISOLAR_POINT,
        MAP_LATITUDE_LINES, MAP_SOLAR_HOUR_LINES, MAP_GLOBAL_IR, MAP_LOCAL_FT_PATHS, MAP_USGS_QUAKES, MAP_SEA_TEMP_GRADIENT, MAP_SEA_TEMP_POINTS, MAP_LAND_TEMP, MAP_WEATHER_ICONS, MAP_METAR_WIND, MAP_METAR_TEMP_LABELS, MAP_POTA, MAP_WUNDERGROUND, MAP_EONET, MAP_EONET_FIRES, MAP_EONET_VOLCANOES,
        MAP_EONET_STORMS, MAP_EONET_FLOODS, MAP_EONET_LANDSLIDES,
+       MAP_IONO_MUF_MARKERS, MAP_IONO_FOF2_MARKERS,
+       MAP_IONO_MUF_COVERAGE, MAP_IONO_FOF2_COVERAGE,
+       MAP_IONO_MUF_MODEL, MAP_IONO_FOF2_MODEL,
        MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
@@ -76,7 +82,10 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "METAR wind directions", "METAR station temperatures",
    "POTA activators (Parks on the Air)", "Weather Underground PWS",
    "NASA events — Other", "NASA wildfires", "NASA volcanoes",
-   "NASA severe storms", "NASA floods", "NASA landslides"
+   "NASA severe storms", "NASA floods", "NASA landslides",
+   "Ionosonde MUF3000 observations", "Ionosonde foF2 observations",
+   "Ionosonde MUF3000 interpolated coverage", "Ionosonde foF2 interpolated coverage",
+   "KC2G MUF3000 model contours", "KC2G foF2 model contours"
 };
 /* All EONET categories use one feed and cache, with separate visibility. */
 static gboolean map_eonet_layer(guint id) {
@@ -130,6 +139,9 @@ static gboolean map_layer_ready(guint id) {
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
           id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER ||
+          id==MAP_IONO_MUF_MARKERS || id==MAP_IONO_FOF2_MARKERS ||
+          id==MAP_IONO_MUF_COVERAGE || id==MAP_IONO_FOF2_COVERAGE ||
+          id==MAP_IONO_MUF_MODEL || id==MAP_IONO_FOF2_MODEL ||
           map_eonet_layer(id); /* WU awaits validated fetch adapter */
 }
 static guint map_layer_refresh_default(guint id) {
@@ -147,6 +159,9 @@ static guint map_layer_refresh_default(guint id) {
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: return 15;
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
+   case MAP_IONO_MUF_MARKERS: case MAP_IONO_FOF2_MARKERS:
+   case MAP_IONO_MUF_COVERAGE: case MAP_IONO_FOF2_COVERAGE:
+   case MAP_IONO_MUF_MODEL: case MAP_IONO_FOF2_MODEL: return 15;
    case MAP_MUF: return 30;
    case MAP_REPEATERS: return 1440;
    case MAP_POTA: return 5;
@@ -179,6 +194,9 @@ static guint map_layer_refresh_floor(guint id) {
    case MAP_SATELLITES: return 1; /* live ISS position API */
    case MAP_DRAP: case MAP_XRAY: case MAP_LIGHTNING:
    case MAP_PSKREPORTER: return 5;
+   case MAP_IONO_MUF_MARKERS: case MAP_IONO_FOF2_MARKERS:
+   case MAP_IONO_MUF_COVERAGE: case MAP_IONO_FOF2_COVERAGE:
+   case MAP_IONO_MUF_MODEL: case MAP_IONO_FOF2_MODEL: return 5;
    case MAP_AURORA: case MAP_FOF2: case MAP_KP: case MAP_MUF: return 15;
    default: return 0;
    }
@@ -239,6 +257,15 @@ typedef struct {
    guint aurora_refresh, drap_refresh, alerts_refresh;
    rr_map_alerts_t *alerts_snapshot;
    rr_map_metar_snapshot_t *metar_snapshot;
+   rr_iono_snapshot *iono_snapshot;
+   GArray *iono_tiles[2]; /* MapIonoTile, generated off GUI thread */
+   rr_map_iono_model *iono_model[2];
+   gint64 iono_model_retrieved[2],iono_model_attempt[2];
+   gboolean iono_model_fetching[2],iono_model_stopping;
+   guint iono_model_timer;
+   guint iono_timer;
+   gint64 iono_attempt, iono_retrieved;
+   gboolean iono_fetching, iono_stopping;
    guint metar_refresh;
    gint64 metar_last_attempt,metar_updated;
    guint iss_refresh_tick;
@@ -2544,10 +2571,10 @@ static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
    const double period=w*v->zoom;
    double px,py;
    project(v,v->iss_lon,v->iss_lat,w,h,&px,&py);
+   if(period>0.)px+=round((w*.5-px)/period)*period;
    cairo_save(cr);
-   /* Draw separate segments across the date line, never a horizontal
-    * wraparound line crossing the entire viewport. */
-   for(int tile=-2;tile<=2;tile++) {
+   /* Unwrap the footprint just like the propagated satellite ring. */
+   if(period>0.)for(int tile=-2;tile<=2;tile++) {
       gboolean started=FALSE;
       double last_x=0.;
       cairo_set_source_rgba(cr,.98,.67,.24,.88);
@@ -2560,13 +2587,13 @@ static void map_iss_draw(MapView *v,cairo_t *cr,int w,int h) {
                             cos(radius)-sin(lat0)*sin(lat));
          double x,y;
          project(v,remainder(lon*180./M_PI,360.),lat*180./M_PI,w,h,&x,&y);
+         x+=round(((started?last_x:w*.5)-x)/period)*period;
+         last_x=x;
          x+=tile*period;
-         if(!started || fabs(x-last_x)>period*.5) {
-            if(started)cairo_stroke(cr);
+         if(!started) {
             cairo_new_path(cr);cairo_move_to(cr,x,y);
             started=TRUE;
          } else cairo_line_to(cr,x,y);
-         last_x=x;
       }
       if(started)cairo_stroke(cr);
    }
@@ -3610,14 +3637,16 @@ static void map_sgp4_track_phase(MapView *v,cairo_t *cr,
    const double dashes[]={8.,6.};
    if(upcoming)cairo_set_dash(cr,dashes,G_N_ELEMENTS(dashes),0.);
    /* Fine enough near polar turns; dynamically bounded for slow orbits. */
-   const double step=CLAMP((end_min-start_min)/240.,1.,3.);
+   const guint steps=(guint)ceil((end_min-start_min)/
+                                  CLAMP((end_min-start_min)/240.,1.,3.));
    for(int copy=-2;copy<=2;copy++) {
       gboolean started=FALSE;
       double last_x=0.;
       cairo_new_path(cr);
-      for(double minutes=start_min;minutes<end_min+step*.5;minutes+=step) {
+      for(guint i=0;i<=steps;i++) {
+         const double minutes=start_min+(end_min-start_min)*i/steps;
          double track_lat,track_lon,x,y;
-         if(!map_sgp4_position(sat,now+MIN(minutes,end_min)*60.,
+         if(!map_sgp4_position(sat,now+minutes*60.,
                               &track_lat,&track_lon,NULL)) {
             if(started){cairo_stroke(cr);cairo_new_path(cr);started=FALSE;}
             continue;
@@ -3655,10 +3684,12 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    const double orbit_min=selected->mean_motion>0. ?
                           1440./selected->mean_motion : 0.;
    if(orbit_min>0. && orbit_min<360.) {
+      /* One orbit centered on the current position, then one next orbit.
+       * A ground track is not an observer-specific AOS/LOS pass. */
       map_sgp4_track_phase(v,cr,selected,now,w,h,
-                           -2.5*orbit_min,.5*orbit_min,FALSE);
+                           -.5*orbit_min,.5*orbit_min,FALSE);
       map_sgp4_track_phase(v,cr,selected,now,w,h,
-                           .5*orbit_min,3.5*orbit_min,TRUE);
+                           .5*orbit_min,1.5*orbit_min,TRUE);
    } else {
       map_sgp4_track_phase(v,cr,selected,now,w,h,-90.,90.,FALSE);
    }
@@ -3666,25 +3697,28 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
     * This is NOT a satellite RF coverage model or link budget. */
    const double r=acos(6371.0088/(6371.0088+alt));
    const double lat0=lat*M_PI/180.,lon0=lon*M_PI/180.;
-   gboolean started=FALSE;
-   double last_x=0.;
    cairo_set_source_rgba(cr,.99,.72,.28,.78);
    cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
-   for(int i=0;i<=180;i++) {
-      double theta=2.*M_PI*i/180.;
-      double plat=asin(sin(lat0)*cos(r)+cos(lat0)*sin(r)*cos(theta));
-      double plon=lon0+atan2(sin(theta)*sin(r)*cos(lat0),
-                              cos(r)-sin(lat0)*sin(plat));
-      double x,y;
-      project(v,remainder(plon*180./M_PI,360.),plat*180./M_PI,w,h,&x,&y);
-      if(period>0.)x+=round((w*.5-x)/period)*period;
-      if(!started || fabs(x-last_x)>period*.5) {
-         if(started)cairo_stroke(cr);
-         cairo_new_path(cr);cairo_move_to(cr,x,y);started=TRUE;
-      } else cairo_line_to(cr,x,y);
-      last_x=x;
+   /* The horizon ring also owns its world wrapping. Unwrap consecutive
+    * points before painting copies so the seam does not split the ring. */
+   if(period>0.)for(int copy=-2;copy<=2;copy++) {
+      double last_x=0.;
+      cairo_new_path(cr);
+      for(int i=0;i<=180;i++) {
+         double theta=2.*M_PI*i/180.;
+         double plat=asin(sin(lat0)*cos(r)+cos(lat0)*sin(r)*cos(theta));
+         double plon=lon0+atan2(sin(theta)*sin(r)*cos(lat0),
+                                 cos(r)-sin(lat0)*sin(plat));
+         double x,y;
+         project(v,remainder(plon*180./M_PI,360.),plat*180./M_PI,w,h,&x,&y);
+         x+=round(((i?last_x:w*.5)-x)/period)*period;
+         last_x=x;
+         x+=copy*period;
+         if(!i)cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+      }
+      cairo_stroke(cr);
    }
-   if(started)cairo_stroke(cr);
    /* User-selected catalog subset; never arbitrate by catalog order. */
    double observer_lat=0.,observer_lon=0.;
    const gboolean have_observer=!v->satellite_above_horizon ||
@@ -4003,6 +4037,839 @@ static void map_metar_load_cache(void) {
    g_task_set_task_data(task,job,map_metar_job_free);
    g_task_run_in_thread(task,map_metar_worker);
    g_object_unref(task);
+}
+
+/* One numerical feed shared by all ionosonde overlays. Observation age,
+ * NOT fetch time, determines visibility. Native HTTP is used so a clustered
+ * rrserver can later supply the same normalized snapshot without curl. */
+#define MAP_IONO_URL "https://prop.kc2g.com/api/stations.json"
+typedef enum {
+   MAP_IONO_UNKNOWN,       /* No valid observations: never invent a value. */
+   MAP_IONO_INTERPOLATED,  /* Multiple reasonably close observations. */
+   MAP_IONO_SPARSE         /* Wide-area estimate: visibly hatched. */
+} MapIonoSupport;
+typedef struct {
+   double latitude, longitude, value, confidence;
+   MapIonoSupport support;
+} MapIonoTile;
+static GArray *map_iono_make_tiles(const rr_iono_snapshot *snapshot,
+                                  rr_iono_metric metric,gint64 now) {
+   GArray *tiles=g_array_sized_new(FALSE,FALSE,sizeof(MapIonoTile),2701);
+   /* Global 5-degree coverage, calculated off the GTK thread. Prefer
+    * several close observations, then progressively wider support. Do not
+    * silently extrapolate a numerical result into empty ocean regions. */
+   for(int lat=-85;lat<=85;lat+=5) {
+      for(int lon=-175;lon<=175;lon+=5) {
+         MapIonoTile tile={(double)lat,(double)lon,NAN,0.,MAP_IONO_UNKNOWN};
+         rr_iono_estimate est={0};
+         if(rr_iono_interpolate(snapshot,metric,lat,lon,now,
+                               7200,1200.,2,&est)) {
+            tile.value=est.value;
+            tile.confidence=est.confidence;
+            tile.support=MAP_IONO_INTERPOLATED;
+         } else if(rr_iono_interpolate(snapshot,metric,lat,lon,now,
+                                      7200,5000.,1,&est)) {
+            tile.value=est.value;
+            /* Even if there are many distant sites, this remains a
+             * speculative wide-area estimate, never a station reading. */
+            tile.confidence=fmin(.30,est.confidence);
+            tile.support=MAP_IONO_SPARSE;
+         }
+         g_array_append_val(tiles,tile);
+      }
+   }
+   return tiles;
+}
+typedef struct {
+   gboolean cached;
+   rr_iono_snapshot *snapshot;
+   GArray *tiles[2];
+   gchar *body;
+   gint64 stamp;
+} MapIonoJob;
+static gchar *map_iono_cache_path(void) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig",
+                           "ionosonde-kc2g.json",NULL);
+}
+static void map_iono_job_free(gpointer ptr) {
+   MapIonoJob *job=ptr;
+   if (!job)return;
+   rr_iono_snapshot_free(job->snapshot);
+   for(guint i=0;i<2;i++)if(job->tiles[i])g_array_unref(job->tiles[i]);
+   g_free(job->body);
+   g_free(job);
+}
+static void map_iono_worker(GTask *task,gpointer object,gpointer data,
+                            GCancellable *cancellable) {
+   (void)object;(void)cancellable;
+   MapIonoJob *job=data;
+   if(job->cached) {
+      gchar *path=map_iono_cache_path();
+      GStatBuf st;
+      gsize bytes=0;
+      if(g_file_get_contents(path,&job->body,&bytes,NULL) &&
+         g_stat(path,&st)==0 && bytes<=2u*1024u*1024u)
+         job->stamp=st.st_mtime;
+      g_free(path);
+   } else {
+      rr_http_request_t req={.url=MAP_IONO_URL,
+         .user_agent="RustyRig/1.2.1 (ionosonde observation map)",
+         .connect_timeout_ms=8000,.timeout_ms=25000,
+         .max_body=2u*1024u*1024u};
+      rr_http_response_t res={0};
+      if(rr_http_perform_redirects(&req,&res,3,NULL,NULL) &&
+         res.status==200 && res.length && res.length<=2u*1024u*1024u)
+         job->body=g_strndup(res.body,res.length);
+      rr_http_response_clear(&res);
+      job->stamp=time(NULL);
+   }
+   if(job->body)job->snapshot=rr_iono_parse_kc2g(job->body,strlen(job->body));
+   if(job->snapshot) {
+      job->tiles[0]=map_iono_make_tiles(job->snapshot,RR_IONO_MUF3000,time(NULL));
+      job->tiles[1]=map_iono_make_tiles(job->snapshot,RR_IONO_FOF2,time(NULL));
+   }
+   if(job->snapshot && !job->cached) {
+      gchar *path=map_iono_cache_path(),*dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,job->body,-1,
+            G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+   }
+   g_task_return_boolean(task,job->snapshot!=NULL);
+}
+static void map_iono_done(GObject *object,GAsyncResult *result,gpointer unused) {
+   (void)object;(void)unused;
+   MapIonoJob *job=g_task_get_task_data(G_TASK(result));
+   gboolean ok=g_task_propagate_boolean(G_TASK(result),NULL);
+   MapView *v=&map_view;
+   if(!job->cached)v->iono_fetching=FALSE;
+   if(v->iono_stopping || !ok ||
+      (job->cached && v->iono_retrieved>=job->stamp))return;
+   rr_iono_snapshot_free(v->iono_snapshot);
+   v->iono_snapshot=job->snapshot;
+   job->snapshot=NULL;
+   for(guint i=0;i<2;i++) {
+      if(v->iono_tiles[i])g_array_unref(v->iono_tiles[i]);
+      v->iono_tiles[i]=job->tiles[i];
+      job->tiles[i]=NULL;
+   }
+   v->iono_retrieved=job->stamp;
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static gboolean map_iono_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(v->iono_stopping || v->iono_fetching ||
+      !(v->layer_visible[MAP_IONO_MUF_MARKERS] ||
+        v->layer_visible[MAP_IONO_FOF2_MARKERS] ||
+        v->layer_visible[MAP_IONO_MUF_COVERAGE] ||
+        v->layer_visible[MAP_IONO_FOF2_COVERAGE]))return G_SOURCE_CONTINUE;
+   gint64 now=time(NULL);
+   guint minutes=G_MAXUINT;
+   for(guint id=MAP_IONO_MUF_MARKERS;id<=MAP_IONO_FOF2_COVERAGE;id++)
+      if(v->layer_visible[id])minutes=MIN(minutes,v->layer_refresh_min[id]);
+   if(minutes<5)minutes=5;
+   if(v->iono_attempt && now-v->iono_attempt<(gint64)minutes*60)
+      return G_SOURCE_CONTINUE;
+   v->iono_attempt=now;
+   v->iono_fetching=TRUE;
+   MapIonoJob *job=g_new0(MapIonoJob,1);
+   GTask *task=g_task_new(NULL,NULL,map_iono_done,NULL);
+   g_task_set_task_data(task,job,map_iono_job_free);
+   g_task_run_in_thread(task,map_iono_worker);
+   g_object_unref(task);
+   return G_SOURCE_CONTINUE;
+}
+static void map_iono_load_cache(void) {
+   MapIonoJob *job=g_new0(MapIonoJob,1);
+   job->cached=TRUE;
+   GTask *task=g_task_new(NULL,NULL,map_iono_done,NULL);
+   g_task_set_task_data(task,job,map_iono_job_free);
+   g_task_run_in_thread(task,map_iono_worker);
+   g_object_unref(task);
+}
+static void map_iono_color(double value, rr_iono_metric metric,
+                           double *r,double *g,double *b) {
+   /* Consistent purple -> blue -> cyan -> green -> yellow -> red.
+    * Different measurements have their own explicitly labelled scales. */
+   static const double stops[6][3]={
+      {.32,.18,.65},{.12,.43,.85},{.08,.7,.81},
+      {.14,.73,.38},{.97,.76,.12},{.86,.21,.15}};
+   double max=metric==RR_IONO_MUF3000?50.:15.;
+   double x=CLAMP(value/max*5.,0.,5.);
+   guint i=MIN(4u,(guint)x);
+   double f=x-i;
+   *r=stops[i][0]*(1.-f)+stops[i+1][0]*f;
+   *g=stops[i][1]*(1.-f)+stops[i+1][1]*f;
+   *b=stops[i][2]*(1.-f)+stops[i+1][2]*f;
+}
+/* The native station-details panel is the entry point to GIRO's ionogram
+ * image browser. KC2G station records do not contain the DIDBase MID or
+ * image time identifier, so NEVER synthesize a direct image URL. */
+static void map_iono_open_portal(GtkButton *button,gpointer user) {
+   (void)button;(void)user;
+   GError *error=NULL;
+   if(!gtk_show_uri_on_window(NULL,"https://giro.uml.edu/ionoweb/",
+                              GDK_CURRENT_TIME,&error)) {
+      g_warning("map: cannot open GIRO ionogram portal: %s",
+                error?error->message:"unknown error");
+      g_clear_error(&error);
+   }
+}
+/* Verified GIRO publication: /IonogramMovies/24HOUR_<URSI>.GIF.
+ * This is an actual animated 24h ionogram collection, not a synthesized
+ * image or a computed numerical plot. Only a fixed allowlist is accepted:
+ * never send arbitrary station names as URL path components. */
+typedef struct { const char *name,*ursi; } MapIonoMovieStation;
+static const MapIonoMovieStation map_iono_movie_stations[]={
+   {"Almaty","AA343"},{"Alpena","AL945"},{"Ascension Is.","AS00Q"},
+   {"Athens","AT138"},{"Austin","AU930"},{"Awase","AW426"},
+   {"Boa Vista","BVJ03"},{"Campo Grande","CGK21"},
+   {"Cachoeria Paulista","CAJ2M"},{"Chilton","RL052"},
+   {"Dourbes","DB049"},{"Eareckson","EA653"},
+   {"Ebro/Roquetes","EB040"},{"Eglin AFB","EG931"},
+   {"Eielson","EI764"},{"El Arenosillo","EA036"},
+   {"Fairford","FF051"},{"Fortaleza","FZA0M"},
+   {"Gakona","GA762"},{"Gibilmanna","GM037"},
+   {"Grahamstown","GR13L"},{"Guam","GU513"},
+   {"Hermanus","HE13N"},{"I-Cheon","IC437"},
+   {"Idaho National Lab","IF843"},{"Jeju Is.","JJ433"},
+   {"Jicamarca","JI91J"},{"Juliusruh","JR055"},
+   {"Kwajalein Is.","KJ609"},{"Lajes Terceira","LAA38"},
+   {"Learmonth","LM42B"},{"Louisvale","LV12P"},
+   {"Lualualei","LL721"},{"Millstone Hill","MHJ45"},
+   {"Misawa","MI540"},{"Nicosia","NI135"},
+   {"Pruhonice","PQ052"},{"Pt.Arguello","PA836"},
+   {"Poker Flat","PF765"},{"Rome","RO041"},
+   {"Santa Maria","SMK29"},{"San Vito","VT139"},
+   {"Sao Luis","SAA0K"},{"Sopron","SO148"},
+   {"Thule","THJ76"},{"Trivandrum","TM308"},
+   {"Troll Station","TR0P2"},{"Tromso","TR169"},
+   {"Wake Island","WA619"}
+};
+static const char *map_iono_movie_code(const char *name) {
+   if(!name)return NULL;
+   for(guint i=0;i<G_N_ELEMENTS(map_iono_movie_stations);i++) {
+      const MapIonoMovieStation *s=&map_iono_movie_stations[i];
+      if(!g_ascii_strcasecmp(name,s->name) ||
+         !g_ascii_strcasecmp(name,s->ursi))
+         return s->ursi;
+   }
+   return NULL;
+}
+typedef struct {
+   GWeakRef image,status;
+   char ursi[6];
+   gchar *filename;
+   gboolean loaded,from_cache;
+} MapIonoMovieJob;
+static void map_iono_movie_job_free(gpointer ptr) {
+   MapIonoMovieJob *job=ptr;
+   if(!job)return;
+   g_weak_ref_clear(&job->image);
+   g_weak_ref_clear(&job->status);
+   g_free(job->filename);
+   g_free(job);
+}
+static gboolean map_iono_gif_valid(const char *data,gsize len) {
+   return data && len>=13 && len<=12u*1024u*1024u &&
+      (!memcmp(data,"GIF89a",6) || !memcmp(data,"GIF87a",6));
+}
+static void map_iono_movie_worker(GTask *task,gpointer object,gpointer data,
+                                   GCancellable *cancel) {
+   (void)object;(void)cancel;
+   MapIonoMovieJob *job=data;
+   job->filename=g_strdup_printf("%s/rustyrig/ionograms/%s-24h.gif",
+                                  g_get_user_cache_dir(),job->ursi);
+   GStatBuf statbuf={0};
+   gboolean fresh=g_stat(job->filename,&statbuf)==0 &&
+                    time(NULL)>=statbuf.st_mtime &&
+                    time(NULL)-statbuf.st_mtime<30*60;
+   if(fresh) {
+      gchar *cached=NULL;gsize bytes=0;
+      if(g_file_get_contents(job->filename,&cached,&bytes,NULL) &&
+         map_iono_gif_valid(cached,bytes)) {
+         job->loaded=TRUE;job->from_cache=TRUE;
+      }
+      g_free(cached);
+   }
+   if(!job->loaded) {
+      gchar *url=g_strdup_printf(
+         "https://giro.uml.edu/IonogramMovies/24HOUR_%s.GIF",job->ursi);
+      rr_http_request_t req={.url=url,.timeout_ms=25000,
+         .connect_timeout_ms=8000,.max_body=12u*1024u*1024u,
+         .user_agent="RustyRig/1.2.1 (GIRO ionogram movie viewer)"};
+      rr_http_response_t response={0};
+      if(rr_http_perform_redirects(&req,&response,3,NULL,NULL) &&
+         response.status==200 &&
+         map_iono_gif_valid(response.body,response.length)) {
+         gchar *dir=g_path_get_dirname(job->filename);
+         if(g_mkdir_with_parents(dir,0700)==0 &&
+            g_file_set_contents_full(job->filename,response.body,
+                (gssize)response.length,G_FILE_SET_CONTENTS_CONSISTENT,
+                0600,NULL))
+            job->loaded=TRUE;
+         g_free(dir);
+      }
+      rr_http_response_clear(&response);
+      g_free(url);
+   }
+   if(!job->loaded) {
+      /* A failed refresh may display old imagery, but label it stale. */
+      gchar *cached=NULL;gsize bytes=0;
+      if(g_file_get_contents(job->filename,&cached,&bytes,NULL) &&
+         map_iono_gif_valid(cached,bytes)) {
+         job->loaded=TRUE;job->from_cache=TRUE;
+      }
+      g_free(cached);
+   }
+   g_task_return_boolean(task,job->loaded);
+}
+/* Explicit playback clock: GTK's stock animated GtkImage always plays and
+ * cannot seek. Retain an independent iterator for stepping through the real
+ * GIF frames. The frame numbers are NOT claimed to be DIDBase record times. */
+typedef struct {
+   GdkPixbufAnimation *animation;
+   GdkPixbufAnimationIter *iter;
+   GtkWidget *image, *label, *play;
+   guint timer, frame;
+   gint64 virtual_us;
+   gboolean playing;
+} MapIonoPlayback;
+static GTimeVal map_iono_virtual_time(gint64 micros) {
+   GTimeVal t={(glong)(micros/G_USEC_PER_SEC),
+               (glong)(micros%G_USEC_PER_SEC)};
+   return t;
+}
+static void map_iono_playback_present(MapIonoPlayback *p) {
+   if(!p || !p->iter)return;
+   GdkPixbuf *pixbuf=gdk_pixbuf_animation_iter_get_pixbuf(p->iter);
+   if(pixbuf)gtk_image_set_from_pixbuf(GTK_IMAGE(p->image),pixbuf);
+   gchar *label=g_strdup_printf("GIRO movie frame %u · sequence index, not observation time",
+                                p->frame+1);
+   gtk_label_set_text(GTK_LABEL(p->label),label);
+   g_free(label);
+}
+static void map_iono_playback_step(MapIonoPlayback *p) {
+   if(!p || !p->iter)return;
+   int delay=gdk_pixbuf_animation_iter_get_delay_time(p->iter);
+   if(delay<0) {p->playing=FALSE;gtk_button_set_label(GTK_BUTTON(p->play),"Play");return;}
+   p->virtual_us+=(gint64)MAX(20,delay)*1000;
+   GTimeVal now=map_iono_virtual_time(p->virtual_us);
+   (void)gdk_pixbuf_animation_iter_advance(p->iter,&now);
+   p->frame++;
+   map_iono_playback_present(p);
+}
+static gboolean map_iono_playback_tick(gpointer user) {
+   MapIonoPlayback *p=user;
+   p->timer=0;
+   if(!p->playing)return G_SOURCE_REMOVE;
+   map_iono_playback_step(p);
+   if(p->playing) {
+      int ms=gdk_pixbuf_animation_iter_get_delay_time(p->iter);
+      if(ms<0) {
+         p->playing=FALSE;
+         gtk_button_set_label(GTK_BUTTON(p->play),"Play");
+      } else p->timer=g_timeout_add(MAX(40,ms),map_iono_playback_tick,p);
+   }
+   return G_SOURCE_REMOVE;
+}
+static void map_iono_playback_pause(MapIonoPlayback *p) {
+   if(!p)return;
+   p->playing=FALSE;
+   if(p->timer){g_source_remove(p->timer);p->timer=0;}
+   gtk_button_set_label(GTK_BUTTON(p->play),"Play");
+}
+static void map_iono_playback_restart(MapIonoPlayback *p) {
+   if(!p || !p->animation)return;
+   map_iono_playback_pause(p);
+   if(p->iter)g_object_unref(p->iter);
+   p->virtual_us=g_get_real_time();
+   GTimeVal start=map_iono_virtual_time(p->virtual_us);
+   p->iter=gdk_pixbuf_animation_get_iter(p->animation,&start);
+   p->frame=0;
+   map_iono_playback_present(p);
+}
+static void map_iono_playback_free(gpointer data) {
+   MapIonoPlayback *p=data;
+   if(!p)return;
+   if(p->timer)g_source_remove(p->timer);
+   if(p->iter)g_object_unref(p->iter);
+   if(p->animation)g_object_unref(p->animation);
+   g_free(p);
+}
+static void map_iono_playback_click(GtkButton *button,gpointer user) {
+   MapIonoPlayback *p=user;
+   const char *action=g_object_get_data(G_OBJECT(button),"iono-action");
+   if(!p || !p->animation || !action)return;
+   if(!strcmp(action,"play")) {
+      if(p->playing)map_iono_playback_pause(p);
+      else {
+         p->playing=TRUE;
+         gtk_button_set_label(GTK_BUTTON(p->play),"Pause");
+         p->timer=g_timeout_add(1,map_iono_playback_tick,p);
+      }
+   } else if(!strcmp(action,"next")) {
+      map_iono_playback_pause(p);
+      map_iono_playback_step(p);
+   } else if(!strcmp(action,"restart")) {
+      map_iono_playback_restart(p);
+   } else if(!strcmp(action,"previous")) {
+      guint target=p->frame?p->frame-1:0;
+      map_iono_playback_restart(p);
+      /* Bounded rewind; no network IO, and no unbounded GTK blocking.
+       * GIFs that exceed 512 frames are navigable forward only from reset. */
+      for(guint i=0;i<target && i<512;i++)map_iono_playback_step(p);
+   }
+}
+static void map_iono_playback_install(GtkWidget *image,
+   GdkPixbufAnimation *animation) {
+   MapIonoPlayback *p=g_object_get_data(G_OBJECT(image),"iono-playback");
+   if(!p)return;
+   map_iono_playback_pause(p);
+   if(p->iter){g_object_unref(p->iter);p->iter=NULL;}
+   if(p->animation)g_object_unref(p->animation);
+   p->animation=g_object_ref(animation);
+   map_iono_playback_restart(p);
+}
+static void map_iono_playback_controls(GtkWidget *image,GtkWidget *layout) {
+   MapIonoPlayback *p=g_new0(MapIonoPlayback,1);
+   p->image=image;
+   GtkWidget *buttons=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+   p->label=gtk_label_new("GIRO movie not loaded");
+   gtk_label_set_xalign(GTK_LABEL(p->label),0.);
+   gtk_box_pack_start(GTK_BOX(layout),p->label,FALSE,FALSE,0);
+   const char *names[]={"Previous","Play","Next","Restart"};
+   const char *actions[]={"previous","play","next","restart"};
+   for(guint i=0;i<G_N_ELEMENTS(names);i++) {
+      GtkWidget *button=gtk_button_new_with_label(names[i]);
+      if(i==1)p->play=button;
+      g_object_set_data(G_OBJECT(button),"iono-action",(gpointer)actions[i]);
+      g_signal_connect(button,"clicked",G_CALLBACK(map_iono_playback_click),p);
+      gtk_box_pack_start(GTK_BOX(buttons),button,FALSE,FALSE,0);
+   }
+   gtk_box_pack_start(GTK_BOX(layout),buttons,FALSE,FALSE,0);
+   g_object_set_data_full(G_OBJECT(image),"iono-playback",p,
+                          map_iono_playback_free);
+}
+
+static void map_iono_movie_done(GObject *object,GAsyncResult *result,
+                                 gpointer unused) {
+   (void)object;(void)unused;
+   MapIonoMovieJob *job=g_task_get_task_data(G_TASK(result));
+   (void)g_task_propagate_boolean(G_TASK(result),NULL);
+   GtkWidget *image=g_weak_ref_get(&job->image);
+   GtkWidget *status=g_weak_ref_get(&job->status);
+   if(image && status) {
+      if(job->loaded) {
+         GError *error=NULL;
+         GdkPixbufAnimation *animation=
+             gdk_pixbuf_animation_new_from_file(job->filename,&error);
+         if(animation) {
+            map_iono_playback_install(image,animation);
+            g_object_unref(animation);
+            gtk_label_set_text(GTK_LABEL(status),job->from_cache?
+               "GIRO: cached 24-hour ionogram movie (may be stale)":
+               "GIRO: latest retrieved 24-hour ionogram movie");
+         } else {
+            gtk_label_set_text(GTK_LABEL(status),
+                               "GIRO returned an unreadable ionogram image");
+            g_clear_error(&error);
+         }
+      } else gtk_label_set_text(GTK_LABEL(status),
+                     "GIRO movie unavailable; use Browse GIRO ionograms");
+   }
+   if(image)g_object_unref(image);
+   if(status)g_object_unref(status);
+}
+static void map_iono_movie_start(GtkWidget *image,GtkWidget *status,
+                                  const char *ursi) {
+   if(!ursi || !map_iono_movie_code(ursi))return;
+   MapIonoMovieJob *job=g_new0(MapIonoMovieJob,1);
+   g_strlcpy(job->ursi,ursi,sizeof(job->ursi));
+   g_weak_ref_init(&job->image,G_OBJECT(image));
+   g_weak_ref_init(&job->status,G_OBJECT(status));
+   gtk_label_set_text(GTK_LABEL(status),"Loading GIRO 24-hour ionogram movie…");
+   GTask *task=g_task_new(NULL,NULL,map_iono_movie_done,NULL);
+   g_task_set_task_data(task,job,map_iono_movie_job_free);
+   g_task_run_in_thread(task,map_iono_movie_worker);
+   g_object_unref(task);
+}
+
+static void map_iono_movie_select(GtkComboBox *combo,gpointer user) {
+   GtkWidget *image=GTK_WIDGET(user);
+   GtkWidget *status=g_object_get_data(G_OBJECT(image),"iono-movie-status");
+   const char *ursi=gtk_combo_box_get_active_id(combo);
+   if(ursi && status)map_iono_movie_start(image,status,ursi);
+}
+static void map_iono_station_details(const rr_iono_station *station) {
+   if(!station)return;
+   GtkWidget *window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   gchar *title=g_strdup_printf("Ionosonde — %s",station->name);
+   gtk_window_set_title(GTK_WINDOW(window),title);
+   g_free(title);
+   gtk_window_set_default_size(GTK_WINDOW(window),520,610);
+   gtk_window_set_position(GTK_WINDOW(window),GTK_WIN_POS_CENTER);
+   GtkWidget *layout=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+   gtk_container_set_border_width(GTK_CONTAINER(layout),12);
+   gtk_container_add(GTK_CONTAINER(window),layout);
+   GtkWidget *heading=gtk_label_new(NULL);
+   gchar *markup=g_markup_printf_escaped("<b>%s</b>",station->name);
+   gtk_label_set_markup(GTK_LABEL(heading),markup);
+   g_free(markup);
+   gtk_label_set_xalign(GTK_LABEL(heading),0.);
+   gtk_box_pack_start(GTK_BOX(layout),heading,FALSE,FALSE,0);
+   gchar *location=g_strdup_printf("%.4f°, %.4f°",
+                                   station->latitude,station->longitude);
+   GtkWidget *coords=gtk_label_new(location);
+   gtk_label_set_xalign(GTK_LABEL(coords),0.);
+   gtk_box_pack_start(GTK_BOX(layout),coords,FALSE,FALSE,0);
+   g_free(location);
+   gchar *date=NULL;
+   if(station->observed_at) {
+      GDateTime *utc=g_date_time_new_from_unix_utc(station->observed_at);
+      if(utc) {
+         date=g_date_time_format(utc,"%Y-%m-%d %H:%M UTC");
+         g_date_time_unref(utc);
+      }
+   }
+   GtkWidget *observed=gtk_label_new(date?date:"Observation time unknown");
+   gtk_label_set_xalign(GTK_LABEL(observed),0.);
+   gtk_box_pack_start(GTK_BOX(layout),observed,FALSE,FALSE,0);
+   g_free(date);
+   const char *names[RR_IONO_COUNT]={
+      "MUF3000","foF2","foE","hmF2","TEC"
+   };
+   const char *units[RR_IONO_COUNT]={
+      "MHz","MHz","MHz","km","TECU"
+   };
+   for(guint i=0;i<RR_IONO_COUNT;i++) {
+      gchar *value=isfinite(station->value[i])?
+         g_strdup_printf("%s: %.2f %s",names[i],station->value[i],units[i]):
+         g_strdup_printf("%s: unavailable",names[i]);
+      GtkWidget *line=gtk_label_new(value);
+      gtk_label_set_xalign(GTK_LABEL(line),0.);
+      gtk_box_pack_start(GTK_BOX(layout),line,FALSE,FALSE,0);
+      g_free(value);
+   }
+   gchar *confidence=isfinite(station->confidence)?
+      g_strdup_printf("Autoscaling confidence: %.0f / 100",
+                      station->confidence):
+      g_strdup("Autoscaling confidence: unknown");
+   GtkWidget *score=gtk_label_new(confidence);
+   gtk_label_set_xalign(GTK_LABEL(score),0.);
+   gtk_box_pack_start(GTK_BOX(layout),score,FALSE,FALSE,0);
+   g_free(confidence);
+   const char *ursi=map_iono_movie_code(station->name);
+   GtkWidget *hint=gtk_label_new(ursi?
+      "GIRO's animated 24-hour ionogram movie for this station. "
+      "For individual historical soundings, use the DIDBase portal.":
+      "No verified GIRO movie code matched this station. "
+      "Choose a GIRO station below to view its 24-hour movie, or use DIDBase.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(hint),0.);
+   gtk_box_pack_start(GTK_BOX(layout),hint,FALSE,FALSE,5);
+   GtkWidget *station_picker=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(station_picker),
+                             "none","Select a GIRO ionogram station…");
+   for(guint i=0;i<G_N_ELEMENTS(map_iono_movie_stations);i++) {
+      const MapIonoMovieStation *entry=&map_iono_movie_stations[i];
+      gchar *label=g_strdup_printf("%s (%s)",entry->name,entry->ursi);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(station_picker),
+                                entry->ursi,label);
+      g_free(label);
+   }
+   gtk_box_pack_start(GTK_BOX(layout),station_picker,FALSE,FALSE,0);
+   GtkWidget *movie_status=gtk_label_new("Select a station to load its GIRO movie.");
+   gtk_label_set_xalign(GTK_LABEL(movie_status),0.);
+   gtk_box_pack_start(GTK_BOX(layout),movie_status,FALSE,FALSE,0);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                  GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_size_request(scroll,420,280);
+   GtkWidget *movie=gtk_image_new();
+   gtk_container_add(GTK_CONTAINER(scroll),movie);
+   gtk_box_pack_start(GTK_BOX(layout),scroll,TRUE,TRUE,2);
+   map_iono_playback_controls(movie,layout);
+   g_object_set_data(G_OBJECT(movie),"iono-movie-status",movie_status);
+   g_signal_connect(station_picker,"changed",
+                    G_CALLBACK(map_iono_movie_select),movie);
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(station_picker),
+                               ursi?ursi:"none");
+   GtkWidget *open=gtk_button_new_with_label("Browse GIRO ionograms…");
+   g_signal_connect(open,"clicked",G_CALLBACK(map_iono_open_portal),NULL);
+   gtk_box_pack_start(GTK_BOX(layout),open,FALSE,FALSE,0);
+   GtkWidget *attribution=gtk_label_new(
+      "Observations: KC2G / GIRO. Noncommercial data; credit source observatories.");
+   gtk_label_set_line_wrap(GTK_LABEL(attribution),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(attribution),0.);
+   gtk_box_pack_start(GTK_BOX(layout),attribution,FALSE,FALSE,0);
+   gtk_widget_show_all(window);
+}
+static gboolean map_iono_marker_context(GtkWidget *widget,
+                                         GdkEventButton *event,gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(event->button!=GDK_BUTTON_SECONDARY || event->type!=GDK_BUTTON_PRESS ||
+      !(v->layer_visible[MAP_IONO_MUF_MARKERS] ||
+        v->layer_visible[MAP_IONO_FOF2_MARKERS]) ||
+      !v->iono_snapshot || !v->iono_snapshot->stations)return FALSE;
+   int w=gtk_widget_get_allocated_width(widget);
+   int h=gtk_widget_get_allocated_height(widget);
+   const gint64 now=time(NULL);
+   const rr_iono_station *best=NULL;
+   double closest=14.*14.;
+   for(guint i=0;i<v->iono_snapshot->stations->len;i++) {
+      const rr_iono_station *s=&g_array_index(
+          v->iono_snapshot->stations,rr_iono_station,i);
+      if(!s->observed_at || s->observed_at>now ||
+         now-s->observed_at>7200 ||
+         (!isfinite(s->value[RR_IONO_MUF3000]) &&
+          !isfinite(s->value[RR_IONO_FOF2])))continue;
+      double x,y;
+      project(v,s->longitude,s->latitude,w,h,&x,&y);
+      double dx=x-event->x,dy=y-event->y;
+      if(w*v->zoom>0.)dx=remainder(dx,w*v->zoom);
+      double dist=dx*dx+dy*dy;
+      if(dist<closest){closest=dist;best=s;}
+   }
+   if(!best)return FALSE;
+   map_iono_station_details(best);
+   return TRUE;
+}
+
+static void map_iono_coverage_draw(MapView *v,cairo_t *cr,int w,int h) {
+   const guint which=v->active_layer==MAP_IONO_MUF_COVERAGE?0:1;
+   GArray *tiles=v->iono_tiles[which];
+   if(!tiles || !v->iono_retrieved)return;
+   /* Continuous global grid. Hue means estimated frequency only when a
+    * station-based estimate exists. Small diamonds = interpolated; diagonal
+    * hatching = weak extrapolation; grey crosshatch = unknown. Actual
+    * measurements live exclusively on the separate station-marker layers. */
+   cairo_save(cr);
+   for(guint i=0;i<tiles->len;i++) {
+      const MapIonoTile *t=&g_array_index(tiles,MapIonoTile,i);
+      double x0,y0,x1,y1;
+      project(v,t->longitude-2.5,t->latitude+2.5,w,h,&x0,&y0);
+      project(v,t->longitude+2.5,t->latitude-2.5,w,h,&x1,&y1);
+      if(x1<0 || x0>w || y1<0 || y0>h)continue;
+      const double width=x1-x0,height=y1-y0;
+      if(width<=0 || height<=0)continue;
+      if(t->support==MAP_IONO_UNKNOWN) {
+         cairo_set_source_rgba(cr,.42,.44,.49,.08);
+      } else {
+         double red,green,blue;
+         map_iono_color(t->value,which?RR_IONO_FOF2:RR_IONO_MUF3000,
+                        &red,&green,&blue);
+         cairo_set_source_rgba(cr,red,green,blue,
+            t->support==MAP_IONO_SPARSE?
+               .18+.22*CLAMP(t->confidence,0.,1.):
+               .38+.52*CLAMP(t->confidence,0.,1.));
+      }
+      cairo_rectangle(cr,x0,y0,width,height);
+      cairo_fill(cr);
+      cairo_save(cr);
+      cairo_rectangle(cr,x0,y0,width,height);
+      cairo_clip(cr);
+      /* In world coordinates, so the pattern stays attached to the map
+       * during pan and zoom. Avoid dozens of strokes for tiny cells. */
+      if(t->support==MAP_IONO_INTERPOLATED) {
+         if(width>=10 && height>=10) {
+            cairo_set_source_rgba(cr,.99,.99,.99,.19);
+            cairo_rectangle(cr,x0+width*.5-1.2,y0+height*.5-1.2,2.4,2.4);
+            cairo_fill(cr);
+         }
+      } else if(width>=4 && height>=4) {
+         const double step=MAX(9.,MIN(20.,width/2.));
+         cairo_set_source_rgba(cr,.95,.96,.98,
+                              t->support==MAP_IONO_UNKNOWN?.16:.40);
+         cairo_set_line_width(cr,1.);
+         for(double offset=-height;offset<width+height;offset+=step) {
+            cairo_move_to(cr,x0+offset,y0+height);
+            cairo_line_to(cr,x0+offset+height,y0);
+         }
+         if(t->support==MAP_IONO_UNKNOWN) {
+            for(double offset=-height;offset<width+height;offset+=step) {
+               cairo_move_to(cr,x0+offset,y0);
+               cairo_line_to(cr,x0+offset+height,y0+height);
+            }
+         }
+         cairo_stroke(cr);
+      }
+      cairo_restore(cr);
+   }
+   cairo_restore(cr);
+}
+/* KC2G model contours: separate feed, cache, layer and provenance from
+ * GIRO station observations and our locally interpolated coverage. */
+typedef struct {
+   guint which;
+   gboolean cached;
+   gchar *body;
+   gint64 stamp;
+   rr_map_iono_model *model;
+} MapIonoModelJob;
+static gchar *map_iono_model_cache_path(guint which) {
+   return g_build_filename(g_get_user_cache_dir(),"rustyrig",
+                   which?"iono-fof2-model.geojson":"iono-muf-model.geojson",NULL);
+}
+static void map_iono_model_job_free(gpointer data) {
+   MapIonoModelJob *job=data;
+   if(!job)return;
+   g_free(job->body);
+   rr_map_iono_model_free(job->model);
+   g_free(job);
+}
+static void map_iono_model_worker(GTask *task,gpointer object,gpointer data,
+                                   GCancellable *cancel) {
+   (void)object;(void)cancel;
+   MapIonoModelJob *job=data;
+   if(job->cached) {
+      gchar *path=map_iono_model_cache_path(job->which);
+      gsize bytes=0;
+      GStatBuf st={0};
+      if(g_file_get_contents(path,&job->body,&bytes,NULL) &&
+         bytes<=8u*1024u*1024u && g_stat(path,&st)==0)
+         job->stamp=st.st_mtime;
+      g_free(path);
+   } else {
+      const char *url=job->which?
+         "https://prop.kc2g.com/renders/current/fof2-normal-now.geojson":
+         "https://prop.kc2g.com/renders/current/mufd-normal-now.geojson";
+      rr_http_request_t req={.url=url,.connect_timeout_ms=8000,
+         .timeout_ms=25000,.max_body=8u*1024u*1024u,
+         .user_agent="RustyRig/1.2.1 (KC2G ionosphere nowcast)"};
+      rr_http_response_t response={0};
+      if(rr_http_perform_redirects(&req,&response,3,NULL,NULL) &&
+         response.status==200 && response.length &&
+         response.length<=8u*1024u*1024u)
+         job->body=g_strndup(response.body,response.length);
+      rr_http_response_clear(&response);
+      job->stamp=time(NULL);
+   }
+   if(job->body)
+      job->model=rr_map_iono_model_parse(job->body,strlen(job->body));
+   if(job->model && !job->cached) {
+      gchar *path=map_iono_model_cache_path(job->which);
+      gchar *dir=g_path_get_dirname(path);
+      if(g_mkdir_with_parents(dir,0700)==0)
+         (void)g_file_set_contents_full(path,job->body,-1,
+             G_FILE_SET_CONTENTS_CONSISTENT,0600,NULL);
+      g_free(dir);g_free(path);
+   }
+   g_task_return_boolean(task,job->model!=NULL);
+}
+static void map_iono_model_done(GObject *object,GAsyncResult *result,
+                                 gpointer unused) {
+   (void)object;(void)unused;
+   MapIonoModelJob *job=g_task_get_task_data(G_TASK(result));
+   gboolean ok=g_task_propagate_boolean(G_TASK(result),NULL);
+   MapView *v=&map_view;
+   if(!job->cached)v->iono_model_fetching[job->which]=FALSE;
+   if(v->iono_model_stopping || !ok ||
+      (job->cached && v->iono_model_retrieved[job->which]>=job->stamp))
+      return;
+   rr_map_iono_model_free(v->iono_model[job->which]);
+   v->iono_model[job->which]=job->model;
+   job->model=NULL;
+   v->iono_model_retrieved[job->which]=job->stamp;
+   if(v->canvas)gtk_widget_queue_draw(v->canvas);
+}
+static void map_iono_model_start(guint which,gboolean cached) {
+   MapIonoModelJob *job=g_new0(MapIonoModelJob,1);
+   job->which=which;
+   job->cached=cached;
+   GTask *task=g_task_new(NULL,NULL,map_iono_model_done,NULL);
+   g_task_set_task_data(task,job,map_iono_model_job_free);
+   g_task_run_in_thread(task,map_iono_model_worker);
+   g_object_unref(task);
+}
+static gboolean map_iono_model_refresh(gpointer unused) {
+   (void)unused;
+   MapView *v=&map_view;
+   if(v->iono_model_stopping)return G_SOURCE_CONTINUE;
+   gint64 now=time(NULL);
+   for(guint i=0;i<2;i++) {
+      guint id=i?MAP_IONO_FOF2_MODEL:MAP_IONO_MUF_MODEL;
+      if(!v->layer_visible[id] || v->iono_model_fetching[i])continue;
+      guint minutes=MAX(5u,v->layer_refresh_min[id]);
+      if(v->iono_model_attempt[i] &&
+         now-v->iono_model_attempt[i]<(gint64)minutes*60)continue;
+      v->iono_model_attempt[i]=now;
+      v->iono_model_fetching[i]=TRUE;
+      map_iono_model_start(i,FALSE);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void map_iono_model_draw(MapView *v,cairo_t *cr,int w,int h) {
+   guint which=v->active_layer==MAP_IONO_FOF2_MODEL?1:0;
+   rr_map_iono_model *model=v->iono_model[which];
+   if(!model || !model->contours || !model->points)return;
+   gint64 age=time(NULL)-v->iono_model_retrieved[which];
+   if(age<0 || age>6*3600)return;
+   double period=w*v->zoom;
+   cairo_save(cr);
+   cairo_set_line_width(cr,1.5);
+   for(guint i=0;i<model->contours->len;i++) {
+      const rr_map_iono_contour *line=&g_array_index(
+         model->contours,rr_map_iono_contour,i);
+      double red,green,blue;
+      map_iono_color(line->mhz,which?RR_IONO_FOF2:RR_IONO_MUF3000,
+                     &red,&green,&blue);
+      cairo_set_source_rgba(cr,red,green,blue,
+                            .82*CLAMP((6*3600.-age)/(3*3600.),0.,1.));
+      /* Model contours use DASHED linework; the solid circles remain
+       * measured stations. Re-split at the antimeridian, never draw
+       * an artificial horizontal line across the world. */
+      const double dash[]={4.,4.};
+      cairo_set_dash(cr,dash,2,0.);
+      gboolean have=FALSE;
+      double last_x=0.;
+      cairo_new_path(cr);
+      for(guint j=0;j<line->count;j++) {
+         const rr_map_iono_position *p=&g_array_index(
+            model->points,rr_map_iono_position,line->start+j);
+         double x,y;
+         project(v,p->lon,p->lat,w,h,&x,&y);
+         if(!have || (period>0 && fabs(x-last_x)>period*.5))
+            cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+         last_x=x;
+         have=TRUE;
+      }
+      cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+}
+
+static void map_iono_draw(MapView *v,cairo_t *cr,int w,int h) {
+   if(!v->iono_snapshot || !v->iono_snapshot->stations)return;
+   rr_iono_metric metric=v->active_layer==MAP_IONO_MUF_MARKERS?
+                         RR_IONO_MUF3000:RR_IONO_FOF2;
+   gint64 now=time(NULL);
+   cairo_save(cr);
+   for(guint i=0;i<v->iono_snapshot->stations->len;i++) {
+      const rr_iono_station *s=&g_array_index(
+         v->iono_snapshot->stations,rr_iono_station,i);
+      double value=s->value[metric];
+      if(!isfinite(value) || !s->observed_at ||
+         s->observed_at>now || now-s->observed_at>7200)continue;
+      double x,y;
+      project(v,s->longitude,s->latitude,w,h,&x,&y);
+      if(x < -35 || x > w+35 || y < -25 || y > h+25)continue;
+      double red,green,blue;
+      map_iono_color(value,metric,&red,&green,&blue);
+      double fade=CLAMP((7200.-(now-s->observed_at))/5400.,0.,1.);
+      cairo_set_source_rgba(cr,red,green,blue,.35+.65*fade);
+      cairo_arc(cr,x,y,4.5,0,2*G_PI);cairo_fill(cr);
+      cairo_set_source_rgba(cr,.95,.97,1.,.9*fade);
+      cairo_set_font_size(cr,map_label_font(v,9.));
+      char label[24];
+      g_snprintf(label,sizeof(label),"%.1f",value);
+      cairo_move_to(cr,x+6,y-5);
+      cairo_show_text(cr,label);
+   }
+   cairo_restore(cr);
 }
 
 /* Two native GTK raster overlays share one WMS 1.1.1 GetMap transport.
@@ -5765,7 +6632,6 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       }
    }
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
-   if (v->active_layer == MAP_SATELLITES)map_sgp4_draw(v,cr,w,h);
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
@@ -5785,6 +6651,15 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (map_eonet_layer(v->active_layer))
       map_eonet_draw(v,cr,w,h,v->active_layer);
    if (v->active_layer == MAP_POTA) map_pota_draw(v,cr,w,h);
+   if (v->active_layer == MAP_IONO_MUF_MARKERS ||
+       v->active_layer == MAP_IONO_FOF2_MARKERS)
+      map_iono_draw(v,cr,w,h);
+   if (v->active_layer == MAP_IONO_MUF_COVERAGE ||
+       v->active_layer == MAP_IONO_FOF2_COVERAGE)
+      map_iono_coverage_draw(v,cr,w,h);
+   if (v->active_layer == MAP_IONO_MUF_MODEL ||
+       v->active_layer == MAP_IONO_FOF2_MODEL)
+      map_iono_model_draw(v,cr,w,h);
    if (v->active_layer == MAP_PSKREPORTER) map_psk_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_SUBPOINT) map_solar_marker_draw(v,cr,w,h,FALSE);
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
@@ -6050,7 +6925,7 @@ static const rr_ag_view_node_t *map_listening_origin(
       }
       if(sscanf(current,"proc.utility.%u%c",&slot,&tail)==1 &&
          slot && rr_audio_utility_get(slot,&info) &&
-         !strchr("MTEP",info.kind) && info.source_a[0]) {
+         info.kind && !strchr("MTEPWJ",info.kind) && !info.source_b[0] && info.source_a[0]) {
          if(!strcmp(current,info.source_a))return NULL;
          g_strlcpy(current,info.source_a,sizeof(current));
          continue;
@@ -6183,7 +7058,7 @@ static guint map_listening_sources(MapView *v,
             repeated=TRUE;
       if(repeated)continue;
       MapListeningSource *item=&items[count];
-      g_strlcpy(item->id,node->id,sizeof(item->id));
+      g_strlcpy(item->id,node->receiver_url[0]?node->receiver_url:node->id,sizeof(item->id));
       g_strlcpy(item->profile,node->stream_profile,sizeof(item->profile));
       g_strlcpy(item->room,node->stream_room,sizeof(item->room));
       g_strlcpy(item->name,name && *name?name:
@@ -6259,6 +7134,26 @@ static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
                                 const MapListeningSource *items,guint count,
                                 const char *source) {
    if(!source || !*source)return -1;
+   /* Historical observations carry a captured identity, not a graph
+    * socket that may have been rewired. Never fall through to tracing. */
+   if(g_str_has_prefix(source,"url:") || g_str_has_prefix(source,"room:")) {
+      gint match=-1;
+      for(guint k=0;k<count;k++) {
+         gboolean exact=FALSE;
+         if(g_str_has_prefix(source,"url:"))
+            exact=!strcmp(source+4,items[k].id);
+         else if(items[k].profile[0] && items[k].room[0]) {
+            char identity[sizeof(items[k].profile)+sizeof(items[k].room)+8];
+            g_snprintf(identity,sizeof(identity),"room:%s/%s",items[k].profile,items[k].room);
+            exact=!strcmp(source,identity);
+         }
+         if(exact) {
+            if(match>=0)return -1;
+            match=(gint)k;
+         }
+      }
+      return match;
+   }
    /* Decoder source IDs can directly name a live receiver or rig. */
    for(guint k=0;k<count;k++)
       if(!strcmp(items[k].id,source))return (gint)k;
@@ -6276,21 +7171,17 @@ static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
          if(!strcmp(items[k].id,origin->id) ||
             (origin->receiver_url[0] &&
              !strcmp(items[k].id,origin->receiver_url)) ||
-            (origin->stream_room[0] && items[k].room[0] &&
+            (origin->stream_profile[0] && origin->stream_room[0] && items[k].room[0] &&
              !strcmp(items[k].profile,origin->stream_profile) &&
-             !strcmp(items[k].room,origin->stream_room)) ||
-            (origin->rig[0] && items[k].room[0] &&
-             !strcmp(origin->rig,items[k].room)))
+             !strcmp(items[k].room,origin->stream_room)))
             return (gint)k;
    }
-   /* A single live receiver is unambiguous when an older modem worker
-    * emits only its worker name, not its graph source UUID. Multiple
-    * receivers require explicit origin identity: never draw fake paths. */
-   return count==1?0:-1;
+   /* Even one located receiver is not proof that this decode originated
+    * there: another source may be unlocated, disconnected or ambiguous. */
+   return -1;
 }
 /* Same physical receiving origins and geodesic as the map path overlay.
- * If multiple receivers are active and provenance is unknown, list the
- * candidates explicitly rather than attributing a spot to the wrong rig. */
+ * If provenance is unknown, do not present a guessed receiver distance. */
 static gchar *map_marker_receiver_distance(MapView *v,double lat,double lon,
                                            const char *source) {
    if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
@@ -6301,9 +7192,10 @@ static gchar *map_marker_receiver_distance(MapView *v,double lat,double lon,
    if(!count)return g_strdup("Receiver distance: unavailable (no located receiver)");
    gint matched=source && *source?
       map_listening_match(graph,sources,count,source):-1;
+   if(matched<0)return g_strdup("Receiver distance: unknown (source not resolved)");
    GString *result=g_string_new(NULL);
    for(guint i=0;i<count;i++) {
-      if(matched>=0 && i!=(guint)matched)continue;
+      if(i!=(guint)matched)continue;
       double km=0.,bearing=0.;
       map_path_distance_bearing(sources[i].lat,sources[i].lon,lat,lon,
                                 &km,&bearing);
@@ -6334,7 +7226,6 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
    MapListeningSource sources[32]={0};
    const guint count=map_listening_sources(v,graph,sources,
                                            G_N_ELEMENTS(sources));
-   if(!count)return;
    const double period=w*v->zoom;
    map_listening_distance_rings(v,cr,w,h,sources,count);
    /* Each path is attributed to one connected source. Layer toggles
@@ -6353,11 +7244,11 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
       GArray *path_segments=g_array_new(FALSE,FALSE,sizeof(MapPathSegment));
       sqlite3_stmt *q=NULL;
       if(sqlite3_prepare_v2(v->store.spots,
-         "SELECT source,lat,lon,received_at,callsign,grid,mode FROM ("
-         "SELECT source,lat,lon,received_at,callsign,grid,mode,"
-         "ROW_NUMBER() OVER (PARTITION BY source,callsign COLLATE NOCASE "
+         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode,receiver_grid FROM ("
+         "SELECT receiver_origin,lat,lon,received_at,callsign,grid,mode,receiver_grid,"
+         "ROW_NUMBER() OVER (PARTITION BY receiver_origin,callsign COLLATE NOCASE "
          "ORDER BY received_at DESC,id DESC) AS rn "
-         "FROM spots WHERE received_at>=?1) "
+         "FROM spots WHERE received_at>=?1 AND receiver_origin<>'') "
          "WHERE rn=1 ORDER BY received_at DESC LIMIT 240",
          -1,&q,NULL)==SQLITE_OK) {
          const gint64 now=(gint64)time(NULL);
@@ -6371,8 +7262,13 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                                        !g_ascii_strcasecmp(mode,"ft4"));
             if(!(paths_all || (paths_wspr && wspr) || (paths_ft && ft)))continue;
             const gint match=map_listening_match(graph,sources,count,source);
-            if(match<0)continue;
-            const guint k=(guint)match;
+            rr_map_bounds_t receiver={0};
+            const char *rx_grid=(const char *)sqlite3_column_text(q,7);
+            if(!rx_grid || !rr_map_grid_bounds(rx_grid,&receiver))continue;
+            /* Live identity selects the color only; historical endpoints
+             * never move with a reconnect or an updated receiver locator. */
+            GdkRGBA path_color=match>=0?sources[match].color:
+               map_listening_color(g_str_hash(source));
             double lat=sqlite3_column_double(q,1);
             double lon=sqlite3_column_double(q,2);
             if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
@@ -6380,13 +7276,13 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             /* Bearing and distance use the grid center, never the
              * display-only jitter used to separate overlapping dots. */
             double distance_km,bearing_deg;
-            map_path_distance_bearing(sources[k].lat,sources[k].lon,lat,lon,
+            map_path_distance_bearing(receiver.lat,receiver.lon,lat,lon,
                                       &distance_km,&bearing_deg);
             map_spot_display_position(
                (const char *)sqlite3_column_text(q,4),
                (const char *)sqlite3_column_text(q,5),&lat,&lon);
             double x0,y0,x1,y1;
-            project(v,sources[k].lon,sources[k].lat,w,h,&x0,&y0);
+            project(v,receiver.lon,receiver.lat,w,h,&x0,&y0);
             project(v,lon,lat,w,h,&x1,&y1);
             if(period>0.)x1+=round((x0-x1)/period)*period;
             const gint64 received=sqlite3_column_int64(q,3);
@@ -6396,7 +7292,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             cairo_save(cr);
             const guint layer_id=paths_all?MAP_LOCAL_PATHS:
                                  wspr && paths_wspr?MAP_WSPR:MAP_LOCAL_FT_PATHS;
-            map_source(cr,sources[k].color,
+            map_source(cr,path_color,
                alpha*v->layer_opacity[layer_id]/100.);
             cairo_set_line_width(cr,MAX(.25,v->spot_line_width));
             MapPathPoint anchors[2]={{0}};
@@ -6405,7 +7301,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
             for(int tile=-2;tile<=2;tile++) {
                const double shift=tile*period;
                map_great_circle_stroke(v,cr,w,h,
-                  sources[k].lat,sources[k].lon,lat,lon,shift,
+                  receiver.lat,receiver.lon,lat,lon,shift,
                   tile==0?anchors:NULL,tile==0?&path_length:NULL,
                   tile==0?current_path_segments:NULL);
             }
@@ -6507,7 +7403,7 @@ static void map_listening_overlay_draw(MapView *v,cairo_t *cr,int w,int h) {
                   cairo_set_source_rgba(cr,.05,.08,.12,.9);
                   cairo_rectangle(cr,best.x,best.y,best.width,best.height);
                   cairo_fill(cr);
-                  map_source(cr,sources[k].color,MAX(.55,alpha));
+                  map_source(cr,path_color,MAX(.55,alpha));
                   cairo_move_to(cr,best.x+5.,best.y+14.);
                   cairo_show_text(cr,caption);
                   g_array_append_val(caption_boxes,best);
@@ -6583,6 +7479,7 @@ static void map_receiver_request(void) {
    rr_event_message_t request = {.name = "client.receiver.snapshot.request"};
    event_emit_message(&request);
 }
+static gboolean map_follow_refresh(gpointer data);
 static gboolean map_receiver_status_tick(gpointer unused) {
    (void)unused;
    if (map_view.canvas && gtk_widget_get_mapped(map_view.canvas)) {
@@ -6593,8 +7490,11 @@ static gboolean map_receiver_status_tick(gpointer unused) {
          rr_event_message_t request={.name=RRCLIENT_AUDIO_SNAPSHOT_REQUEST,
                                      .payload=&marker,.length=sizeof(marker)};
          event_emit_message(&request);
+         /* A redraw is needed for graph status, but NOT every second:
+          * on a busy map that repeatedly reruns projection, path SQL and
+          * all visible Cairo layer composition even with no new data. */
+         gtk_widget_queue_draw(map_view.canvas);
       }
-      gtk_widget_queue_draw(map_view.canvas);
    }
    return G_SOURCE_CONTINUE;
 }
@@ -6627,6 +7527,9 @@ static void map_receiver_snapshot(const rr_event_message_t *msg, void *unused) {
    if (map_view.canvas) {
       gtk_widget_queue_draw(map_view.canvas);
    }
+   /* Refresh follow choices when the directory actually changes instead
+    * of doing an eager full directory rebuild each second. */
+   map_follow_refresh(&map_view);
 }
 /* Draw a tiny outlined antenna tower rather than another decoder spot. */
 static void map_receiver_tower(cairo_t *cr, double x, double y) {
@@ -7794,6 +8697,11 @@ static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
       cairo_push_group(cr);
       if (id == MAP_SAVED) {
          map_user_markers_draw(v, cr, w, h);
+      } else if (id == MAP_SATELLITES) {
+         /* Satellite tracks and horizon geometry wrap internally. Drawing
+          * them in every base-world tile duplicates paths and markers. */
+         v->render_offset_x=0.;
+         map_sgp4_draw(v,cr,w,h);
       } else {
          for (int offset = -1; offset <= 1; offset++) {
             double origin = (1. - v->zoom) * w / 2. + v->pan_x + offset * period;
@@ -8595,6 +9503,7 @@ static gboolean map_receiver_context(GtkWidget *widget, GdkEventButton *event, g
 typedef struct {
    MapUserMarker marker;
    char *details;
+   char receiver_origin[1024], receiver_grid[16];
 } MapDecodedContext;
 static void map_decode_context_free(gpointer data) {
    MapDecodedContext *ctx=data;
@@ -8615,13 +9524,29 @@ static char *map_decode_heard_age(gint64 heard) {
    return g_strdup_printf("%" G_GINT64_FORMAT " days %" G_GINT64_FORMAT " hr ago",
                           elapsed/86400,(elapsed%86400)/3600);
 }
+/* Historical distance must use the stored locator, not a live rig. */
+static gchar *map_captured_receiver_details(MapView *v,const char *text,
+                                      double lat,double lon,const char *grid) {
+   rr_map_bounds_t receiver={0};
+   if(!grid || !rr_map_grid_bounds(grid,&receiver))
+      return g_strdup_printf("%s\nReceiver distance: unknown (location not captured)",text?text:"");
+   double km=0.,bearing=0.;
+   map_path_distance_bearing(receiver.lat,receiver.lon,lat,lon,&km,&bearing);
+   if(!isfinite(km)||!isfinite(bearing))
+      return g_strdup_printf("%s\nReceiver distance: unknown",text?text:"");
+   return v->measure_metric?
+      g_strdup_printf("%s\nReceiver grid at decode: %s\nApprox. %.1f km (%.1f mi) · %03.0f° initial bearing",
+                      text?text:"",grid,km,km*.621371192,bearing):
+      g_strdup_printf("%s\nReceiver grid at decode: %s\nApprox. %.1f mi (%.1f km) · %03.0f° initial bearing",
+                      text?text:"",grid,km*.621371192,km,bearing);
+}
 static void map_decoded_details_action(GtkMenuItem *item,gpointer user) {
    (void)item;
    MapDecodedContext *ctx=user;
    if(!ctx || !ctx->details)return;
    GtkWidget *parent=map_view.page?gtk_widget_get_toplevel(map_view.page):NULL;
-   gchar *details=map_marker_details_with_receiver(&map_view,ctx->details,
-        ctx->marker.lat,ctx->marker.lon,ctx->marker.source);
+   gchar *details=map_captured_receiver_details(&map_view,ctx->details,
+        ctx->marker.lat,ctx->marker.lon,ctx->receiver_grid);
    gchar *cached=rrclient_callsign_cached_details(ctx->marker.callsign);
    gchar *display=cached?
       g_strdup_printf("%s\n\nCallsign lookup (cached):\n%s",details,cached):
@@ -8685,47 +9610,21 @@ static void map_decoded_clear_action(GtkMenuItem *item,gpointer user) {
    sqlite3_finalize(stmt);
    if(map_view.canvas)gtk_widget_queue_draw(map_view.canvas);
 }
-/* Resolve the recorded modem stream to its actual PCM origin, rather
- * than exposing an intermediate switch outlet such as proc.utility.N.N3.
- * Never invent a single rig if a mixer has several possible origins. */
-static char *map_decode_source_name(const char *stream) {
-   if (!stream || !*stream) return g_strdup("Unknown");
-   const rr_audio_graph_snapshot_t *graph=gtk_audio_routing_snapshot_view();
-   if (!graph) return g_strdup(stream);
-   rr_ag_origins_t origins={0};
-   if (!rr_audio_graph_snapshot_origins(graph,stream,RR_AG_CHANNEL_STEREO,&origins))
-      return g_strdup(stream);
-   if (origins.status==RR_AG_ORIGIN_AMBIGUOUS)
-      return g_strdup_printf("Multiple receivers (%u sources)",origins.candidate_count);
-   if (origins.status!=RR_AG_ORIGIN_SINGLE_CANDIDATE ||
-       origins.candidate_count!=1 || origins.nodes[0]>=graph->node_count)
-      return g_strdup(stream);
-   const rr_ag_view_node_t *node=&graph->nodes[origins.nodes[0]];
-   if (node->receiver_url[0] && node->receiver_room_confirmed) {
-      const rr_receiver_directory_snapshot_row_t *receiver=NULL;
-      for (size_t i=0;i<map_view.receiver_count;i++)
-         if (!strcmp(map_view.receivers[i].url,node->receiver_url)) {
-            receiver=&map_view.receivers[i];
-            break;
-         }
-      const char *name=receiver && receiver->name[0] ?
-         receiver->name : node->receiver_url;
-      const char *type=receiver && receiver->hardware[0] ?
-         receiver->hardware : receiver && receiver->driver[0] ?
-         receiver->driver : "SDR";
-      const char *grid=receiver && receiver->grid[0] ?
-         receiver->grid : node->receiver_grid;
-      return grid[0] ? g_strdup_printf("%s [%s] · %s",name,type,grid) :
-                       g_strdup_printf("%s [%s]",name,type);
+/* A historic decode is labeled from its captured identity. A later
+ * graph or a reused local VFO must never rewrite that attribution. */
+static char *map_decode_source_name(const char *origin) {
+   if(!origin || !*origin)return g_strdup("Unknown (not captured)");
+   if(g_str_has_prefix(origin,"url:")) {
+      const char *url=origin+4;
+      for(size_t i=0;i<map_view.receiver_count;i++) {
+         const rr_receiver_directory_snapshot_row_t *r=&map_view.receivers[i];
+         if(!strcmp(r->url,url))
+            return g_strdup_printf("%s (%s)",r->name[0]?r->name:url,url);
+      }
+      return g_strdup(url);
    }
-   if (node->rig[0]) {
-      char *label=g_strdup(node->rig);
-      /* The core's site.rig display identity is readable as site-rig. */
-      char *dot=strrchr(label,'.');
-      if (dot) *dot='-';
-      return label;
-   }
-   return g_strdup(node->id);
+   if(g_str_has_prefix(origin,"room:"))return g_strdup(origin+5);
+   return g_strdup("Unknown (unrecognized identity)");
 }
 /* Right-click a decoded marker for its provenance and precision.
  * Grid positions remain approximate; packet coordinates are reported fixes.
@@ -8909,7 +9808,7 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
    }
    sqlite3_stmt *q = NULL;
    if (sqlite3_prepare_v2(map_view.store.spots,
-                          "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source "
+                          "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin,receiver_grid "
                           "FROM spots ORDER BY received_at DESC LIMIT 700",
                           -1, &q, NULL) != SQLITE_OK) {
       return FALSE;
@@ -8979,13 +9878,17 @@ static gboolean map_spot_details(GtkWidget *widget, GdkEventButton *event, gpoin
       g_strlcpy(picked->marker.source,
          sqlite3_column_text(q,8)?(const char *)sqlite3_column_text(q,8):"",
          sizeof(picked->marker.source));
+      g_strlcpy(picked->receiver_origin,sqlite3_column_text(q,9)?
+                (const char *)sqlite3_column_text(q,9):"",sizeof(picked->receiver_origin));
+      g_strlcpy(picked->receiver_grid,sqlite3_column_text(q,10)?
+                (const char *)sqlite3_column_text(q,10):"",sizeof(picked->receiver_grid));
       picked->marker.lat=lat;
       picked->marker.lon=lon;
       picked->marker.frequency_hz=frequency>0?(guint64)frequency:0;
       picked->marker.created_at=(gint64)time(NULL);
       picked->marker.last_decoded_at=received;
       gdk_rgba_parse(&picked->marker.color,"#ffcc44");
-      char *source_label=map_decode_source_name(picked->marker.source);
+      char *source_label=map_decode_source_name(picked->receiver_origin);
       picked->details = g_strdup_printf("%s (%s)\n%s\n"
                                 "Latitude %.5f, longitude %.5f\n"
                                 "%s\nFrequency: %s\nHeard: %s (%s)\nSource: %s\n\n%s",
@@ -9207,10 +10110,10 @@ static void decoded(const rr_event_message_t *event, void *unused) {
       return;
    }
    /* Full worker envelopes remain opt-in; the map feed stores only text. */
-   rr_map_decode_add(&map_view.store, d->source, d->engine, d->frequency_hz, d->line, timestamp);
+   rr_map_decode_add_origin(&map_view.store, d->source, d->engine, d->frequency_hz, d->line, timestamp,d->receiver_origin,d->receiver_grid);
    gboolean located = FALSE;
    if (!g_ascii_strcasecmp(d->engine, "aprs")) {
-      located = rr_map_aprs_position_add(&map_view.store, d->source, d->frequency_hz, plain, timestamp);
+      located = rr_map_aprs_position_add_origin(&map_view.store, d->source, d->frequency_hz, plain, timestamp,d->receiver_origin,d->receiver_grid);
       if(located) {
          rr_map_aprs_position_t position={0};
          if(rr_map_aprs_position_parse(plain,&position))
@@ -9228,7 +10131,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
          if (strlen(tokens[i]) < 4 || !rr_map_decode_grid_token(d->engine,tokens[i], &bounds) || !valid_call(tokens[i - 1])) {
             continue;
          }
-         located = rr_map_spot_add(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp);
+         located = rr_map_spot_add_origin(&map_view.store, d->source, d->engine, tokens[i - 1], tokens[i], d->frequency_hz, plain, timestamp,d->receiver_origin,d->receiver_grid);
          if(located) map_saved_marker_heard(tokens[i-1],tokens[i],timestamp);
          if (located && has_snr) {
             rr_map_spot_set_latest_snr(&map_view.store, snr);
@@ -9237,7 +10140,7 @@ static void decoded(const rr_event_message_t *event, void *unused) {
       }
       g_strfreev(tokens);
    }
-   rr_map_observation_add(&map_view.store, d->source, d->engine, d->frequency_hz, plain, timestamp, located, has_snr ? &snr : NULL);
+   rr_map_observation_add_origin(&map_view.store, d->source, d->engine, d->frequency_hz, plain, timestamp, located, has_snr ? &snr : NULL,d->receiver_origin,d->receiver_grid);
    /* Last heard is tied to the callsign appearing in a complete decode,
     * not to whether that decode carried a valid geographical locator. */
    map_saved_markers_heard_in_text(plain,timestamp,d->frequency_hz);
@@ -9359,6 +10262,12 @@ static void map_follow_clicked(GtkButton *button,gpointer data) {
 static gboolean map_follow_refresh(gpointer data) {
    MapView *v=data;
    if(!v->follow_combo)return G_SOURCE_CONTINUE;
+   /* Rebuilding a GtkComboBoxText while its popup is open can swallow
+    * pointer releases and make the server/receiver picker impossible to
+    * dismiss. Keep its model stable until the user has closed it. */
+   gboolean popup_shown=FALSE;
+   g_object_get(G_OBJECT(v->follow_combo),"popup-shown",&popup_shown,NULL);
+   if(popup_shown)return G_SOURCE_CONTINUE;
    GString *available=g_string_new("");
    for(guint i=0;i<v->rig_locator_count;i++) {
       const rrclient_locator_snapshot_t *r=&v->rig_locators[i];
@@ -10178,6 +11087,13 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
       (void)map_eonet_refresh(NULL);
    if(id==MAP_POTA && !previous && map_view.layer_visible[id])
       (void)map_pota_refresh(NULL);
+   if((id==MAP_IONO_MUF_MARKERS || id==MAP_IONO_FOF2_MARKERS ||
+       id==MAP_IONO_MUF_COVERAGE || id==MAP_IONO_FOF2_COVERAGE) &&
+      !previous && map_view.layer_visible[id])
+      (void)map_iono_refresh(NULL);
+   if((id==MAP_IONO_MUF_MODEL || id==MAP_IONO_FOF2_MODEL) &&
+      !previous && map_view.layer_visible[id])
+      (void)map_iono_model_refresh(NULL);
    if(id==MAP_PSKREPORTER && !previous && map_view.layer_visible[id])
       (void)map_psk_refresh(NULL);
    if(id==MAP_SATELLITES && !previous && map_view.layer_visible[id]) {
@@ -10595,14 +11511,14 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
    if(!v->store.spots)return FALSE;
    sqlite3_stmt *q=NULL;
    if(sqlite3_prepare_v2(v->store.spots,
-      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source "
+      "SELECT callsign,grid,lat,lon,mode,message,received_at,frequency_hz,source,receiver_origin,receiver_grid "
       "FROM spots ORDER BY received_at DESC LIMIT 700",
       -1,&q,NULL)!=SQLITE_OK)return FALSE;
    gboolean found=FALSE;
    double closest=14.*14.;
    char *summary=NULL;
    double selected_lat=0.,selected_lon=0.;
-   char selected_source[128]={0};
+   char selected_source[16]={0};
    while(sqlite3_step(q)==SQLITE_ROW) {
       const char *call=(const char *)sqlite3_column_text(q,0);
       const char *grid=(const char *)sqlite3_column_text(q,1);
@@ -10626,7 +11542,7 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       closest=dist;
       selected_lat=sqlite3_column_double(q,2);
       selected_lon=sqlite3_column_double(q,3);
-      const char *rx_source=(const char *)sqlite3_column_text(q,8);
+      const char *rx_source=(const char *)sqlite3_column_text(q,10);
       g_strlcpy(selected_source,rx_source?rx_source:"",
                 sizeof(selected_source));
       gint64 hz=sqlite3_column_int64(q,7);
@@ -10647,7 +11563,7 @@ static gboolean map_marker_summary_tooltip(GtkWidget *widget,gint px,gint py,
       /* Resolve the nearest displayed station's call from its summary
        * header, never from potentially unrelated decoder text. */
       const char *end=strchr(summary,' ');
-      gchar *positioned=map_marker_details_with_receiver(v,summary,
+      gchar *positioned=map_captured_receiver_details(v,summary,
                                      selected_lat,selected_lon,selected_source);
       if(end && end>summary && end-summary<=24) {
          gchar *call=g_strndup(summary,(gsize)(end-summary));
@@ -10714,10 +11630,32 @@ static gboolean map_layer_rebuild_idle(gpointer unused) {
    if(map_view.layer_list)map_layers_rebuild(&map_view);
    return G_SOURCE_REMOVE;
 }
+/* Insert relative to a stable target ID, not the filtered row index.
+ * Calculate the destination after removing the source. */
+static gboolean map_layer_move(MapView *v,guint source,guint target,gboolean after) {
+   if(source==target || source>=MAP_LAYER_COUNT || target>=MAP_LAYER_COUNT)
+      return FALSE;
+   guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
+   for(guint i=0;i<MAP_LAYER_COUNT;i++) {
+      if(v->layer_order[i]==source)from=i;
+      if(v->layer_order[i]==target)to=i;
+   }
+   if(from>=MAP_LAYER_COUNT || to>=MAP_LAYER_COUNT)return FALSE;
+   guint dest=to-(from<to?1u:0u)+(after?1u:0u);
+   if(dest==from)return FALSE;
+   if(from<dest)
+      memmove(&v->layer_order[from],&v->layer_order[from+1],
+              (dest-from)*sizeof(guint));
+   else
+      memmove(&v->layer_order[dest+1],&v->layer_order[dest],
+              (from-dest)*sizeof(guint));
+   v->layer_order[dest]=source;
+   return TRUE;
+}
 static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
                                     gint x,gint y,GtkSelectionData *data,
                                     guint info,guint time_,gpointer user) {
-   (void)widget;(void)x;(void)y;(void)info;
+   (void)x;(void)info;
    gboolean success=FALSE;
    if(gtk_selection_data_get_length(data)==sizeof(guint) &&
       gtk_selection_data_get_format(data)==8) {
@@ -10739,23 +11677,10 @@ static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
             map_layer_hidden_save(&map_view);
             success=TRUE;
          }
-         if(target<MAP_LAYER_COUNT && source!=target) {
-            guint from=MAP_LAYER_COUNT,to=MAP_LAYER_COUNT;
-            for(guint i=0;i<MAP_LAYER_COUNT;i++) {
-               if(map_view.layer_order[i]==source)from=i;
-               if(map_view.layer_order[i]==target)to=i;
-            }
-            if(from<MAP_LAYER_COUNT && to<MAP_LAYER_COUNT) {
-               if(from<to)
-                  memmove(&map_view.layer_order[from],&map_view.layer_order[from+1],
-                          (to-from)*sizeof(guint));
-               else
-                  memmove(&map_view.layer_order[to+1],&map_view.layer_order[to],
-                          (from-to)*sizeof(guint));
-               map_view.layer_order[to]=source;
-               success=TRUE;
-            }
-         }
+         if(target<MAP_LAYER_COUNT &&
+            map_layer_move(&map_view,source,target,
+                           y>=gtk_widget_get_allocated_height(widget)/2))
+            success=TRUE;
          if(success) {
             map_layers_apply(&map_view);
             g_idle_add(map_layer_rebuild_idle,NULL);
@@ -10997,6 +11922,32 @@ static void map_layer_hide_activate(GtkMenuItem *item,gpointer user) {
    map_layers_apply(&map_view);
    map_layers_rebuild(&map_view);
 }
+/* Keyboard/context-menu alternative to dragging. Skip the other section
+ * and non-geographic feeds, but keep their saved order intact. */
+static guint map_layer_neighbor(MapView *v,guint id,gint direction) {
+   gint position=-1;
+   for(guint i=0;i<MAP_LAYER_COUNT;i++)
+      if(v->layer_order[i]==id) { position=(gint)i; break; }
+   if(position<0)return MAP_LAYER_COUNT;
+   for(gint i=position+direction;i>=0 && i<(gint)MAP_LAYER_COUNT;i+=direction) {
+      guint candidate=v->layer_order[i];
+      if(candidate<MAP_LAYER_COUNT && map_layer_is_geographic(candidate) &&
+         v->layer_hidden[candidate]==v->layer_hidden[id])
+         return candidate;
+   }
+   return MAP_LAYER_COUNT;
+}
+static void map_layer_move_activate(GtkMenuItem *item,gpointer user) {
+   guint id=GPOINTER_TO_UINT(user);
+   if(id>=MAP_LAYER_COUNT)return;
+   gint direction=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item),"layer-direction"));
+   if(direction!=1 && direction!=-1)return;
+   guint target=map_layer_neighbor(&map_view,id,direction);
+   if(target<MAP_LAYER_COUNT && map_layer_move(&map_view,id,target,direction>0)) {
+      map_layers_apply(&map_view);
+      g_idle_add(map_layer_rebuild_idle,NULL);
+   }
+}
 static gboolean map_layer_row_context(GtkWidget *row,GdkEventButton *event,
                                       gpointer user) {
    (void)row;
@@ -11008,6 +11959,14 @@ static gboolean map_layer_row_context(GtkWidget *row,GdkEventButton *event,
       map_view.layer_hidden[id]?"Show in list":"Hide");
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
    g_signal_connect(item,"activate",G_CALLBACK(map_layer_hide_activate),GUINT_TO_POINTER(id));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   for(gint direction=-1;direction<=1;direction+=2) {
+      GtkWidget *move=gtk_menu_item_new_with_label(direction<0?"Move up":"Move down");
+      gtk_widget_set_sensitive(move,map_layer_neighbor(&map_view,id,direction)<MAP_LAYER_COUNT);
+      g_object_set_data(G_OBJECT(move),"layer-direction",GINT_TO_POINTER(direction));
+      g_signal_connect(move,"activate",G_CALLBACK(map_layer_move_activate),GUINT_TO_POINTER(id));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),move);
+   }
    g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
@@ -11025,7 +11984,15 @@ static void map_hidden_layers_expanded(GObject *object,GParamSpec *spec,
 }
 static void map_layer_find_changed(GtkEditable *entry,gpointer user) {
    (void)entry;
-   map_layers_rebuild(user);
+   MapView *v=user;
+   map_layers_rebuild(v);
+   /* A rebuilt list must not retain the old scroll offset when its
+    * content changes size (for example after filtering). */
+   if(GTK_IS_SCROLLED_WINDOW(v->layers_scroll)) {
+      GtkAdjustment *adjust=gtk_scrolled_window_get_vadjustment(
+         GTK_SCROLLED_WINDOW(v->layers_scroll));
+      gtk_adjustment_set_value(adjust,gtk_adjustment_get_lower(adjust));
+   }
 }
 static void map_layers_rebuild(MapView *v) {
    if(!v->layer_list)return;
@@ -11033,6 +12000,7 @@ static void map_layers_rebuild(MapView *v) {
    v->metar_status=NULL;
    v->iss_status=NULL;
    v->tle_status=NULL;
+   v->satnogs_status=NULL;
    v->satellite_search=NULL;
    v->satellite_pass_status=NULL;
    v->satellite_alert_rows=NULL;
@@ -11081,14 +12049,21 @@ static void map_layers_rebuild(MapView *v) {
       }
    for(guint position=0;position<MAP_LAYER_COUNT;position++) {
       const guint id=v->layer_order[position];
-      if(id==MAP_KP || id==MAP_XRAY || v->layer_hidden[id]!=(pass==1))continue;
+      /* Corrupt/old saved layout IDs must never index the layer arrays. */
+      if(id>=MAP_LAYER_COUNT || id==MAP_KP || id==MAP_XRAY ||
+         v->layer_hidden[id]!=(pass==1))continue;
       gchar *folded=g_utf8_casefold(map_layer_names[id],-1);
       gboolean found=!needle || !*needle || strstr(folded,needle)!=NULL;
       g_free(folded);
       if(!found)continue;
+      /* GtkBox has no event window. Give each row a real DnD target
+       * while keeping its checkbox, expander and slider interactive. */
+      GtkWidget *row=gtk_event_box_new();
+      gtk_event_box_set_visible_window(GTK_EVENT_BOX(row),FALSE);
       GtkWidget *group=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
-      gtk_widget_add_events(group,GDK_BUTTON_PRESS_MASK);
-      g_signal_connect(group,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
+      gtk_container_add(GTK_CONTAINER(row),group);
+      gtk_widget_add_events(row,GDK_BUTTON_PRESS_MASK);
+      g_signal_connect(row,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
       const char *required=map_layer_api_credential(id);
       const gboolean has_key=map_layer_has_key(id);
@@ -11104,6 +12079,12 @@ static void map_layers_rebuild(MapView *v) {
          g_strdup(map_layer_names[id]);
       GtkWidget *check=gtk_check_button_new_with_label(checkbox_label);
       g_free(checkbox_label);
+      GtkWidget *check_label=gtk_bin_get_child(GTK_BIN(check));
+      if(GTK_IS_LABEL(check_label)) {
+         gtk_label_set_line_wrap(GTK_LABEL(check_label),TRUE);
+         gtk_label_set_line_wrap_mode(GTK_LABEL(check_label),PANGO_WRAP_WORD_CHAR);
+         gtk_label_set_xalign(GTK_LABEL(check_label),0.);
+      }
       gtk_widget_set_hexpand(check,TRUE);
       gtk_widget_set_halign(check,GTK_ALIGN_FILL);
       if(!can_enable)v->layer_visible[id]=FALSE;
@@ -11134,7 +12115,10 @@ static void map_layers_rebuild(MapView *v) {
       }
       GtkWidget *grip=gtk_event_box_new();
       GtkWidget *drag_label=gtk_label_new("⠿");
-      gtk_widget_set_tooltip_text(grip,"Drag to reorder, or across the Hidden Layers divider to turn off/on");
+      gtk_widget_set_size_request(grip,30,26);
+      gtk_widget_add_events(grip,GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK|GDK_POINTER_MOTION_MASK);
+      gtk_widget_set_tooltip_text(grip,"Drag to the upper/lower half of another row to move before/after it; drag across Hidden Layers to hide/show");
+      g_signal_connect(grip,"button-press-event",G_CALLBACK(map_layer_row_context),GUINT_TO_POINTER(id));
       gtk_container_add(GTK_CONTAINER(grip),drag_label);
       gtk_drag_source_set(grip,GDK_BUTTON1_MASK,
          map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
@@ -11142,12 +12126,26 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(grip,"drag-data-get",
          G_CALLBACK(map_layer_drag_data_get),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),grip,FALSE,FALSE,3);
-      gtk_drag_dest_set(group,GTK_DEST_DEFAULT_ALL,
+      /* The grip is a child event window; accept drops there as well
+       * as on the enclosing row, so handle-to-handle dragging works. */
+      gtk_drag_dest_set(row,GTK_DEST_DEFAULT_ALL,
          map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
          GDK_ACTION_MOVE);
-      g_signal_connect(group,"drag-data-received",
+      g_signal_connect(row,"drag-data-received",
+         G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(id));
+      gtk_drag_dest_set(grip,GTK_DEST_DEFAULT_ALL,
+         map_layer_drag_targets,G_N_ELEMENTS(map_layer_drag_targets),
+         GDK_ACTION_MOVE);
+      g_signal_connect(grip,"drag-data-received",
          G_CALLBACK(map_layer_drag_received),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(group),header,FALSE,FALSE,0);
+      /* Keep all layer toggles immediately browsable; provider details
+       * and per-layer controls are available on demand. */
+      GtkWidget *expander=gtk_expander_new("Options");
+      GtkWidget *details=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
+      gtk_container_add(GTK_CONTAINER(expander),details);
+      gtk_box_pack_start(GTK_BOX(group),expander,FALSE,FALSE,0);
+
 
       GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
       GtkWidget *opacity=gtk_label_new("Opacity");
@@ -11164,7 +12162,7 @@ static void map_layers_rebuild(MapView *v) {
       g_signal_connect(scale,"value-changed",
          G_CALLBACK(map_layer_opacity_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(controls),scale,TRUE,TRUE,0);
-      gtk_box_pack_start(GTK_BOX(group),controls,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(details),controls,FALSE,FALSE,0);
 
       if(map_layer_refresh_floor(id)) {
          GtkWidget *refresh_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
@@ -11182,7 +12180,7 @@ static void map_layers_rebuild(MapView *v) {
          g_signal_connect(refresh,"value-changed",
             G_CALLBACK(map_layer_refresh_changed),GUINT_TO_POINTER(id));
          gtk_box_pack_start(GTK_BOX(refresh_row),refresh,FALSE,FALSE,0);
-         gtk_box_pack_start(GTK_BOX(group),refresh_row,FALSE,FALSE,0);
+         gtk_box_pack_start(GTK_BOX(details),refresh_row,FALSE,FALSE,0);
       }
       rr_map_cache_meta_t cache_info={0};
       if(map_cache_metadata(v,id,&cache_info)) {
@@ -11192,19 +12190,19 @@ static void map_layers_rebuild(MapView *v) {
          gtk_label_set_line_wrap_mode(GTK_LABEL(provenance),PANGO_WRAP_WORD_CHAR);
          gtk_widget_set_tooltip_text(provenance,
             cache_info.url?cache_info.url:cache_info.source);
-         gtk_box_pack_start(GTK_BOX(group),provenance,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),provenance,FALSE,FALSE,1);
          v->cache_status[id]=provenance;
       }
       if(id==MAP_SATELLITES) {
          v->iss_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->iss_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->iss_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->iss_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->iss_status,FALSE,FALSE,1);
          map_iss_status_update(v);
          v->tle_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->tle_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->tle_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->tle_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->tle_status,FALSE,FALSE,1);
          map_tle_status_update(v);
          GtkWidget *entry=gtk_entry_new();
          v->satellite_search=entry;
@@ -11219,21 +12217,21 @@ static void map_layers_rebuild(MapView *v) {
          g_signal_connect(entry,"activate",
                           G_CALLBACK(map_satellite_search_enter),v);
          map_satellite_picker_populate(v);
-         gtk_box_pack_start(GTK_BOX(group),entry,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),entry,FALSE,FALSE,1);
          GtkWidget *visible=gtk_button_new_with_label("Choose visible satellites…");
          gtk_widget_set_tooltip_text(visible,
             "Choose exactly which cached satellites appear on the map; "
             "the tracked satellite above is always shown.");
          g_signal_connect(visible,"clicked",
                           G_CALLBACK(map_sat_visible_choose),v);
-         gtk_box_pack_start(GTK_BOX(group),visible,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),visible,FALSE,FALSE,1);
          v->satnogs_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->satnogs_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->satnogs_status),TRUE);
          gtk_widget_set_tooltip_text(v->satnogs_status,
             "SatNOGS community transmitters. Active catalog status is not "
             "proof a satellite was recently heard.");
-         gtk_box_pack_start(GTK_BOX(group),v->satnogs_status,FALSE,FALSE,4);
+         gtk_box_pack_start(GTK_BOX(details),v->satnogs_status,FALSE,FALSE,4);
          map_satnogs_select(v);
          map_satnogs_status_update(v);
          GtkWidget *amsat_note=gtk_label_new(
@@ -11242,15 +12240,15 @@ static void map_layers_rebuild(MapView *v) {
             "not a confirmed inactive satellite. Source: status.amsat.org (CC BY 4.0).");
          gtk_label_set_xalign(GTK_LABEL(amsat_note),0.);
          gtk_label_set_line_wrap(GTK_LABEL(amsat_note),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),amsat_note,FALSE,FALSE,3);
+         gtk_box_pack_start(GTK_BOX(details),amsat_note,FALSE,FALSE,3);
          v->satellite_pass_status=gtk_label_new(NULL);
          gtk_label_set_line_wrap(GTK_LABEL(v->satellite_pass_status),TRUE);
          gtk_label_set_xalign(GTK_LABEL(v->satellite_pass_status),0.);
-         gtk_box_pack_start(GTK_BOX(group),v->satellite_pass_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->satellite_pass_status,FALSE,FALSE,1);
          map_sgp4_pass_refresh(v);
          GtkWidget *alert_header=gtk_label_new("Pass alerts for selected satellites");
          gtk_label_set_xalign(GTK_LABEL(alert_header),0.);
-         gtk_box_pack_start(GTK_BOX(group),alert_header,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),alert_header,FALSE,FALSE,1);
          GtkWidget *alert_controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
          GtkWidget *lead=gtk_combo_box_text_new();
          v->satellite_lead=lead;
@@ -11276,42 +12274,42 @@ static void map_layers_rebuild(MapView *v) {
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(elevation),"10");
          gtk_widget_set_tooltip_text(elevation,"Ignore passes with a lower peak elevation");
          gtk_box_pack_start(GTK_BOX(alert_controls),elevation,TRUE,TRUE,0);
-         gtk_box_pack_start(GTK_BOX(group),alert_controls,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),alert_controls,FALSE,FALSE,1);
          GtkWidget *add_alert=gtk_button_new_with_label("Alert for selected satellite");
          gtk_widget_set_tooltip_text(add_alert,
             "Save a notification for the current NORAD satellite and station");
          g_signal_connect(add_alert,"clicked",G_CALLBACK(map_sat_alert_add),v);
-         gtk_box_pack_start(GTK_BOX(group),add_alert,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),add_alert,FALSE,FALSE,1);
          v->satellite_alert_rows=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
-         gtk_box_pack_start(GTK_BOX(group),v->satellite_alert_rows,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->satellite_alert_rows,FALSE,FALSE,1);
          map_sat_alerts_rebuild(v);
       }
       if(id==MAP_NWS_ALERTS) {
          v->alerts_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->alerts_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->alerts_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->alerts_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->alerts_status,FALSE,FALSE,1);
          map_alerts_status_update(v);
       }
       if(id==MAP_USGS_QUAKES) {
          v->quakes_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->quakes_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->quakes_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->quakes_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->quakes_status,FALSE,FALSE,1);
          map_quakes_status_update(v);
       }
       if(id==MAP_SEA_TEMP_POINTS) {
          v->sea_points_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->sea_points_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->sea_points_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->sea_points_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->sea_points_status,FALSE,FALSE,1);
          map_sea_points_status_update(v);
       }
       if(id==MAP_METAR_OBS) {
          v->metar_status=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->metar_status),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->metar_status),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->metar_status,FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->metar_status,FALSE,FALSE,1);
          map_metar_status_update(v);
       }
       if(id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_GLOBAL_IR ||
@@ -11321,10 +12319,10 @@ static void map_layers_rebuild(MapView *v) {
          v->wms_status[which]=gtk_label_new(NULL);
          gtk_label_set_xalign(GTK_LABEL(v->wms_status[which]),0.);
          gtk_label_set_line_wrap(GTK_LABEL(v->wms_status[which]),TRUE);
-         gtk_box_pack_start(GTK_BOX(group),v->wms_status[which],FALSE,FALSE,1);
+         gtk_box_pack_start(GTK_BOX(details),v->wms_status[which],FALSE,FALSE,1);
          map_wms_status_update(v,which);
       }
-      gtk_box_pack_start(GTK_BOX(destination),group,FALSE,FALSE,3);
+      gtk_box_pack_start(GTK_BOX(destination),row,FALSE,FALSE,3);
       gtk_box_pack_start(GTK_BOX(destination),
          gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,0);
    }
@@ -11411,6 +12409,12 @@ void rr_gtk_map_init(void) {
    v->alerts_refresh=g_timeout_add_seconds(60,map_alerts_refresh,NULL);
    (void)map_alerts_refresh(NULL);
    map_metar_load_cache();
+   map_iono_load_cache();
+   for(guint i=0;i<2;i++)map_iono_model_start(i,TRUE);
+   v->iono_model_timer=g_timeout_add_seconds(60,map_iono_model_refresh,NULL);
+   (void)map_iono_model_refresh(NULL);
+   v->iono_timer=g_timeout_add_seconds(60,map_iono_refresh,NULL);
+   (void)map_iono_refresh(NULL);
    v->metar_refresh=g_timeout_add_seconds(60,map_metar_refresh,NULL);
    (void)map_metar_refresh(NULL);
    for(guint group=0;group<MAP_SAT_GROUP_COUNT;group++) {
@@ -11582,7 +12586,9 @@ void rr_gtk_map_init(void) {
    map_receiver_request();
    v->locator_token = event_on_binary_domain_token(RRCLIENT_LOCATOR_SNAPSHOT_EVENT, map_locator_snapshot, NULL, "gtk");
    v->locator_tick = g_timeout_add_seconds(15, map_locator_request, NULL);
-   v->follow_tick = g_timeout_add_seconds(1,map_follow_refresh,v);
+   /* The directory may hold several thousand receivers: scanning every
+    * second makes input handling and popup dismissal sluggish. */
+   v->follow_tick = g_timeout_add_seconds(5,map_follow_refresh,v);
    v->aging_tick = g_timeout_add_seconds(60, age_redraw, NULL);
    map_station_reload(v);
 }
@@ -11899,10 +12905,18 @@ static void map_layers_sidebar_allocate(GtkWidget *widget,
 static void map_layers_sidebar_visible(MapView *v,gboolean visible) {
    v->layers_visible=visible;
    if(v->layers_window) {
+      gtk_widget_set_no_show_all(v->layers_window,!visible);
       if(visible) {
          gtk_widget_show(v->layers_window);
          v->layers_positioned=FALSE;
          if(v->layers_paned)gtk_widget_queue_resize(v->layers_paned);
+         /* Reopening is a fresh browse, not a continuation of the last
+          * long scroll down to the "planned" providers. */
+         if(GTK_IS_SCROLLED_WINDOW(v->layers_scroll)) {
+            GtkAdjustment *adjust=gtk_scrolled_window_get_vadjustment(
+               GTK_SCROLLED_WINDOW(v->layers_scroll));
+            gtk_adjustment_set_value(adjust,gtk_adjustment_get_lower(adjust));
+         }
       } else gtk_widget_hide(v->layers_window);
    }
    if(GTK_IS_TOGGLE_BUTTON(v->layers_toggle) &&
@@ -11929,7 +12943,8 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
       G_CALLBACK(map_layers_window_scroll),v);
    GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
    gtk_container_set_border_width(GTK_CONTAINER(panel),8);
-   gtk_container_add(GTK_CONTAINER(window),panel);
+   gtk_widget_set_vexpand(panel,TRUE);
+   gtk_box_pack_start(GTK_BOX(window),panel,TRUE,TRUE,0);
    GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
    GtkWidget *title=gtk_label_new(NULL);
    gtk_label_set_markup(GTK_LABEL(title),"<b>Layers &amp; overlays</b>");
@@ -11949,9 +12964,15 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    gtk_widget_set_tooltip_text(find,"Find layers in both sections; checkboxes toggle in place, drag across the divider to hide or restore");
    g_signal_connect(find,"changed",G_CALLBACK(map_layer_find_changed),v);
    gtk_box_pack_start(GTK_BOX(panel),find,FALSE,FALSE,0);
+   /* Reserve vertical space for browsing layers, not always-visible
+    * global sliders. Their values and callbacks are unchanged. */
+   GtkWidget *display=gtk_expander_new("Display options");
+   GtkWidget *display_options=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+   gtk_container_add(GTK_CONTAINER(display),display_options);
+   gtk_box_pack_start(GTK_BOX(panel),display,FALSE,FALSE,0);
    GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
    gtk_label_set_xalign(GTK_LABEL(line_label),0.);
-   gtk_box_pack_start(GTK_BOX(panel),line_label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),line_label,FALSE,FALSE,0);
    GtkWidget *line_slider=gtk_scale_new_with_range(
       GTK_ORIENTATION_HORIZONTAL,.25,16.,.25);
    gtk_scale_set_digits(GTK_SCALE(line_slider),2);
@@ -11963,10 +12984,10 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
       "Line width in logical map units for locally heard paths and APRS trails.");
    g_signal_connect(line_slider,"value-changed",
       G_CALLBACK(map_spot_line_width_changed),v);
-   gtk_box_pack_start(GTK_BOX(panel),line_slider,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),line_slider,FALSE,FALSE,0);
    GtkWidget *marker_label=gtk_label_new("Marker scale");
    gtk_label_set_xalign(GTK_LABEL(marker_label),0.);
-   gtk_box_pack_start(GTK_BOX(panel),marker_label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),marker_label,FALSE,FALSE,0);
    GtkWidget *marker_slider=gtk_scale_new_with_range(
       GTK_ORIENTATION_HORIZONTAL,15,200,5);
    gtk_scale_set_digits(GTK_SCALE(marker_slider),0);
@@ -11978,11 +12999,14 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
       "Scale decoder, APRS, saved-marker and SDR receiver symbols (15–200%).");
    g_signal_connect(marker_slider,"value-changed",
       G_CALLBACK(map_marker_scale_changed),v);
-   gtk_box_pack_start(GTK_BOX(panel),marker_slider,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),marker_slider,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(panel),
       gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,4);
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
    v->layers_scroll=scroll;
+   gtk_widget_set_vexpand(scroll,TRUE);
+   gtk_widget_set_valign(scroll,GTK_ALIGN_FILL);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll),120);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
       GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll),TRUE);
@@ -11993,6 +13017,12 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    gtk_box_pack_start(GTK_BOX(panel),scroll,TRUE,TRUE,0);
    map_layers_rebuild(v);
    gtk_widget_show_all(window);
+   /* A previously scrolled sidebar can retain a near-bottom adjustment
+    * through reconstruction, making only the final Planned section visible.
+    * Open it from the first actual layer every time. */
+   GtkAdjustment *adjust=gtk_scrolled_window_get_vadjustment(
+      GTK_SCROLLED_WINDOW(scroll));
+   gtk_adjustment_set_value(adjust,gtk_adjustment_get_lower(adjust));
    return window;
 }
 static gboolean map_settings_button_press(GtkWidget *button,GdkEventButton *event,
@@ -12337,6 +13367,7 @@ void rr_gtk_map_show(void) {
                     G_CALLBACK(map_listening_marker_context),NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_weather_icons_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_metar_context), NULL);
+   g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_iono_marker_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_sea_points_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_quakes_context), NULL);
    g_signal_connect(v->canvas, "button-press-event", G_CALLBACK(map_eonet_context), NULL);
@@ -12510,6 +13541,7 @@ void rr_gtk_map_show(void) {
    gtk_widget_hide(label);
    gtk_widget_show_all(v->page);
    if(!v->layers_visible) {
+      gtk_widget_set_no_show_all(v->layers_window,TRUE);
       gtk_widget_hide(v->layers_window);
    }
    if (!v->decodes_visible) {
@@ -12523,6 +13555,21 @@ void rr_gtk_map_shutdown(void) {
    MapView *v = &map_view;
    v->alerts_stopping=TRUE;
    v->metar_stopping=TRUE;
+   v->iono_stopping=TRUE;
+   v->iono_model_stopping=TRUE;
+   if(v->iono_model_timer) {
+      g_source_remove(v->iono_model_timer);v->iono_model_timer=0;
+   }
+   for(guint i=0;i<2;i++) {
+      rr_map_iono_model_free(v->iono_model[i]);
+      v->iono_model[i]=NULL;
+   }
+   if(v->iono_timer){g_source_remove(v->iono_timer);v->iono_timer=0;}
+   rr_iono_snapshot_free(v->iono_snapshot);v->iono_snapshot=NULL;
+   for(guint i=0;i<2;i++) {
+      if(v->iono_tiles[i])g_array_unref(v->iono_tiles[i]);
+      v->iono_tiles[i]=NULL;
+   }
    v->sea_points_stopping=TRUE;
    if(v->sea_points_tick){g_source_remove(v->sea_points_tick);v->sea_points_tick=0;}
    if(v->sea_points){g_array_unref(v->sea_points);v->sea_points=NULL;}

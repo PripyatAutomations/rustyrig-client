@@ -84,9 +84,11 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM raw_decodes") == 0);
    /* All decoded text appears in a bounded recent map feed by default,
     * without enabling optional full worker-output retention. */
-   assert(rr_map_observation_add(&map, "rx0", "ft8", 14074000, "CQ K1ABC FN31", 1733000000, true, NULL));
+   assert(rr_map_observation_add_origin(&map, "rx0", "ft8", 14074000, "CQ K1ABC FN31", 1733000000, true, NULL,"room:site/#rig1","EM98"));
+   assert(count(map.spots,"SELECT count(*) FROM observations WHERE receiver_origin='room:site/#rig1' AND receiver_grid='EM98'")==1);
    double measured_snr = -12.5;
-   assert(rr_map_observation_add(&map, "rx0", "ft8", 14074000, "K1ABC W1XYZ -12", 1733000001, false, &measured_snr));
+   assert(rr_map_observation_add_origin(&map, "rx0", "ft8", 14074000, "K1ABC W1XYZ -12", 1733000001, false, &measured_snr,"room:site/#rig1","INVALID"));
+   assert(count(map.spots,"SELECT count(*) FROM observations WHERE receiver_grid=''")==1);
    assert(count(map.spots, "SELECT count(*) FROM observations") == 2);
    assert(count(map.spots, "SELECT count(*) FROM observations WHERE is_cq=1") == 1);
    assert(count(map.spots, "SELECT count(*) FROM observations WHERE is_cq=0") == 1);
@@ -101,15 +103,18 @@ int main(int argc, char **argv) {
                            "WHERE is_cq=0 AND located=0") == 1);
    assert(rr_map_set_log_all_decodes(&map, true));
    assert(rr_map_log_all_decodes(&map));
-   assert(rr_map_decode_add(&map, "test", "ft8", 14074000, "CQ K1ABC FN31", 1733000000));
-   assert(count(map.spots, "SELECT count(*) FROM raw_decodes") == 1);
+   assert(rr_map_decode_add_origin(&map, "test", "ft8", 14074000, "CQ K1ABC FN31", 1733000000,"room:site/#rig1","EM98"));
+   assert(count(map.spots, "SELECT count(*) FROM raw_decodes WHERE receiver_origin='room:site/#rig1' AND receiver_grid='EM98'") == 1);
    assert(rr_map_set_log_all_decodes(&map, false));
    assert(rr_map_spot_add(&map, "server/ttyMODEM0", "ft8", "K1ABC", "FN31", 14074000, "CQ K1ABC FN31", 1733000000));
    assert(rr_map_spot_set_latest_snr(&map, -12.5));
    assert(count(map.spots, "SELECT count(*) FROM spots WHERE snr=-12.5") == 1);
    assert(!rr_map_spot_add(&map, "server", "ft8", "K1ABC", "NOT-A-GRID", 0, "", 1733000000));
-   assert(rr_map_spot_add(&map, "server/ttyMODEM0", "ft8", "W1XYZ", "FN31", 14074000, "K1ABC W1XYZ FN31", 1733000030));
-   assert(rr_map_aprs_position_add(&map, "rtl0", 144390000, "N0CALL-9>APRS,WIDE1-1:!4903.50N/07201.75W-Test", 1733000040));
+   assert(rr_map_spot_add_origin(&map, "server/ttyMODEM0", "ft8", "W1XYZ", "FN31", 14074000, "K1ABC W1XYZ FN31", 1733000030,"room:site/#rig1","EM98"));
+   assert(count(map.spots,"SELECT count(*) FROM spots WHERE receiver_origin='room:site/#rig1' AND source='server/ttyMODEM0'")==1);
+   assert(count(map.spots,"SELECT count(*) FROM spots WHERE receiver_origin=''")==1);
+   assert(rr_map_aprs_position_add_origin(&map, "rtl0", 144390000, "N0CALL-9>APRS,WIDE1-1:!4903.50N/07201.75W-Test", 1733000040,"url:http://receiver.example:8073","FN20"));
+   assert(count(map.spots,"SELECT count(*) FROM spots WHERE receiver_origin='url:http://receiver.example:8073'")==1);
    assert(!rr_map_aprs_position_add(&map, "rtl0", 144390000, "N0CALL-9>APRS:>Status-only", 1733000040));
    assert(count(map.spots, "SELECT count(*) FROM spots WHERE mode='aprs' AND grid=''") == 1);
    sqlite3_stmt *aprs_q = NULL;
@@ -159,8 +164,8 @@ int main(int argc, char **argv) {
    rr_map_store_close(&map);
    /* A separate spots DB survives close/reopen, including protected records. */
    assert(rr_map_store_open(&map, argv[1]));
-   assert(rr_map_spot_add(&map, "restored", "ft8", "K3SAVE", "FN31",
-                          14074000, "CQ K3SAVE FN31", 1733000400));
+   assert(rr_map_spot_add_origin(&map, "restored", "ft8", "K3SAVE", "FN31",
+                          14074000, "CQ K3SAVE FN31", 1733000400,"room:site/#rig2","EN90"));
    assert(rr_map_observation_add(&map, "restored", "ft8", 14074000,
                                   "CQ K3SAVE FN31", 1733000400, true, NULL));
    assert(rr_map_callsign_note_set(&map, "k3save", "Worked portable; great signal"));
@@ -179,6 +184,7 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM spots") == 1);
    assert(count(map.spots, "SELECT count(*) FROM observations") == 1);
    assert(count(map.spots, "SELECT count(*) FROM qso_history") == 1);
+   assert(count(map.spots,"SELECT count(*) FROM spots WHERE receiver_origin='room:site/#rig2' AND receiver_grid='EN90' AND source='restored'")==1);
    char *memo = rr_map_callsign_note_get(&map, "K3SAVE");
    assert(memo && !strcmp(memo, "Worked portable; great signal"));
    g_free(memo);

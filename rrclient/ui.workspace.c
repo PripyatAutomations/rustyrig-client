@@ -1055,14 +1055,45 @@ static uint32_t patch_boolean_light(const char *id, int pin) {
    return !valid ? 0x777777 : high ? 0x55ee66 : 0xff5555;
 }
 static unsigned patch_slot(const char *id, const char *pattern, unsigned max);
+/* Read the same immutable graph snapshot as GTK. Unknown counters are
+ * distinct from a known zero, and frame counts are not sample counts. */
+static const char *patch_missing_provider(const rr_ag_view_node_t *n) {
+   if (!n || n->health != RR_AG_FAILED) return NULL;
+   unsigned slot = patch_slot(n->id, "proc.utility.%u%n", RR_AUDIO_UTILITY_MAX);
+   rr_audio_utility_info_t info;
+   return slot && rr_audio_utility_get(slot, &info) ?
+      rr_audio_utility_module_type(info.kind) : NULL;
+}
+static void patch_pcm_summary(const rr_ag_view_node_t *n, char *out, size_t size) {
+   char in[32] = "-", output[32] = "-";
+   if (!n) {
+      g_strlcpy(out, "No block selected", size);
+      return;
+   }
+   if (n->pcm_input_frames_known)
+      g_snprintf(in, sizeof(in), "%" G_GUINT64_FORMAT, (guint64)n->pcm_input_frames);
+   if (n->pcm_output_frames_known)
+      g_snprintf(output, sizeof(output), "%" G_GUINT64_FORMAT, (guint64)n->pcm_output_frames);
+   char rate[32] = "-", queue[32] = "-", drops[32] = "-", starve[32] = "-";
+   if (n->rate_hz)
+      g_snprintf(rate, sizeof(rate), "%u Hz", n->rate_hz);
+   if (n->pcm_telemetry_valid) {
+      g_snprintf(queue, sizeof(queue), "%u ms", n->queued_ms);
+      g_snprintf(drops, sizeof(drops), "%" G_GUINT64_FORMAT, (guint64)n->dropped_frames);
+      g_snprintf(starve, sizeof(starve), "%" G_GUINT64_FORMAT, (guint64)n->starvation_events);
+   }
+   g_snprintf(out, size, "PCM frames IN %s OUT %s | %s | queue %s | drops %s | starve %s",
+              in, output, rate, queue, drops, starve);
+}
+
 static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
    (void)w;
    (void)unused;
-   if (rows < 8 || cols < 24) {
+   if (rows < 9 || cols < 24) {
       return;
    }
    patch_cols = cols - 1;
-   patch_rows = rows - 5;
+   patch_rows = rows - 6;
    rrui_canvas_t *c = rrui_canvas_new(patch_cols, rows - 1);
    if (!c) {
       return;
@@ -1419,10 +1450,17 @@ static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
    }
    rrui_canvas_text(c, 0, patch_rows + 1, patch_cols,
                     route_count ? route_line : "No graph connections for selected block.", 0xc2d1da);
-   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols,
+   char telemetry[240];
+   const char *provider = patch_missing_provider(inspected);
+   if (provider)
+      g_snprintf(telemetry, sizeof(telemetry), "MISSING: %s | u: rescan modules", provider);
+   else
+      patch_pcm_summary(inspected, telemetry, sizeof(telemetry));
+   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, telemetry, provider ? 0xf06060 : 0xc2d1da);
+   rrui_canvas_text(c, 0, patch_rows + 3, patch_cols,
                     *patch_message ? patch_message : "Arrows block | Tab pin | Enter wire | / find block | Esc cancel | a auto | t list",
                     *patch_message ? 0xc2d1da : UINT32_MAX);
-   rrui_canvas_text(c, 0, patch_rows + 3, patch_cols, "N Add | P Properties | Ctrl+A all | Shift add / Ctrl toggle | Drag group | Shift+wheel pan", UINT32_MAX);
+   rrui_canvas_text(c, 0, patch_rows + 4, patch_cols, "N Add | P Properties | Ctrl+A all | Shift add / Ctrl toggle | Drag group | Shift+wheel pan", UINT32_MAX);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
 }
@@ -3054,6 +3092,12 @@ static bool patch_key(tui_window_t *w, unsigned key, unsigned mods, void *unused
       patch_toggle_list();
       return true;
    }
+   if (key == 'u' && !mods) {
+      patch_notice(rr_audio_utility_plugins_reload() ?
+         "Native module rescan queued; reload waits for TX release." :
+         "Native module reload unavailable; saved graph retained.");
+      return true;
+   }
    if (key == 'a') {
       patch_layout(true);
       patch_x = patch_y = 0;
@@ -3364,6 +3408,10 @@ static void routing_result(const rr_event_message_t *m, void *unused) {
          }
       }
    }
+   /* A counter-only update must not move the operator's selection to
+    * another block. Copy the stable identity before clearing list storage. */
+   char *selected_node = g_strdup(rrui_form_value(routing_view, "nodes"));
+   size_t selected_row = SIZE_MAX, node_rows = 0;
    route_snapshot = *q;
    route_ready = true;
    patch_serial_refresh();
@@ -3376,11 +3424,24 @@ static void routing_result(const rr_event_message_t *m, void *unused) {
       const rr_ag_view_node_t *n = &q->nodes[i];
       const char *types[] = {"Source", "Processor", "Mixer", "Sink"};
       const char *health[] = {"Stopped", "Starting", "Healthy", "Failed"};
-      char *label = g_strdup_printf("%s [%s] %u Hz %s%s", n->id, n->type <= RR_AG_SINK ? types[n->type] : "?", n->rate_hz,
-                                    n->health <= RR_AG_FAILED ? health[n->health] : "?", n->read_only ? " (RO)" : "");
-      rrui_form_list_append(routing_view, "nodes", n->id, label);
+      char telemetry[240];
+      const char *provider = patch_missing_provider(n);
+      if (provider)
+         g_snprintf(telemetry, sizeof(telemetry), "%s", provider);
+      else
+         patch_pcm_summary(n, telemetry, sizeof(telemetry));
+      char *label = g_strdup_printf("%s [%s] %s%s | %s", n->id, n->type <= RR_AG_SINK ? types[n->type] : "?",
+                                    provider ? "MISSING" : n->health <= RR_AG_FAILED ? health[n->health] : "?", n->read_only ? " (RO)" : "", telemetry);
+      if (rrui_form_list_append(routing_view, "nodes", n->id, label)) {
+         if (selected_node && !strcmp(selected_node, n->id))
+            selected_row = node_rows;
+         node_rows++;
+      }
       g_free(label);
    }
+   if (selected_row != SIZE_MAX)
+      rrui_form_select(routing_view, view_field(routing_view, "nodes"), selected_row);
+   g_free(selected_node);
    for (unsigned i = 0; i < q->link_count; i++) {
       const rr_ag_view_link_t *l = &q->links[i];
       if (l->src >= q->node_count || l->dst >= q->node_count) {
@@ -4666,12 +4727,15 @@ typedef struct {
    char *profile, *request;
    GPtrArray *rows, *pending;
    gint64 requested;
+   int displayed_state;
+   bool displayed_authenticated;
+   bool snapshot_ready;
 } explorer_branch_t;
 static void sdr_project(void);
 static GPtrArray *explorer_branches;
 static rrui_tree_t *explorer_tree;
 static GHashTable *explorer_resources;
-static rr_event_token_t explorer_tokens[4];
+static rr_event_token_t explorer_tokens[6];
 static unsigned explorer_top;
 static gint64 explorer_refresh_at;
 static int explorer_view_rows;
@@ -4705,15 +4769,24 @@ static void explorer_project(void) {
    if (!explorer_tree) {
       return;
    }
+   char *selected = g_strdup(rrui_tree_selected(explorer_tree));
    rrui_tree_clear(explorer_tree);
    g_hash_table_remove_all(explorer_resources);
    for (unsigned i = 0; i < explorer_branches->len; i++) {
       explorer_branch_t *b = g_ptr_array_index(explorer_branches, i);
       char *root = g_strdup_printf("profile:%s", b->profile);
       int state = rrclient_connection_state(b->profile);
-      char *label = g_strdup_printf("%s [%s]", b->profile, state == 1 ? "online" : state < 0 ? "connecting" : "offline");
-      rrui_tree_add(explorer_tree, root, NULL, label, state == 1 ? 0x55dd88 : 0x92a6b3, true);
+      rrconn_t *connection=rrclient_connection_find(b->profile);
+      bool authenticated=state==1 && connection && connection->authenticated;
+      b->displayed_state=state;
+      b->displayed_authenticated=authenticated;
+      const char *status=authenticated ? (b->snapshot_ready ? "online" : "awaiting inventory") :
+                         state<0 ? "connecting" : state==1 ? "signing in" : "offline";
+      char *label = g_strdup_printf("%s [%s]", b->profile, status);
+      rrui_tree_add(explorer_tree, root, NULL, label, authenticated && b->snapshot_ready ? 0x55dd88 : 0x92a6b3, true);
       g_free(label);
+      /* One level below the profile; retain parent IDs in raw inventory.
+       * Show the nearest site/rig name to disambiguate short labels. */
       char *parents[5] = {0};
       for (unsigned k = 0; k < b->rows->len; k++) {
          const char *raw = g_ptr_array_index(b->rows, k);
@@ -4729,23 +4802,22 @@ static void explorer_project(void) {
          const char *kind = dict_get(d, "inventory.kind", "resource");
          const char *uuid = dict_get(d, "inventory.uuid", "");
          const char *name = dict_get(d, "inventory.name", "");
-         const char *owner = dict_get(d, "inventory.parent", "");
          char *id = *uuid ? g_strdup_printf("%s/%s", root, uuid) : g_strdup_printf("%s/row:%u:%s:%s", root, k, kind, name);
-         char *owner_id = *owner ? g_strdup_printf("%s/%s", root, owner) : NULL;
-         const char *parent = depth && parents[depth - 1] ? parents[depth - 1] : root;
-         if (owner_id && g_hash_table_contains(explorer_resources, owner_id)) {
-            parent = owner_id;
-         }
-         char *caption = g_strdup_printf("%s  %s%s", kind, name, dict_get_bool(d, "client.room.joined", false) ? " [joined]" : "");
-         if (rrui_tree_add(explorer_tree, id, parent, caption, 0xc2d1da, depth < 2)) {
-            g_hash_table_insert(explorer_resources, g_strdup(id), g_strdup(raw));
-            for (unsigned n = depth; n < G_N_ELEMENTS(parents); n++) {
-               g_clear_pointer(&parents[n], g_free);
-            }
-            parents[depth] = g_strdup(id);
-         }
+         const char *context=depth && parents[depth-1]?parents[depth-1]:"";
+         bool offline=dict_get_bool(d,"client.room.offline",false) ||
+             (dict_get_bool(d,"client.object.online.known",false) &&
+              !dict_get_bool(d,"client.object.online.value",false));
+         const char *state_text=!authenticated || !b->snapshot_ready?" [cached]":
+             offline?" [inactive]":dict_get_bool(d,"client.room.joined",false)?" [joined]":"";
+         char *caption=g_strdup_printf("%s  %s%s%s%s",kind,name,state_text,
+                                       *context?" — ":"",context);
+         if (rrui_tree_add(explorer_tree,id,root,caption,
+                          !authenticated || !b->snapshot_ready || offline?0x92a6b3:0xc2d1da,false))
+            g_hash_table_insert(explorer_resources,g_strdup(id),g_strdup(raw));
+         for (unsigned n=depth;n<G_N_ELEMENTS(parents);n++)
+            g_clear_pointer(&parents[n],g_free);
+         parents[depth]=g_strdup(name);
          g_free(caption);
-         g_free(owner_id);
          g_free(id);
          dict_free(d);
       }
@@ -4754,6 +4826,8 @@ static void explorer_project(void) {
       }
       g_free(root);
    }
+   if(selected)rrui_tree_select(explorer_tree,selected);
+   g_free(selected);
    tui_redraw_request();
 }
 static void explorer_show(const char *event, const void *data, size_t length, rrconn_t *conn, void *unused) {
@@ -4797,6 +4871,7 @@ static void explorer_row(const char *event, const char *payload, rrconn_t *conn,
          b->pending = old;
          g_ptr_array_set_size(b->pending, 0);
          g_clear_pointer(&b->request, g_free);
+         b->snapshot_ready=true;
          explorer_project();
          if (tui_window_find("SDR Directory")) {
             sdr_project();
@@ -4805,10 +4880,48 @@ static void explorer_row(const char *event, const char *payload, rrconn_t *conn,
          g_snprintf(explorer_notice, sizeof(explorer_notice), "Inventory error: %s", dict_get(d, "result.code", "unknown"));
          g_clear_pointer(&b->request, g_free);
          g_ptr_array_set_size(b->pending, 0);
-         tui_redraw_request();
+         b->snapshot_ready=false;
+         explorer_project();
+         if(tui_window_find("SDR Directory"))sdr_project();
       }
    }
    dict_free(d);
+}
+/* Invalidate immediately on connection lifecycle events, even when a
+ * reconnect completes between the terminal's periodic refresh ticks. */
+static void explorer_connection_state(const char *event,const char *payload,
+                                      rrconn_t *conn,void *unused) {
+   (void)event;(void)conn;(void)unused;
+   const char *split=payload?strrchr(payload,'|'):NULL;
+   if(!split || split==payload)return;
+   const char *state=split+1;
+   if(strcmp(state,"authorized") && strcmp(state,"disconnected") &&
+      strcmp(state,"irc.disconnected") && strcmp(state,"http.error") &&
+      strcmp(state,"auth.error"))return;
+   char *profile=g_strndup(payload,split-payload);
+   explorer_branch_t *b=explorer_branch(profile);
+   if(b) {
+      b->snapshot_ready=false;
+      g_clear_pointer(&b->request,g_free);
+      g_ptr_array_set_size(b->pending,0);
+      explorer_refresh_at=0;
+      explorer_project();
+      if(tui_window_find("SDR Directory"))sdr_project();
+   }
+   g_free(profile);
+}
+static void explorer_request_failed(const char *event,const char *profile,
+                                   rrconn_t *conn,void *unused) {
+   (void)event;(void)conn;(void)unused;
+   explorer_branch_t *b=explorer_branch(profile);
+   if(!b)return;
+   b->snapshot_ready=false;
+   g_clear_pointer(&b->request,g_free);
+   g_ptr_array_set_size(b->pending,0);
+   g_snprintf(explorer_notice,sizeof(explorer_notice),
+              "Inventory request failed: %s. R to retry.",profile);
+   explorer_project();
+   if(tui_window_find("SDR Directory"))sdr_project();
 }
 static void explorer_refresh(bool force) {
    explorer_refresh_at = g_get_monotonic_time();
@@ -4840,6 +4953,15 @@ static void explorer_action(const char *action) {
    const char *profile = dict_get(d, "client.profile", ""), *uuid = dict_get(d, "inventory.uuid", "");
    const char *room = dict_get(d, "inventory.room", "");
    const char *kind = dict_get(d, "inventory.kind", "");
+   rrconn_t *connection=rrclient_connection_find(profile);
+   explorer_branch_t *branch=explorer_branch(profile);
+   if(!connection || !connection->authenticated ||
+      rrclient_connection_state(profile)!=1 || !branch || !branch->snapshot_ready) {
+      g_strlcpy(explorer_notice,"Resource inventory is cached; reconnect and refresh before acting.",sizeof(explorer_notice));
+      dict_free(d);
+      tui_redraw_request();
+      return;
+   }
    dict *req = dict_new();
    if (req) {
       dict_add(req, "profile", profile);
@@ -5039,6 +5161,8 @@ static void explorer_init(void) {
    explorer_tokens[1] = event_on_domain_token("client.resources.row", explorer_row, NULL, "core");
    explorer_tokens[2] = event_on_domain_token("client.resources.details-result", explorer_reply, NULL, "core");
    explorer_tokens[3] = event_on_domain_token("client.resources.action-result", explorer_reply, NULL, "core");
+   explorer_tokens[4] = event_on_domain_token("client.resources.connection-state", explorer_connection_state, NULL, "core");
+   explorer_tokens[5] = event_on_domain_token("client.resources.request-failed", explorer_request_failed, NULL, "core");
 }
 static void explorer_shutdown(void) {
    for (unsigned i = 0; i < G_N_ELEMENTS(explorer_tokens); i++) {
@@ -5067,7 +5191,7 @@ static rr_event_token_t sdr_show_token, sdr_change_token;
 static unsigned sdr_top;
 static int sdr_span;
 static bool sdr_favorites, sdr_available = true, sdr_connected, sdr_searching;
-static bool sdr_web_only, sdr_show_hidden, sdr_show_unreachable;
+static bool sdr_web_only, sdr_show_hidden, sdr_show_unreachable, sdr_proxy_bridge;
 static bool sdr_pref(const char *key) {
    char *value = rrclient_database_setting_get(key);
    bool enabled = value && !strcmp(value, "1");
@@ -5135,6 +5259,96 @@ static void sdr_info_open(const receiver_directory_entry_t *entry) {
 }
 static char sdr_search[128], sdr_notice[256];
 static void sdr_project(void);
+static rrui_form_t *sdr_mark_form;
+static char *sdr_mark_target;
+static void sdr_mark_close(void) {
+   if(sdr_mark_form) {
+      rrui_tui_close(sdr_mark_form);
+      rrui_form_free(sdr_mark_form);
+      sdr_mark_form=NULL;
+   }
+   g_clear_pointer(&sdr_mark_target,g_free);
+}
+static void sdr_mark_action(rrui_form_t *f,const char *id,const char *action,void *unused) {
+   (void)id;(void)unused;
+   if(!strcmp(action,"apply")) {
+      const char *state=rrui_form_value(f,"states");
+      if(sdr_mark_target && state &&
+         (!strcmp(state,"good") || !strcmp(state,"unreachable") ||
+          !strcmp(state,"restricted") || !strcmp(state,"unknown"))) {
+         bool ok=receiver_directory_set_state(sdr_mark_target,state,
+                     !strcmp(state,"unknown")?"":"User report; receiver was not probed");
+         g_strlcpy(sdr_notice,ok?"Receiver mark saved.":"Unable to save receiver mark.",sizeof(sdr_notice));
+      }
+   }
+   sdr_mark_close();
+   sdr_project();
+}
+static void sdr_mark_open(const receiver_directory_entry_t *e) {
+   if(!e || !e->url || rrui_tui_modal_active() || sdr_mark_form)return;
+   const rrclient_ui_required_t required[]={{"states",RRUI_LIST,false}};
+   sdr_mark_form=rrclient_ui_layout_load("sdr-mark.rrs",RRUI_DIALOG,required,
+                          G_N_ELEMENTS(required),sdr_mark_action);
+   if(!sdr_mark_form)return;
+   sdr_mark_target=g_strdup(e->url);
+   const char *states[]={"good","unreachable","restricted","unknown"};
+   for(unsigned i=0;i<G_N_ELEMENTS(states);i++)
+      rrui_form_list_append(sdr_mark_form,"states",states[i],states[i]);
+   rrui_form_select(sdr_mark_form,view_field(sdr_mark_form,"states"),3);
+   if(!rrui_tui_open(sdr_mark_form))sdr_mark_close();
+}
+static bool sdr_receiver_connected(const char *url) {
+   return rrclient_receiver_is_connected_any(url) ||
+          rrclient_local_bridge_ui_connected(url) || rrclient_local_bridge_ui_connecting(url);
+}
+static void sdr_connect_entry(const receiver_directory_entry_t *e) {
+   if(!e || !e->url)return;
+   bool ok=false;
+   if(rrclient_local_bridge_connected(e->url)) {
+      rrclient_local_bridge_disconnect_url(e->url);
+      g_strlcpy(sdr_notice,"Local disconnect requested.",sizeof(sdr_notice));
+      return;
+   }
+   if(rrclient_receiver_is_connected(e->url)) {
+      ok=rrclient_receiver_disconnect(e->url);
+   } else if(sdr_receiver_connected(e->url)) {
+      g_strlcpy(sdr_notice,"Receiver already connected or connecting; select its owning server.",sizeof(sdr_notice));
+      return;
+   } else if(!receiver_directory_entry_accessible(e)) {
+      g_strlcpy(sdr_notice,"No native access; see Info or Mark for receiver status.",sizeof(sdr_notice));
+      return;
+   } else if(sdr_proxy_bridge) {
+      ok=rrclient_receiver_connect_room_ex(e->url,false,NULL,true);
+   } else {
+      ok=rrclient_local_bridge_connect_driver(e->url,e->driver && *e->driver?e->driver:"kiwi");
+   }
+   g_strlcpy(sdr_notice,ok?"Receiver request submitted.":"Receiver request failed; check Client Log.",sizeof(sdr_notice));
+}
+static void sdr_random_connect(void) {
+   GHashTable *hidden=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   rrclient_database_setting_foreach_prefix("receiver-directory.hidden.",sdr_hidden_row,hidden);
+   const rr_receiver_visibility_t filter={
+      .sources=sdr_sources_mask,.show_unavailable=!sdr_available,
+      .show_web_only=sdr_web_only,.show_hidden=sdr_show_hidden,
+      .show_unreachable=sdr_show_unreachable,.favorites_only=sdr_favorites,
+      .connected_only=sdr_connected
+   };
+   const receiver_directory_entry_t *pick=NULL;
+   unsigned eligible=0;
+   for(size_t i=0;i<receiver_directory_count();i++) {
+      const receiver_directory_entry_t *e=receiver_directory_receiver(i);
+      if(!e || !e->url || !*e->url || !receiver_directory_entry_accessible(e) ||
+         sdr_receiver_connected(e->url))continue;
+      rr_receiver_view_branch_t branch=e->manual?RR_RECEIVER_MANUAL:
+                         e->favorite?RR_RECEIVER_FAVORITE:RR_RECEIVER_BROWSE;
+      if(!receiver_directory_visible(e,&filter,branch,false,
+          g_hash_table_contains(hidden,e->url),rrclient_local_bridge_ui_failed(e->url),sdr_search))continue;
+      if(g_random_double()<1./++eligible)pick=e;
+   }
+   g_hash_table_unref(hidden);
+   if(pick)sdr_connect_entry(pick);
+   else g_strlcpy(sdr_notice,"No accessible, disconnected SDR matches the filters.",sizeof(sdr_notice));
+}
 static void sdr_sources_close(void) {
    if (sdr_sources_form) {
       rrui_tui_close(sdr_sources_form);
@@ -5268,7 +5482,7 @@ static void sdr_add_open(void) {
    rrui_form_set_value(sdr_add_form, "driver", "kiwi");
    rrui_form_list_append(sdr_add_form, "bridge", "local", "Local rrbridge");
    rrui_form_list_append(sdr_add_form, "bridge", "remote", "Proxy through connected rrserver");
-   rrui_form_set_value(sdr_add_form, "bridge", "local");
+   rrui_form_set_value(sdr_add_form, "bridge", sdr_proxy_bridge?"remote":"local");
    const char *selected = rrclient_selected_server();
    for (unsigned i = 0;; i++) {
       const char *profile = rrclient_connection_iter(i);
@@ -5301,7 +5515,7 @@ static void sdr_cluster_project(void) {
    for (guint i = 0; i < explorer_branches->len; i++) {
       const explorer_branch_t *b = g_ptr_array_index(explorer_branches, i);
       rrconn_t *conn = rrclient_connection_find(b->profile);
-      if (!conn || !conn->authenticated || !conn->is_ws ||
+      if (!conn || !conn->authenticated || !conn->is_ws || !b->snapshot_ready ||
           rrclient_connection_state(b->profile) != 1) {
          continue;
       }
@@ -5396,6 +5610,11 @@ static void sdr_project(void) {
    if (!sdr_tree) {
       return;
    }
+   if(receiver_directory_busy()) {
+      tui_redraw_request();
+      return;
+   }
+   char *selected=g_strdup(rrui_tree_selected(sdr_tree));
    rrui_tree_clear(sdr_tree);
    GHashTable *counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    GPtrArray *entries = g_ptr_array_new();
@@ -5480,6 +5699,8 @@ static void sdr_project(void) {
    g_hash_table_unref(counts);
    g_ptr_array_unref(entries);
    g_ptr_array_unref(connected_entries);
+   if(selected)rrui_tree_select(sdr_tree,selected);
+   g_free(selected);
    tui_redraw_request();
 }
 static const char *sdr_selected_url(void) {
@@ -5507,6 +5728,7 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
       sdr_available ? "Available " : "All health ", sdr_connected ? "Connected " : "",
       sdr_web_only ? "Web-only " : "", sdr_show_hidden ? "Hidden " : "",
       sdr_show_unreachable ? "Unreachable" : "");
+   g_strlcat(heading,sdr_proxy_bridge?" | Proxy":" | Local",sizeof(heading));
    rrui_canvas_text(c, 0, 0, width, heading, 0xbad8e8);
    size_t count = rrui_tree_count(sdr_tree);
    const char *selected = rrui_tree_selected(sdr_tree);
@@ -5548,16 +5770,27 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
       }
       g_free(valid);
    }
-   rrui_canvas_text(c, 0, height - 4, width, receiver_directory_status(), 0x92a6b3);
+   if(!count) {
+      const char *error=receiver_directory_last_error();
+      const char *empty=receiver_directory_busy()?"Loading receiver directory…":
+         error && *error?"Directory refresh failed; R to retry.":
+         receiver_directory_count()?"No receivers match the current filters.":
+         "No receivers available yet; R to refresh.";
+      rrui_canvas_text(c,0,1,width,empty,0xffff70);
+   }
+   rrui_canvas_text(c, 0, height - 4, width,
+      receiver_directory_busy()?"Please wait, updating directories!":receiver_directory_status(),
+      receiver_directory_busy()?0xffff70:0x92a6b3);
    rrui_canvas_text(c, 0, height - 3, width, sdr_notice, 0xc2d1da);
    rrui_canvas_text(c, 0, height - 2, width, "Enter connect | / search | F favorites | A available | W web | H hidden | U unreachable", 0xbad8e8);
-   rrui_canvas_text(c, 0, height - 1, width, "N Add SDR | D Directories | C connected | * favorite | I info | R refresh", 0xbad8e8);
+   rrui_canvas_text(c, 0, height - 1, width, "N Add | D Directories | C connected | * favorite | I info | M mark | P proxy | X random | R refresh", 0xbad8e8);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
 }
 static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) {
    (void)w;
    (void)unused;
+   if(receiver_directory_busy() && !(mods&(TERMKEY_KEYMOD_ALT|TERMKEY_KEYMOD_CTRL)))return true;
    if (mods & (TERMKEY_KEYMOD_CTRL | TERMKEY_KEYMOD_ALT)) {
       return false;
    }
@@ -5623,7 +5856,13 @@ static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) 
       sdr_add_open();
    } else if (key == 'd' || key == 'D') {
       sdr_sources_open();
-   } else if (key == TERMKEY_SYM_ENTER || key == '*' || key == 'i' || key == 'I') {
+   } else if (key == 'p' || key == 'P') {
+      sdr_proxy_bridge=!sdr_proxy_bridge;
+      g_strlcpy(sdr_notice,sdr_proxy_bridge?"Connect through selected native server.":"Connect via local rrbridge.",sizeof(sdr_notice));
+   } else if (key == 'x' || key == 'X') {
+      sdr_random_connect();
+      sdr_project();
+   } else if (key == TERMKEY_SYM_ENTER || key == '*' || key == 'i' || key == 'I' || key == 'm' || key == 'M') {
       if (sdr_cluster_action(key)) {
          sdr_project();
          return true;
@@ -5640,9 +5879,10 @@ static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) 
             receiver_directory_set_favorite(url, !e->favorite);
          } else if ((key == 'i' || key == 'I') && e) {
             sdr_info_open(e);
-         } else if (key == TERMKEY_SYM_ENTER) {
-            bool ok = rrclient_receiver_is_connected(url) ? rrclient_receiver_disconnect(url) : rrclient_receiver_connect_room_ex(url, false, NULL, true);
-            g_strlcpy(sdr_notice, ok ? "Receiver request submitted" : "Receiver request failed", sizeof(sdr_notice));
+         } else if ((key=='m' || key=='M') && e) {
+            sdr_mark_open(e);
+         } else if (key == TERMKEY_SYM_ENTER && e) {
+            sdr_connect_entry(e);
          }
          g_free(url);
          sdr_project();
@@ -5657,6 +5897,7 @@ static bool sdr_mouse(tui_window_t *w, int row, int col, int button, int action,
    (void)w;
    (void)mods;
    (void)unused;
+   if(receiver_directory_busy())return true;
    if (action != TERMKEY_MOUSE_PRESS) {
       return false;
    }
@@ -5678,11 +5919,7 @@ static bool sdr_mouse(tui_window_t *w, int row, int col, int button, int action,
    tui_redraw_request();
    return true;
 }
-static void sdr_show(const char *event, const char *payload, rrconn_t *conn, void *unused) {
-   (void)event;
-   (void)payload;
-   (void)conn;
-   (void)unused;
+static void sdr_open(bool focus) {
    if (!sdr_tree) {
       return;
    }
@@ -5702,6 +5939,8 @@ static void sdr_show(const char *event, const char *payload, rrconn_t *conn, voi
    w->view_key = sdr_key;
    w->view_mouse = sdr_mouse;
    w->view_full_height = true;
+   if(focus)tui_window_focus("SDR Directory");
+   tui_redraw_request();
    sdr_sources_mask = rr_sdr_sources_load();
    sdr_available = !sdr_pref("receiver-directory.show-unavailable");
    sdr_web_only = sdr_pref("receiver-directory.show-web-only");
@@ -5711,10 +5950,13 @@ static void sdr_show(const char *event, const char *payload, rrconn_t *conn, voi
       explorer_refresh(true);
    }
    sdr_project();
-   tui_window_focus("SDR Directory");
    char force = 0;
    rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
    event_emit_message(&request);
+}
+static void sdr_show(const char *event,const char *payload,rrconn_t *conn,void *unused) {
+   (void)event;(void)payload;(void)conn;(void)unused;
+   sdr_open(true);
 }
 static void sdr_changed(const char *event, const char *payload, rrconn_t *conn, void *unused) {
    (void)event;
@@ -5736,6 +5978,7 @@ static void sdr_init(void) {
 }
 static void sdr_shutdown(void) {
    sdr_info_close();
+   sdr_mark_close();
    sdr_sources_close();
    sdr_add_close();
    if (sdr_show_token) {
@@ -5757,9 +6000,210 @@ static void sdr_shutdown(void) {
    g_clear_pointer(&sdr_cluster_items, g_hash_table_unref);
 }
 
+/* Read-only administrative tables. The transport is pinned to the chosen
+ * native profile; the owning server remains responsible for every ACL. */
+static const struct {
+   const char *name, *fields[7];
+} tui_admin_tables[] = {
+   {"users", {"name","enabled","permissions","maxsessions"}},
+   {"rooms", {"name","uuid","deleted","topic"}},
+   {"sessions", {"id","username","client","connected","server"}},
+   {"quotas", {"name","tx_remaining","tx_used","bandwidth_remaining"}},
+   {"audit", {"id","timestamp","username","event_type","details"}},
+   {"ptt", {"id","start_time","username","frequency","duration","stop_reason"}}
+};
+enum { TUI_ADMIN_MAX_ROWS=1000 };
+static tui_window_t *admin_tab;
+static GPtrArray *tui_admin_rows;
+static char *tui_admin_profile;
+static unsigned tui_admin_table, tui_admin_top, tui_admin_left;
+static unsigned tui_admin_page_rows=1;
+static char tui_admin_next[32], tui_admin_notice[256];
+static gint64 tui_admin_started;
+static bool tui_admin_waiting, tui_admin_begun, tui_admin_truncated;
+static void tui_admin_status(const char *message) {
+   g_strlcpy(tui_admin_notice,message,sizeof(tui_admin_notice));
+   tui_redraw_request();
+}
+static void tui_admin_request(unsigned table,bool older) {
+   if(!tui_admin_rows || table>=G_N_ELEMENTS(tui_admin_tables))return;
+   if(tui_admin_waiting) {
+      tui_admin_status("Request outstanding; wait for the server reply.");
+      return;
+   }
+   const char *profile=rrclient_selected_server();
+   rrconn_t *conn=profile?rrclient_connection_find(profile):NULL;
+   if(!conn || !conn->is_ws || !conn->authenticated) {
+      tui_admin_status("Choose an authenticated native server (Alt+X), then R.");
+      return;
+   }
+   if(older && (table!=tui_admin_table || g_strcmp0(profile,tui_admin_profile) ||
+       !*tui_admin_next || !strcmp(tui_admin_next,"0"))) {
+      tui_admin_status("No older page for this server/table; use R to refresh.");
+      return;
+   }
+   dict *d=dict_new();
+   if(!d)return;
+   char tail[96];
+   g_snprintf(tail,sizeof(tail),"%s%s%s",tui_admin_tables[table].name,
+              older?" ":"",older?tui_admin_next:"");
+   dict_add(d,"msg.type","talk");
+   dict_add(d,"talk.cmd","admin");
+   dict_add(d,"talk.data",tail);
+   g_free(tui_admin_profile);
+   tui_admin_profile=g_strdup(profile);
+   tui_admin_table=table;
+   tui_admin_top=0;
+   tui_admin_left=0;
+   g_ptr_array_set_size(tui_admin_rows,0);
+   tui_admin_next[0]=0;
+   tui_admin_truncated=false;
+   tui_admin_begun=false;
+   tui_admin_waiting=true;
+   tui_admin_started=g_get_monotonic_time();
+   tui_admin_status("Request sent; awaiting server response.");
+   if(!ws_send_dict(NULL,conn,d,WEBSOCKET_OP_TEXT)) {
+      tui_admin_waiting=false;
+      tui_admin_status("Request not sent; check connection and client log.");
+   }
+   dict_free(d);
+}
+/* Keep remote control characters out of terminal rendering and limit
+ * displayed field length. Never dump unrecognized account/security data. */
+static void tui_admin_append_field(GString *line,const char *value) {
+   char *valid=g_utf8_make_valid(value?value:"",-1);
+   unsigned count=0;
+   for(const char *p=valid;*p && count<160;p=g_utf8_next_char(p),count++) {
+      gunichar ch=g_utf8_get_char(p);
+      g_string_append_unichar(line,g_unichar_iscntrl(ch)?' ':ch);
+   }
+   g_free(valid);
+}
+bool rrclient_tui_admin_result(dict *reply,rrconn_t *conn) {
+   if(!admin_tab || !tui_admin_rows || !tui_admin_waiting ||
+      !conn || !conn->is_ws || !conn->authenticated ||
+      g_strcmp0(tui_admin_profile,rrclient_connection_name(conn)) ||
+      strcmp(dict_get(reply,"talk.target",""),tui_admin_tables[tui_admin_table].name))
+      return false;
+   dict *row=json2dict(dict_get(reply,"talk.data","{}"));
+   if(!row)return false;
+   /* Direct selected server only. Mesh replies use a different owner
+    * identity and must not be mistaken for direct administrative rows. */
+   if(dict_get_bool(row,"mesh.reply.relayed",false) ||
+      *dict_get(row,"mesh.reply.owner","")) {
+      dict_free(row);
+      return false;
+   }
+   const char *action=dict_get(reply,"talk.action","");
+   bool consumed=true;
+   if(!strcmp(action,"begin")) {
+      tui_admin_begun=true;
+      g_ptr_array_set_size(tui_admin_rows,0);
+      tui_admin_top=0;
+   } else if(!strcmp(action,"row") && tui_admin_begun) {
+      if(tui_admin_rows->len<TUI_ADMIN_MAX_ROWS) {
+         GString *line=g_string_new("");
+         for(unsigned i=0;tui_admin_tables[tui_admin_table].fields[i];i++) {
+            if(i)g_string_append(line," | ");
+            tui_admin_append_field(line,dict_get(row,tui_admin_tables[tui_admin_table].fields[i],""));
+         }
+         g_ptr_array_add(tui_admin_rows,g_string_free(line,FALSE));
+      } else tui_admin_truncated=true;
+   } else if(!strcmp(action,"end") && tui_admin_begun) {
+      const char *next=dict_get(row,"next","0");
+      if(*next && strlen(next)<sizeof(tui_admin_next) &&
+         strspn(next,"0123456789")==strlen(next))
+         g_strlcpy(tui_admin_next,next,sizeof(tui_admin_next));
+      tui_admin_waiting=false;
+      char note[128];
+      g_snprintf(note,sizeof(note),"%u rows%s%s",tui_admin_rows->len,
+                 tui_admin_truncated?" (display limit reached)":"",
+                 *tui_admin_next && strcmp(tui_admin_next,"0")?" | N: older page":"");
+      tui_admin_status(note);
+   } else if(!strcmp(action,"error")) {
+      tui_admin_waiting=false;
+      GString *line=g_string_new("Server: ");
+      tui_admin_append_field(line,dict_get(row,"message","Administration request rejected"));
+      tui_admin_status(line->str);
+      g_string_free(line,TRUE);
+   } else consumed=false;
+   dict_free(row);
+   if(consumed)tui_redraw_request();
+   return consumed;
+}
+static const char *tui_admin_scrolled_text(const char *line) {
+   glong chars=g_utf8_strlen(line,-1);
+   return g_utf8_offset_to_pointer(line,MIN((glong)tui_admin_left,chars));
+}
+static void tui_admin_draw(tui_window_t *w,int rows,int cols,void *unused) {
+   (void)w;(void)unused;
+   if(rows<9 || cols<24)return;
+   int width=cols-1,height=rows-1,span=height-5;
+   tui_admin_page_rows=(unsigned)span;
+   rrui_canvas_t *c=rrui_canvas_new(width,height);
+   if(!c)return;
+   char heading[512];
+   g_snprintf(heading,sizeof(heading),"Admin — %s | %s",
+      tui_admin_profile?tui_admin_profile:"no request",tui_admin_tables[tui_admin_table].name);
+   rrui_canvas_text(c,0,0,width,heading,0xbad8e8);
+   rrui_canvas_text(c,0,1,width,"1 Users  2 Rooms  3 Sessions  4 Quotas  5 Audit  6 PTT",0xbad8e8);
+   GString *fields=g_string_new("");
+   for(unsigned i=0;tui_admin_tables[tui_admin_table].fields[i];i++) {
+      if(i)g_string_append(fields," | ");
+      g_string_append(fields,tui_admin_tables[tui_admin_table].fields[i]);
+   }
+   rrui_canvas_text(c,0,2,width,tui_admin_scrolled_text(fields->str),0xbad8e8);
+   g_string_free(fields,TRUE);
+   for(int y=0;y<span && tui_admin_top+(unsigned)y<tui_admin_rows->len;y++)
+      rrui_canvas_text(c,0,y+3,width,tui_admin_scrolled_text(g_ptr_array_index(tui_admin_rows,tui_admin_top+y)),0xc2d1da);
+   rrui_canvas_text(c,0,height-2,width,tui_admin_notice,0xffff70);
+   rrui_canvas_text(c,0,height-1,width,"R refresh | N older page | Arrows/PgUp/PgDn scroll | Alt+X server",0xbad8e8);
+   rrui_canvas_draw(c,2,1);
+   rrui_canvas_free(c);
+}
+static bool tui_admin_key(tui_window_t *w,unsigned key,unsigned mods,void *unused) {
+   (void)w;(void)unused;
+   if(mods&(TERMKEY_KEYMOD_ALT|TERMKEY_KEYMOD_CTRL))return false;
+   if(key>='1' && key<='6')tui_admin_request(key-'1',false);
+   else if(key=='r'||key=='R')tui_admin_request(tui_admin_table,false);
+   else if(key=='n'||key=='N')tui_admin_request(tui_admin_table,true);
+   else if(key==TERMKEY_SYM_UP && tui_admin_top)tui_admin_top--;
+   else if(key==TERMKEY_SYM_DOWN && tui_admin_top+1<tui_admin_rows->len)tui_admin_top++;
+   else if(key==TERMKEY_SYM_LEFT)tui_admin_left=tui_admin_left>16?tui_admin_left-16:0;
+   else if(key==TERMKEY_SYM_RIGHT)tui_admin_left=MIN(tui_admin_left+16,1024u);
+   else if(key==TERMKEY_SYM_PAGEUP)tui_admin_top=tui_admin_top>tui_admin_page_rows?tui_admin_top-tui_admin_page_rows:0;
+   else if(key==TERMKEY_SYM_PAGEDOWN)tui_admin_top=MIN(tui_admin_top+tui_admin_page_rows,tui_admin_rows->len?tui_admin_rows->len-1:0);
+   else if(key==TERMKEY_SYM_HOME)tui_admin_top=0;
+   else if(key==TERMKEY_SYM_END)tui_admin_top=tui_admin_rows->len>tui_admin_page_rows?tui_admin_rows->len-tui_admin_page_rows:0;
+   else return false;
+   tui_redraw_request();
+   return true;
+}
+static void tui_admin_init(void) {
+   admin_tab=tui_window_create("Admin");
+   if(!admin_tab)return;
+   tui_admin_rows=g_ptr_array_new_with_free_func(g_free);
+   admin_tab->view_draw=tui_admin_draw;
+   admin_tab->view_key=tui_admin_key;
+   admin_tab->view_full_height=true;
+   tui_admin_status("Read-only tables. Choose a native server, then 1–6 or R.");
+}
+static void tui_admin_shutdown(void) {
+   if(admin_tab) {
+      admin_tab->view_draw=NULL;
+      admin_tab->view_key=NULL;
+      admin_tab=NULL;
+   }
+   g_clear_pointer(&tui_admin_rows,g_ptr_array_unref);
+   g_clear_pointer(&tui_admin_profile,g_free);
+   tui_admin_waiting=false;
+}
+
 static void views_init(void) {
    sdr_init();
    explorer_init();
+   sdr_open(false);
+   tui_admin_init();
    rr_logic_model_init();
    logic_ptt_token = event_on_message_domain_token(RRCLIENT_ROUTING_PTT_SIGNAL, logic_ptt_event, NULL, "core");
    logic_disconnect_token = event_on_domain_token("disconnected", logic_connection_lost, NULL, "core");
@@ -5794,6 +6238,7 @@ static void views_init(void) {
 static void views_shutdown(void) {
    sdr_shutdown();
    explorer_shutdown();
+   tui_admin_shutdown();
    if (logic_ptt_token) {
       event_off_token(logic_ptt_token);
       logic_ptt_token = 0;
@@ -6055,7 +6500,38 @@ static bool label(rrui_form_t *f, const char *id, const char *value) {
 }
 static void refresh(void) {
    tui_window_t *active_window = tui_active_window();
-   if (explorer_tree && active_window && active_window->view_draw == explorer_draw && g_get_monotonic_time() - explorer_refresh_at >= 15000000) {
+   if(tui_admin_waiting) {
+      rrconn_t *connection=rrclient_connection_find(tui_admin_profile);
+      if(!connection || !connection->authenticated ||
+         g_get_monotonic_time()-tui_admin_started>20000000) {
+         tui_admin_waiting=false;
+         tui_admin_status("Admin request timed out/disconnected; rows may be partial. R to retry.");
+      }
+   }
+   if(explorer_tree && explorer_branches) {
+      bool changed=false;
+      for(guint i=0;i<explorer_branches->len;i++) {
+         explorer_branch_t *b=g_ptr_array_index(explorer_branches,i);
+         int state=rrclient_connection_state(b->profile);
+         rrconn_t *connection=rrclient_connection_find(b->profile);
+         bool authenticated=state==1 && connection && connection->authenticated;
+         if(!authenticated && b->displayed_authenticated) {
+            b->snapshot_ready=false;
+            g_clear_pointer(&b->request,g_free);
+            g_ptr_array_set_size(b->pending,0);
+         }
+         if(state!=b->displayed_state || authenticated!=b->displayed_authenticated)
+            changed=true;
+      }
+      if(changed) {
+         explorer_project();
+         if(sdr_tree)sdr_project();
+         explorer_refresh_at=0;
+      }
+   }
+   if (explorer_tree && active_window &&
+       (active_window->view_draw == explorer_draw || active_window->view_draw == sdr_draw) &&
+       g_get_monotonic_time() - explorer_refresh_at >= 15000000) {
       explorer_refresh(false);
    }
    if (modem_view && (tui_active_window() == modem_tab || tui_active_window() == routing_tab) && g_get_monotonic_time() - modem_requested >= 1000000) {

@@ -600,7 +600,7 @@ void resource_render_row(resource_branch *branch, const char *text, gboolean dir
    while (parent >= 0 && !branch->valid[parent]) {
       parent--;
    }
-   GtkTreeIter iter, explicit_parent;
+   GtkTreeIter iter, explicit_parent, owner_iter;
    GtkTreeIter *parent_iter = parent >= 0 ? &branch->parents[parent] : &branch->root;
 
    if (depth == 0 && !strcmp(kind, "site")) {
@@ -608,10 +608,10 @@ void resource_render_row(resource_branch *branch, const char *text, gboolean dir
    }
    const char *owner_uuid = dict_get(row, "inventory.parent", "");
 
-   gboolean owner_found = *owner_uuid && resource_find_uuid(&branch->domain_root, owner_uuid, &explicit_parent);
+   gboolean owner_found = *owner_uuid && resource_find_uuid(&branch->domain_root, owner_uuid, &owner_iter);
 
    if (owner_found) {
-      parent_iter = &explicit_parent;
+      parent_iter = &owner_iter;
    }
 
    /* Never silently attach a rig-specific control to a different rig or global Controls group if its owner is missing from this snapshot. */
@@ -675,7 +675,7 @@ void resource_render_row(resource_branch *branch, const char *text, gboolean dir
 
    /* Yaesu FT-891 exposes four-digit EX menu IDs. The first two digits select the same 18 menu sections shown on the physical radio. Grouping is client-only:
     * the CAT ID, service and wire ancestry remain unchanged, so selection/read/write still address the original item. */
-   if (!strcmp(kind, "rig-menu-item") && owner_found && g_ascii_isdigit(name[0]) && g_ascii_isdigit(name[1]) && name[2] == '-' && g_ascii_isdigit(name[3]) &&
+   if (!strcmp(kind, "rig-menu-item") && owner_found && strlen(name)>=6 && g_ascii_isdigit(name[0]) && g_ascii_isdigit(name[1]) && name[2] == '-' && g_ascii_isdigit(name[3]) &&
        g_ascii_isdigit(name[4]) && name[5] == ' ') {
       static const char *ft891_sections[] = {"AGC",      "DISPLAY",  "DVS",    "KEYER", "GENERAL", "MODE AM",  "MODE CW", "MODE DAT", "MODE FM",
                                              "MODE RTY", "MODE SSB", "RX DSP", "SCOPE", "TUNING",  "TX AUDIO", "TX GNRL", "RESET",    "VERSION"};
@@ -731,7 +731,9 @@ void resource_render_row(resource_branch *branch, const char *text, gboolean dir
    char *inherited = NULL;
 
    if (!*room && owner_found) {
-      gtk_tree_model_get(GTK_TREE_MODEL(browser->store), &explicit_parent, ROOM, &inherited, -1);
+      /* Folder grouping can overwrite explicit_parent; inherit from the
+       * real resource owner, never a synthetic presentation group. */
+      gtk_tree_model_get(GTK_TREE_MODEL(browser->store), &owner_iter, ROOM, &inherited, -1);
    }
 
    if (!*room && !inherited && parent >= 0) {

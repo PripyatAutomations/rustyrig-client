@@ -51,7 +51,7 @@ static const char *topline_value(const char *name, tui_window_t *win, char *valu
    }
 
    if (!strcmp(name, "window") || !strcmp(name, "win.title")) {
-      return win ? win->title : NULL;
+      return win ? rrclient_window_room(win->title) : NULL;
    }
 
    if (!strcmp(name, "topic")) {
@@ -59,15 +59,20 @@ static const char *topline_value(const char *name, tui_window_t *win, char *valu
    }
 
    if (!strcmp(name, "server")) {
-      return server_name;
+      const char *owner = win ? rrclient_window_server(win->title) : NULL;
+      return owner ? owner : server_name;
    }
 
    if (!strcmp(name, "user")) {
-      return login_user;
+      rrconn_t *connection = win && rrclient_window_server(win->title) ?
+         rrclient_connection_for_window(win->title) : rrclient_connection_context();
+      return connection && !connection->is_ws && *connection->nick ? connection->nick : login_user;
    }
 
    if (!strcmp(name, "connection")) {
-      return ws_connected == 1 ? "ONLINE" : (ws_connected == -1 ? "CONNECTING" : "OFFLINE");
+      const char *owner = win ? rrclient_window_server(win->title) : NULL;
+      int state = owner ? rrclient_connection_state(owner) : ws_connected;
+      return state == 1 ? "ONLINE" : (state == -1 ? "CONNECTING" : "OFFLINE");
    }
 
    if (!strcmp(name, "ptt-state")) {
@@ -181,8 +186,13 @@ char *rrclient_tui_topline(tui_window_t *win) {
    // Read the raw template without cfg_get(): verbose config logging during a
    // redraw can recurse through the TUI log callback. The copied template is
    // refreshed only when the live config value changes.
-   const bool is_room = win && (win->title[0] == '#' || win->title[0] == '&');
-   const bool has_vfos = is_room && rrclient_room_vfos(rrclient_window_room(win->title)) && *rrclient_room_vfos(rrclient_window_room(win->title));
+   const char *room = win ? rrclient_window_room(win->title) : NULL;
+   const char *owner = win ? rrclient_window_server(win->title) : NULL;
+   rrconn_t *connection = owner ? rrclient_connection_for_window(win->title) : NULL;
+   const bool local = room && !strcasecmp(room, "&local-sdr");
+   const bool is_room = room && (room[0] == '#' || room[0] == '&');
+   const bool has_vfos = is_room && (local || (connection && connection->is_ws &&
+      connection == rrclient_connection_context())) && rrclient_room_vfos(room) && *rrclient_room_vfos(room);
    const char *format = !has_vfos ? rrclient_status_line_template("tui.room-status-line", RRCLIENT_DEFAULT_ROOM_STATUS_LINE, &cached_room_status_line)
                                   : rrclient_status_line_template("tui.status-line", RRCLIENT_DEFAULT_STATUS_LINE, &cached_status_line);
    /* Chat rooms without a server-side VFO mapping should not imply that their controls are active. Keep the status and connection visible, but reserve the VFO

@@ -101,3 +101,87 @@ PSK Reporter: https://pskreporter.info/pskdev
 
 Only source `v1.2.1-pre` branches are modified. Do not alter rrpk master or
 source main, and do not trigger CI unless explicitly requested.
+
+## Ionosonde observation markers (source integration; unverified)
+
+Two independently switchable layers, MUF3000 and foF2, use the same KC2G
+stations.json request and shared librustyrig ionosonde parser. Native RustyAxe
+HTTP, bounded responses, 15-minute default refresh (5-minute minimum),
+last-good disk cache, and measurement-age fading/hiding at two hours. The
+marker number is MHz; distinct color scales are MUF 0–50 and foF2 0–15 MHz.
+This is measured-station data, not a worldwide prediction. Attribution:
+GIRO observatories, KC2G propagation data; noncommercial use only.
+Interpolation, cluster delivery, station detail interaction and ionogram
+viewer are still pending. These source changes have not been built/tested.
+
+## Interpolated ionosonde coverage (unverified)
+
+Two independently switchable coverage layers, MUF3000 and foF2, share the
+numerical observation fetch/cache with the point layers. Each snapshot is
+sampled on an approximately 5-degree plate-carree grid in a worker thread;
+only cells with two recent stations within 900 km are painted. Colors use
+the same scales as their measured markers, but opacity conveys spatial
+confidence. No extrapolation into unsupported regions. This is a derived
+estimate, not direct observation or a propagation forecast. The GTK paint
+path only draws precomputed cells; it does not perform interpolation.
+
+### Global coverage and provenance patterns
+
+Every 5-degree world cell is now categorized. Two valid observations within
+1200 km permit **interpolated** color (subtle dot texture); if not available,
+a valid observation within 5000 km permits **weak extrapolation** (reduced
+saturation/opacity and diagonal hatching). If neither exists, the cell is
+**unknown** (grey crosshatching, with *no* assigned frequency). Measured
+station readings appear as separately enabled colored point markers, not as
+unmarked color cells. These fallback distances are an operator-visible
+approximation policy, not an assertion of global geophysical accuracy.
+
+The preferred next global background is a properly time-stamped model product
+such as KC2G's published nowcast GeoJSON or NOAA GloTEC foF2 grid. Keep
+model output visually distinct from direct station observations and from
+our own IDW interpolation. No model feed is used by this change.
+
+### Modeled global contours (source integrated; unverified)
+
+Two independent opt-in layers render KC2G's model GeoJSON contours for MUF3000
+and foF2. The bounded native HTTP fetch and last-good disk cache are separate
+from measured station snapshots. Model lines are dashed and are NEVER used as
+station observations. Refresh defaults to 15 minutes (minimum 5); model
+contours are hidden six hours after successful retrieval. The source
+publishes contour values as GeoJSON `properties.level-value`. Model source
+availability and schema have not been verified live in this environment;
+source integration requires local build and endpoint validation.
+
+### Ionosonde station inspection (GTK)
+
+Right-click a recent measured MUF or foF2 station marker to open a native GTK
+station-details window with timestamp, coordinates, MUF3000, foF2, foE,
+hmF2, TEC and confidence. The **Browse GIRO ionograms** control opens
+GIRO's documented DIDBase portal for ionogram images and sounding history.
+KC2G station snapshots do not supply DIDBase image/session keys, so direct
+in-app image rendering and automatic station selection remain outstanding.
+Do not claim that clicking the portal opens a specific ionogram automatically.
+
+### Embedded 24-hour ionogram movies
+
+For stations matching GIRO's published URSI-code list, the native station
+window fetches the actual animated `24HOUR_<URSI>.GIF` image from
+`https://giro.uml.edu/IonogramMovies/`. The image is shown in a GTK
+scroll pane using GdkPixbufAnimation. Bounded HTTPS transport, strict
+GIF signature and payload-size validation, per-station on-demand disk cache
+and stale-cache labeling protect client resources. No polling occurs until
+opening station details. The DIDBase portal button remains for individual
+historic soundings and stations without a matching movie. URSI station names
+must match the allowlist; unmatched sites are never assigned a guessed code.
+Full per-sounding image retrieval/navigation is still pending.
+
+A GIRO station picker now accompanies the movie viewer, so stations not
+matched by KC2G's naming convention can still be selected explicitly.
+The picker identifies each station by both name and authoritative URSI code.
+Changing station loads its own cached 24h movie on demand.
+
+The GIRO movie viewer now has native Play/Pause, Previous, Next and Restart
+controls. These step through real animated GIF frames; frames do NOT carry
+individually verified DIDBase record timestamps or full-resolution raw image
+references. We deliberately label them sequence indices and retain the DIDBase
+portal for date/time-specific source records.

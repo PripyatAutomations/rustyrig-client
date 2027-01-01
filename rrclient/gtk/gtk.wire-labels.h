@@ -273,6 +273,13 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
             if ((!e.source || !*e.source) && (!e.target || !*e.target)) continue;
             double ax,ay,zx,zy;
             if (!rr_wire_label_endpoints(e.path,&ax,&ay,&zx,&zy)) continue;
+            /* The preference promises OFF-SCREEN endpoint names. When
+             * both sockets are visible their faceplates already identify
+             * them; a long floating A/Z plate adds no information and
+             * obscures multiple neighboring wires and junctions. */
+            if (rr_wire_label_inside(f->viewport,ax,ay) &&
+                rr_wire_label_inside(f->viewport,zx,zy))
+               continue;
             const char *a=e.source && *e.source ? e.source : "?";
             const char *z=e.target && *e.target ? e.target : "?";
             char inline_label[512], stacked_label[512];

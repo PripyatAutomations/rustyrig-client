@@ -10402,7 +10402,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                if (rr_audio_utility_get(bank, &state) && state.kind == 'Z') {
                   g_snprintf(node->rig, sizeof(node->rig),
                              "Audio Switch %u · OUT %u", bank, output);
-                  node->rate_hz = node->downstream_rate_hz = state.rate_hz;
+                  /* AUTO AF is a native-clock passive sink. The utility's
+                * 16k startup placeholder must not become a graph rate. */
+               node->rate_hz=state.kind==RR_UTILITY_AF_VIEW && state.rate_auto ?
+                  0u : state.rate_hz;
+               node->downstream_rate_hz=node->rate_hz;
                   node->channels = 1;
                   node->sample_format = RR_PCM_S16LE;
                   node->pcm_output = TRUE;
@@ -10414,6 +10418,21 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             char extra = 0;
             rr_audio_utility_info_t state;
             if (sscanf(node->id, "proc.utility.%u%c", &slot, &extra) == 1 && rr_audio_utility_get(slot, &state)) {
+               rr_audio_mixer_observation_t mix = {0};
+               if (rr_audio_utility_mixer_observation(slot, &mix)) {
+                  /* The actual graph output count is already recorded at
+                   * PCM publication. Mixer-produced frames can be discarded
+                   * by the utility handoff; do not substitute that count. */
+                  node->pcm_input_frames_known = TRUE;
+                  node->pcm_input_frames = mix.input_frames;
+                  node->pcm_telemetry_valid = mix.queue_known;
+                  node->queue_range_valid = mix.queue_range_valid;
+                  node->queued_ms = mix.rate_hz ? (guint32)(mix.queued_frames * 1000ull / mix.rate_hz) : 0;
+                  node->queue_min_ms = mix.rate_hz ? (guint32)(mix.queue_min_frames * 1000ull / mix.rate_hz) : 0;
+                  node->queue_max_ms = mix.rate_hz ? (guint32)(mix.queue_max_frames * 1000ull / mix.rate_hz) : 0;
+                  node->dropped_frames = mix.dropped_frames;
+                  node->starvation_events = mix.starvation_events;
+               }
                const char *name = rr_audio_utility_testgen(state.kind) ?
                                   rr_testgen_kind_label(rr_audio_utility_testgen_kind(state.kind))
                                   : state.kind == RR_UTILITY_AF_VIEW ? "AF Waterfall"
@@ -11171,31 +11190,44 @@ static void audio_af_spectrum_request(const rr_event_message_t *message, void *u
    }
 
    if (req.source == 'G') {
-      /* L alone is mono. An independently wired R activates stereo
-       * display, with one FFT per channel and no forced fold-down. */
+      /* Each graph pin is independently wired. A ready right lane must
+       * remain visible when the left is absent, paused or clock-invalid. */
       unsigned slot = 0;
       char tail = 0;
       rr_audio_utility_info_t view;
       if (memchr(req.stream, 0, sizeof(req.stream)) &&
           sscanf(req.stream, "proc.utility.%u%c", &slot, &tail) == 1 &&
-          rr_audio_utility_get(slot, &view) && view.kind == RR_UTILITY_AF_VIEW &&
-          view.source_a[0]) {
-         result.ready = rr_af_spectrum_read_rate(req.stream, result.bins, &result.fft_rate_hz);
-         if (result.ready && view.source_b[0]) {
-            char right_id[80];
-            unsigned right_rate = 0;
-            g_snprintf(right_id, sizeof(right_id), "%s:right", req.stream);
-            if (rr_af_spectrum_read_rate(right_id, result.right, &right_rate) &&
-                right_rate == result.fft_rate_hz) {
-               memcpy(result.left, result.bins, sizeof(result.left));
-               result.stereo = true;
-               for (unsigned i = 0; i < RR_AF_BINS; i++)
-                  result.bins[i] = MAX(result.left[i], result.right[i]);
-            }
+          rr_audio_utility_get(slot, &view) && view.kind == RR_UTILITY_AF_VIEW) {
+         char right_id[80];
+         g_snprintf(right_id, sizeof(right_id), "%s:right", req.stream);
+         rr_af_pair_status_t lanes;
+         result.ready = rr_af_spectrum_read_pair(
+            view.source_a[0] ? req.stream : NULL,
+            view.source_b[0] ? right_id : NULL,
+            result.bins, result.left, result.right, &lanes);
+         result.stereo = lanes.stereo;
+         result.fft_rate_hz = lanes.display_rate;
+         /* Idle or squelched PCM is not necessarily a failure. Keep the
+          * detailed readiness trace available to diagnostics, not as a
+          * repeated default warning. Observed rates may be stale. */
+         static gint64 af_not_ready_log_us[RR_AUDIO_UTILITY_MAX + 1];
+         const gint64 now_us = g_get_monotonic_time();
+         if (!result.ready && slot <= RR_AUDIO_UTILITY_MAX &&
+             (view.source_a[0] || view.source_b[0]) &&
+             now_us - af_not_ready_log_us[slot] > 15 * G_USEC_PER_SEC) {
+            af_not_ready_log_us[slot] = now_us;
+            Log(LOG_DEBUG, "audio.af",
+                "AF Waterfall %u waiting for FFT: mode=%s configured=%u Hz L=%s observed=%u Hz ready=%u R=%s observed=%u Hz ready=%u; check audio.graph.rate",
+                slot, view.rate_auto ? "AUTO" : "fixed", view.rate_hz,
+                view.source_a[0] ? view.source_a : "(unwired)",
+                lanes.left_rate, (unsigned)lanes.left_ready,
+                view.source_b[0] ? view.source_b : "(unwired)",
+                lanes.right_rate, (unsigned)lanes.right_ready);
          }
       }
-      if (result.fft_rate_hz)
+      if (result.fft_rate_hz) {
          result.max_hz = result.fft_rate_hz / 2;
+      }
    } else if (req.source == 'L' || req.source == 'R' || req.source == 'M' || req.source == 'A') {
       if (req.source == 'A') {
          bool l = rr_af_spectrum_read("output:left", result.left);

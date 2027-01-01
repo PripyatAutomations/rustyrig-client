@@ -538,6 +538,7 @@ static const receiver_directory_entry_t *snapshot_receiver(size_t index) {
    return index < snapshot_count ? &snapshot_entries[index] : NULL;
 }
 
+static void snapshot_request(void);
 static gboolean snapshot_timeout(gpointer unused) {
    (void)unused;
    snapshot_timeout_source = 0;
@@ -545,6 +546,12 @@ static gboolean snapshot_timeout(gpointer unused) {
    if (snapshot_pending) {
       snapshot_pending = FALSE;
       directory_initial_ready();
+      if(snapshot_busy) {
+         /* A slow snapshot reply is not the end of a network refresh.
+          * Retry the snapshot without exposing a partially updated model. */
+         snapshot_request();
+         return G_SOURCE_REMOVE;
+      }
 
       if (download_status) {
          gtk_spinner_stop(GTK_SPINNER(download_spinner));
@@ -593,6 +600,28 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
        !memchr(header.source, 0, sizeof(header.source)) || header.busy > 1) {
       return;
    }
+   /* Keep the displayed model and its backing rows intact for the whole
+    * upstream refresh. Intermediate provider results are not UI snapshots. */
+   if(header.busy) {
+      snapshot_busy=TRUE;
+      refresh_request_pending=FALSE;
+      snapshot_pending=FALSE;
+      if(snapshot_timeout_source) {
+         g_source_remove(snapshot_timeout_source);
+         snapshot_timeout_source=0;
+      }
+      g_strlcpy(snapshot_status,header.status,sizeof(snapshot_status));
+      if(directory_tree)gtk_widget_set_sensitive(directory_tree,FALSE);
+      if(refresh_button)gtk_widget_set_sensitive(refresh_button,FALSE);
+      directory_initial_ready();
+      directory_download_wait();
+      if(snapshot_dirty) {
+         snapshot_dirty=FALSE;
+         snapshot_request();
+      }
+      return;
+   }
+   gboolean was_busy=snapshot_busy;
    rr_receiver_directory_snapshot_row_t *rows = g_memdup2((const char *)message->payload + sizeof(header), (size_t)header.count * sizeof(*rows));
    receiver_directory_entry_t *entries = g_new0(receiver_directory_entry_t, header.count);
 
@@ -640,7 +669,7 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
    gboolean needs_refilter = FALSE;
    gboolean selected_changed = FALSE;
    gboolean same_layout =
-      directory_store && directory_page && directory_connection_layout_count == header.count && snapshot_count == header.count && directory_connection_layout;
+      !was_busy && directory_store && directory_page && directory_connection_layout_count == header.count && snapshot_count == header.count && directory_connection_layout;
    for (size_t i = 0; same_layout && i < header.count; ++i) {
       if (g_strcmp0(snapshot_rows[i].url, rows[i].url) || g_strcmp0(snapshot_rows[i].country, rows[i].country)) {
          same_layout = FALSE;
@@ -701,7 +730,8 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
    g_strlcpy(snapshot_info, header.info, sizeof(snapshot_info));
    g_strlcpy(snapshot_error, header.error, sizeof(snapshot_error));
    g_strlcpy(snapshot_source, header.source, sizeof(snapshot_source));
-   snapshot_busy = header.busy != 0;
+   snapshot_busy = FALSE;
+   if(directory_tree)gtk_widget_set_sensitive(directory_tree,TRUE);
    refresh_request_pending = FALSE; /* Core processed the refresh event before this snapshot. */
    snapshot_pending = FALSE;
 
@@ -1787,6 +1817,10 @@ static void filter_changed(GtkWidget *widget, gpointer unused) {
       rrclient_database_setting_set("receiver-directory.show-unavailable",
          gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ? "1" : "0");
    }
+   if(snapshot_busy) {
+      directory_populate_pending=TRUE;
+      return;
+   }
    gtk_tree_model_filter_refilter(directory_filter);
 }
 
@@ -1987,6 +2021,10 @@ static void directory_tree_mapped(GtkWidget *widget, gpointer unused) {
    if (directory_populate_pending) populate();
 }
 static void populate(void) {
+   if(snapshot_busy) {
+      directory_populate_pending=TRUE;
+      return;
+   }
    if (!directory_page) {
       return;
    }
@@ -2005,11 +2043,19 @@ static void populate(void) {
    if (directory_primary_iter(&old_model, &old_iter)) {
       gtk_tree_model_get(old_model, &old_iter, COL_URL, &url, -1);
    }
-   GtkTreeModel *previous_model = gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree));
+   /* The tree holds the sorted model's last reference in normal operation.
+    * Keep it alive explicitly across the detached batch rebuild. */
+   GtkTreeModel *previous_model = g_object_ref(
+      gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree)));
    GHashTable *expanded = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    GtkTreeIter previous;
    gboolean had_groups = gtk_tree_model_get_iter_first(previous_model, &previous);
    directory_expansion_walk(previous_model, NULL, NULL, expanded, FALSE);
+   /* Detach the TreeView while rebuilding thousands of sorted/filterable
+    * rows. Otherwise each insert drives visible model notifications, sorting,
+    * refiltering and layout work on the GTK thread. The filter/sort models
+    * remain alive; reattach before restoring saved expansion/selection. */
+   gtk_tree_view_set_model(GTK_TREE_VIEW(directory_tree), NULL);
    /* Mutating GtkTreeStore implicitly collapses rows. That is not an
     * operator collapse and must not change Connected expansion prefs. */
    directory_restoring_expansion = TRUE;
@@ -2225,6 +2271,8 @@ static void populate(void) {
    g_ptr_array_unref(custom_user_groups);
    /* Restore special groups and any explicitly expanded continents/countries.
     * Opening the directory does not expand geographic groups automatically. */
+   gtk_tree_view_set_model(GTK_TREE_VIEW(directory_tree), previous_model);
+   g_object_unref(previous_model);
    GtkTreeModel *view = gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree));
    char *connected_preference = rrclient_database_setting_get("receiver-directory.connected-expanded");
    gboolean connected_open = connected_preference ? strcmp(connected_preference, "0") != 0 : !had_groups;
@@ -2300,7 +2348,7 @@ static void directory_download_wait(void) {
    if (!busy) {
       return;
    }
-   char *message = g_strdup(snapshot_status[0] ? snapshot_status : "Fetching SDR directory…");
+   char *message = g_strdup("Please wait, updating directories!");
    GtkWidget *label = g_object_get_data(G_OBJECT(download_status), "download-label");
    gtk_label_set_text(GTK_LABEL(label), message);
    gtk_spinner_start(GTK_SPINNER(download_spinner));
@@ -4809,6 +4857,10 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
     * snapshot or first tree click cannot interact with hidden-tab handling.
     * Every toolbar/shortcut activation simply selects this same page. */
    g_object_set_data(G_OBJECT(directory_page), "rr-main-zoom", GINT_TO_POINTER(1));
+   /* Room lifecycle events may add/remove &local-sdr chat tabs asynchronously.
+    * They must not displace this user's actively selected directory page. */
+   g_object_set_data(G_OBJECT(directory_page), "rr-sdr-directory-page",
+                     GINT_TO_POINTER(1));
    GtkWidget *directory_label = gtk_label_new("SDR Directory");
    gtk_tabs_page_set_close_func(directory_page, directory_tab_close);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), directory_page, directory_label);

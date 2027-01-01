@@ -833,7 +833,7 @@ static bool parse_chat_input(const char *msg, bool commands) {
       }
 
       if (active_connection && !active_connection->is_ws) {
-         if (!ws_connected || !active_connection->authenticated) {
+         if (!active_connection->authenticated) {
             ui_print(ui_active_window_name(), "\00304Not connected to IRC server\017");
 
             return false;
@@ -868,12 +868,13 @@ static bool parse_chat_input(const char *msg, bool commands) {
          return !sent;
       }
 
-      if (!ws_connected) {
+      if (!active_connection || !active_connection->is_ws || !active_connection->authenticated) {
          ui_print(ui_active_window_name(), "\00304*** Not connected to server ***\017");
 
          return false;
       }
       dict *d = dict_new();
+      if (!d) return true;
       dict_add(d, "msg.type", "talk");
       dict_add(d, "talk.cmd", "msg");
       dict_add(d, "talk.data", msg);
@@ -897,7 +898,7 @@ static bool parse_chat_input(const char *msg, bool commands) {
          }
       }
 
-      if (!chat_send_paced(rrclient_connection_context(), d, false, NULL, 0)) {
+      if (!chat_send_paced(active_connection, d, false, NULL, 0)) {
          dict_free(d);
       }
    }

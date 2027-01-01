@@ -28,7 +28,12 @@ for required in (
     "r->action == 'I' || r->action == 'J' || r->action == 'P'",
     "if(u->info.kind==RR_UTILITY_AF_VIEW &&",
     'util_save(slot,"rate","auto")',
-    "if(!u->info.rate_auto && format->sample_rate_hz!=u->info.rate_hz)",
+    "if (u->info.rate_auto) {",
+    "source_rate=audio_modem_capture_source_rate(source);",
+    "if (source_rate && format->sample_rate_hz!=source_rate)",
+    "rr_audio_graph_set_pcm_rates(graph, id,",
+    "u->info.rate_auto ? 0u : u->info.rate_hz, 0u)",
+    "(u->info.kind == RR_UTILITY_AF_VIEW && u->info.rate_auto)",
 ):
     assert required in core, f"Missing AF rate contract: {required}"
 

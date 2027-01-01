@@ -107,6 +107,8 @@ bool rrclient_local_bridge_waterfall_at(bool enabled, unsigned zoom, uint64_t ce
 bool rrclient_local_bridge_waterfall_caps(unsigned *min_zoom, unsigned *max_zoom);
 bool rrclient_local_bridge_state(uint64_t *hz, const char **mode);
 bool rrclient_local_bridge_state_vfo(char vfo, uint64_t *hz, const char **mode);
+/* Core-thread copy of the online receiver URL, never a reusable VFO alias. */
+bool rrclient_local_bridge_url_vfo(char vfo,char *url,size_t capacity);
 bool rrclient_local_bridge_tune(uint64_t hz, const char *mode);
 bool rrclient_local_bridge_tune_vfo(char vfo, uint64_t hz, const char *mode);
 bool rrclient_local_bridge_set_frequency(char vfo, uint64_t hz);

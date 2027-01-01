@@ -877,623 +877,6 @@ static void rrclient_terminal_mouse_atexit(void) {
    rrclient_terminal_mouse_release();
 }
 
-/* Scripted receiver directory: stable URL keys, no catalog traversal in draw. */
-static rrui_form_t *sdr_form, *sdr_detail, *sdr_mark_form;
-static rrui_form_t *sdr_add_form, *sdr_sources_form;
-static guint tui_sdr_sources = RR_SDR_SOURCE_ALL;
-static tui_window_t *sdr_tab;
-static bool tui_sdr_show_unavailable, tui_sdr_show_web_only, tui_sdr_connected, tui_sdr_favorites, tui_sdr_proxy_bridge;
-static char tui_sdr_search[128], tui_sdr_message[256];
-static char *sdr_signature, *sdr_target;
-static gint64 sdr_checked;
-static void sdr_rebuild(bool force);
-static void sdr_action(rrui_form_t *, const char *, const char *, void *);
-static const char *tui_sdr_country(const receiver_directory_entry_t *r) {
-   return r && r->country && *r->country ? r->country : "Unknown";
-}
-
-static bool tui_sdr_is_connected(const receiver_directory_entry_t *r) {
-   return r && r->url && (rrclient_local_bridge_connected(r->url) || rrclient_receiver_is_connected_any(r->url));
-}
-
-static bool tui_sdr_contains(const char *text, const char *needle) {
-   if (!text) {
-      return false;
-   }
-   char *lower = g_ascii_strdown(text, -1);
-   bool found = g_strrstr(lower, needle) != NULL;
-   g_free(lower);
-
-   return found;
-}
-
-static bool tui_sdr_matches(const receiver_directory_entry_t *r) {
-   /* Favorites remain listed regardless of availability. Other entries
-    * honor the unchecked Show unavailable filter, as in the GTK browser. */
-   if (!r) {
-      return false;
-   }
-   if (!rr_sdr_source_visible(r->driver, r->catalog, r->manual, tui_sdr_sources)) {
-      return false;
-   }
-   /* Mirror GTK: browser-only rows require explicit visibility opt-in,
-    * including favorites and SpyServer/Airspy catalog metadata. */
-   if (receiver_directory_entry_web_only(r) && !tui_sdr_show_web_only) {
-      return false;
-   }
-
-   if (!r->favorite && !tui_sdr_show_unavailable && !receiver_directory_entry_listed_available(r)) {
-      return false;
-   }
-
-   if (tui_sdr_connected && !tui_sdr_is_connected(r)) {
-      return false;
-   }
-
-   if (tui_sdr_favorites && !r->favorite) {
-      return false;
-   }
-
-   if (!tui_sdr_search[0]) {
-      return true;
-   }
-   char *needle = g_ascii_strdown(tui_sdr_search, -1);
-   const char *fields[] = {r->name, r->location, r->country, r->url, r->grid, r->contact, r->hardware, r->description, NULL};
-   bool match = false;
-
-   for (unsigned i = 0; i < G_N_ELEMENTS(fields) - 1; i++) {
-      if (fields[i] && tui_sdr_contains(fields[i], needle)) {
-         match = true;
-         break;
-      }
-   }
-
-   g_free(needle);
-
-   return match;
-}
-
-static gint tui_sdr_country_compare(gconstpointer av, gconstpointer bv) {
-   const char *a = av, *b = bv;
-
-   return g_ascii_strcasecmp(a, b);
-}
-
-static gint tui_sdr_entry_compare(gconstpointer av, gconstpointer bv) {
-   const size_t a = *(const size_t *)av, b = *(const size_t *)bv;
-   const receiver_directory_entry_t *ra = receiver_directory_receiver(a);
-   const receiver_directory_entry_t *rb = receiver_directory_receiver(b);
-   int cmp = g_ascii_strcasecmp(ra && ra->location ? ra->location : "", rb && rb->location ? rb->location : "");
-
-   return cmp ? cmp : g_ascii_strcasecmp(ra && ra->name ? ra->name : "", rb && rb->name ? rb->name : "");
-}
-
-static size_t sdr_field(rrui_form_t *f, const char *id) {
-   for (size_t i = 0; i < rrui_form_count(f); i++) {
-      rrui_field_t x;
-      if (rrui_form_field(f, i, &x) && !strcmp(x.widget->id, id)) {
-         return i;
-      }
-   }
-   return SIZE_MAX;
-}
-static const receiver_directory_entry_t *tui_sdr_current(void) {
-   rrui_field_t x;
-   if (!sdr_form || !rrui_form_field(sdr_form, sdr_field(sdr_form, "receivers"), &x) || x.selected == SIZE_MAX) {
-      return NULL;
-   }
-   const char *key = rrui_form_value(sdr_form, "receivers");
-   return key && *key ? receiver_directory_find_url(key) : NULL;
-}
-static char *sdr_clean(const char *raw) {
-   char *valid = g_utf8_make_valid(raw ? raw : "", -1);
-   GString *out = g_string_new("");
-   for (const char *p = valid; *p; p = g_utf8_next_char(p)) {
-      gunichar ch = g_utf8_get_char(p);
-      g_string_append_unichar(out, g_unichar_iscntrl(ch) || g_unichar_type(ch) == G_UNICODE_FORMAT ? ' ' : ch);
-   }
-   g_free(valid);
-   return g_string_free(out, FALSE);
-}
-static void sdr_label(rrui_form_t *f, const char *id, const char *value) {
-   char *clean = sdr_clean(value);
-   if (g_utf8_strlen(clean, -1) > 512) {
-      *g_utf8_offset_to_pointer(clean, 512) = 0;
-   }
-   rrui_form_set_value(f, id, clean);
-   g_free(clean);
-}
-static void sdr_notice(const char *message) {
-   sdr_label(sdr_form, "message", message);
-   tui_redraw_request();
-}
-static void tui_sdr_connect_receiver(const receiver_directory_entry_t *r) {
-
-   if (!r || !r->url) {
-      return;
-   }
-
-   if (rrclient_local_bridge_connected(r->url)) {
-      rrclient_local_bridge_disconnect_url(r->url);
-
-      return;
-   }
-
-   if (rrclient_receiver_is_connected(r->url)) {
-      rrclient_receiver_disconnect(r->url);
-
-      return;
-   }
-
-   if (!receiver_directory_entry_accessible(r)) {
-      const char *reason = receiver_directory_entry_web_only(r) ?
-         "Web-only receiver: no native API access. Open its website instead." :
-         r->flagged ? "Directory flagged this receiver. Mark Good to allow a native connection attempt." :
-         r->deleted ? "Receiver removed from upstream directory." :
-         r->offline ? "Receiver reported offline; see Info." :
-         r->local_state && !strcmp(r->local_state, "restricted") ?
-            "Receiver locally marked restricted. Mark Good to allow a connection attempt." :
-         r->local_state && !strcmp(r->local_state, "unreachable") ?
-            "Receiver locally marked unreachable; see Info." :
-         !r->driver ? "Receiver protocol unknown; no native bridge." :
-         "No supported native connection for this receiver; see Info.";
-      g_strlcpy(tui_sdr_message, reason, sizeof(tui_sdr_message));
-      return;
-   }
-
-   if (tui_sdr_proxy_bridge) {
-      if (!rrclient_receiver_connect_room_ex(r->url, false, NULL, true)) {
-         g_strlcpy(tui_sdr_message, "Unable to start proxy rrbridge: select an authenticated RustyRig server.", sizeof(tui_sdr_message));
-      } else {
-         g_strlcpy(tui_sdr_message, "Requesting remote SDR bridge...", sizeof(tui_sdr_message));
-      }
-
-      return;
-   }
-
-   /* Local rrbridge is the default, with no rrserver required. */
-   if (!rrclient_local_bridge_connect_driver(r->url, r->driver && *r->driver ? r->driver : "kiwi")) {
-      g_strlcpy(tui_sdr_message, "Unable to start local rrbridge (check executable/module and Client Log).", sizeof(tui_sdr_message));
-   } else {
-      g_strlcpy(tui_sdr_message, "Starting local SDR bridge...", sizeof(tui_sdr_message));
-   }
-}
-
-static void sdr_rebuild(bool force) {
-   if (!sdr_form) {
-      return;
-   }
-   const char *wanted = rrui_form_value(sdr_form, "receivers");
-   char *saved = g_strdup(wanted ? wanted : "");
-   GHashTable *groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_array_unref);
-   GList *countries = NULL;
-   size_t total = receiver_directory_count(), matched = 0;
-   GString *sig = g_string_new("");
-   for (size_t i = 0; i < total; i++) {
-      const receiver_directory_entry_t *r = receiver_directory_receiver(i);
-      if (!r || !r->url || !*r->url || !tui_sdr_matches(r)) {
-         continue;
-      }
-      matched++;
-      const char *country = tui_sdr_country(r);
-      GArray *indices = g_hash_table_lookup(groups, country);
-      if (!indices) {
-         indices = g_array_new(FALSE, FALSE, sizeof(size_t));
-         g_hash_table_insert(groups, g_strdup(country), indices);
-         countries = g_list_prepend(countries, g_strdup(country));
-      }
-      g_array_append_val(indices, i);
-      g_string_append_printf(sig, "%s\037%s\037%s\037%s\037%s\037%d,%d,%d,%d,%d,%d\n", r->url, country, r->name ? r->name : "", r->location ? r->location : "",
-                             r->local_state ? r->local_state : "", r->favorite, tui_sdr_is_connected(r), receiver_directory_entry_accessible(r), r->users,
-                             r->users_max, r->missing_upstream);
-   }
-   char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, sig->str, sig->len);
-   g_string_free(sig, TRUE);
-   bool changed = force || g_strcmp0(sdr_signature, digest);
-   if (changed) {
-      g_free(sdr_signature);
-      sdr_signature = g_strdup(digest);
-      rrui_form_list_clear(sdr_form, "receivers");
-      countries = g_list_sort(countries, tui_sdr_country_compare);
-      size_t row = 0, first = SIZE_MAX, chosen = SIZE_MAX;
-      for (GList *c = countries; c; c = c->next) {
-         GArray *indices = g_hash_table_lookup(groups, c->data);
-         char *key = g_strdup_printf("@country:%s", (char *)c->data);
-         char *label = g_strdup_printf("%s (%u)", (char *)c->data, indices->len);
-         char *clean = sdr_clean(label);
-         if (rrui_form_list_header(sdr_form, "receivers", key, clean)) {
-            row++;
-         }
-         g_free(key);
-         g_free(label);
-         g_free(clean);
-         g_array_sort(indices, tui_sdr_entry_compare);
-         for (guint j = 0; j < indices->len; j++) {
-            const receiver_directory_entry_t *r = receiver_directory_receiver(g_array_index(indices, size_t, j));
-            bool connected = tui_sdr_is_connected(r), available = receiver_directory_entry_accessible(r);
-            const char *state = r->favorite && r->missing_upstream                                                      ? "WARNING: Removed upstream"
-                                : connected                                                                             ? "Connected"
-                                : r->deleted                                                                            ? "Deleted"
-                                : r->flagged                                                                            ? "Flagged"
-                                : r->offline                                                                            ? "Reported offline"
-                                : receiver_directory_entry_web_only(r)                                                ? "Web-only"
-                                : !strcmp(r->driver ? r->driver : "", "spyserver") && !r->manual                      ? "Metadata only"
-                                : r->local_state && strcmp(r->local_state, "unknown") && strcmp(r->local_state, "good") ? r->local_state
-                                : !r->driver || (strcmp(r->driver, "kiwi") && strcmp(r->driver, "openwebrx"))           ? "Unsupported"
-                                : r->ext_api <= 0                                                                       ? "No API access"
-                                : r->ext_api > 0 && r->users_max > r->ext_api                                           ? "API limited"
-                                : available                                                                             ? "Available"
-                                                                                                                        : "Unavailable";
-            label = g_strdup_printf(" %s [%-9s] %-28s  %-20s %d/%d  %s", r->favorite ? "*" : " ", rr_sdr_platform_label(r->driver),
-                                    r->name && *r->name ? r->name : r->url, r->location ? r->location : "", r->users, r->users_max, state);
-            clean = sdr_clean(label);
-            if (rrui_form_list_append_color(sdr_form, "receivers", r->url, clean,
-                                            r->favorite && r->missing_upstream ? 0xffaa33
-                                            : connected                        ? 0x70d898
-                                            : available                        ? UINT32_MAX
-                                                                               : 0xb5a0a0)) {
-               if (first == SIZE_MAX) {
-                  first = row;
-               }
-               if (!strcmp(saved, r->url)) {
-                  chosen = row;
-               }
-               row++;
-            }
-            g_free(clean);
-            g_free(label);
-         }
-      }
-      if (first != SIZE_MAX) {
-         rrui_form_select(sdr_form, sdr_field(sdr_form, "receivers"), chosen != SIZE_MAX ? chosen : first);
-      }
-      tui_redraw_request();
-   }
-   g_free(digest);
-   g_free(saved);
-   g_list_free_full(countries, g_free);
-   g_hash_table_unref(groups);
-   char *summary = g_strdup_printf("%zu / %zu receivers | %s", matched, total, receiver_directory_status());
-   char *clean = sdr_clean(summary);
-   if (g_utf8_strlen(clean, -1) > 512) {
-      *g_utf8_offset_to_pointer(clean, 512) = 0;
-   }
-   if (g_strcmp0(rrui_form_value(sdr_form, "summary"), clean)) {
-      rrui_form_set_value(sdr_form, "summary", clean);
-      tui_redraw_request();
-   }
-   g_free(clean);
-   g_free(summary);
-}
-static void sdr_detail_action(rrui_form_t *f, const char *id, const char *action, void *unused) {
-   (void)id;
-   (void)unused;
-   if (!strcmp(action, "close") || !strcmp(action, "dialog.close")) {
-      sdr_detail = NULL;
-      rrui_form_free(f);
-      tui_redraw_request();
-   }
-}
-static void sdr_show_detail(const receiver_directory_entry_t *r) {
-   const rrclient_ui_required_t req[] = {{"name", RRUI_LABEL, false}, {"url", RRUI_LABEL, false}};
-   sdr_detail = rrclient_ui_layout_load("sdr-info.rrs", RRUI_DIALOG, req, G_N_ELEMENTS(req), sdr_detail_action);
-   if (!sdr_detail) {
-      return;
-   }
-   const char *ids[] = {"name",     "url",         "location", "country", "grid",     "contact",         "antenna",
-                        "hardware", "description", "state",    "reason",  "profiles", "selected_profile"};
-   const char *values[] = {r->name,        r->url,         r->location,     r->country,         r->grid,   r->contact, r->antenna, r->hardware,
-                           r->description, r->local_state, r->local_reason, r->profile_summary, r->profile};
-   for (unsigned i = 0; i < G_N_ELEMENTS(ids); i++) {
-      sdr_label(sdr_detail, ids[i], values[i]);
-   }
-   if (!rrui_tui_open(sdr_detail)) {
-      rrui_form_free(sdr_detail);
-      sdr_detail = NULL;
-   }
-}
-static void sdr_mark_action(rrui_form_t *f, const char *id, const char *action, void *unused) {
-   (void)id;
-   (void)unused;
-   const char *state = rrui_form_value(f, "states");
-   if (!strcmp(action, "apply") && sdr_target && state &&
-       (!strcmp(state, "good") || !strcmp(state, "unreachable") || !strcmp(state, "restricted") || !strcmp(state, "unknown"))) {
-      bool ok = receiver_directory_set_state(sdr_target, state, !strcmp(state, "unknown") ? "" : "User report; receiver was not probed");
-      sdr_notice(ok ? "Receiver mark saved." : "Unable to save receiver mark.");
-   }
-   sdr_mark_form = NULL;
-   rrui_form_free(f);
-   g_clear_pointer(&sdr_target, g_free);
-   sdr_rebuild(true);
-}
-static void sdr_show_mark(const receiver_directory_entry_t *r) {
-   const rrclient_ui_required_t req[] = {{"states", RRUI_LIST, false}};
-   sdr_mark_form = rrclient_ui_layout_load("sdr-mark.rrs", RRUI_DIALOG, req, G_N_ELEMENTS(req), sdr_mark_action);
-   if (!sdr_mark_form) {
-      return;
-   }
-   g_free(sdr_target);
-   sdr_target = g_strdup(r->url);
-   const char *states[] = {"good", "unreachable", "restricted", "unknown"};
-   for (unsigned i = 0; i < G_N_ELEMENTS(states); i++) {
-      rrui_form_list_append(sdr_mark_form, "states", states[i], states[i]);
-   }
-   rrui_form_select(sdr_mark_form, sdr_field(sdr_mark_form, "states"), 3);
-   if (!rrui_tui_open(sdr_mark_form)) {
-      rrui_form_free(sdr_mark_form);
-      sdr_mark_form = NULL;
-      g_clear_pointer(&sdr_target, g_free);
-   }
-}
-static void sdr_add_close(void) {
-   if (!sdr_add_form) {
-      return;
-   }
-   rrui_tui_close(sdr_add_form);
-   rrui_form_free(sdr_add_form);
-   sdr_add_form = NULL;
-}
-static void sdr_add_action(rrui_form_t *form, const char *id, const char *action, void *unused) {
-   (void)id;
-   (void)unused;
-   if (!strcmp(action, "cancel") || !strcmp(action, "dialog.close")) {
-      sdr_add_close();
-      return;
-   }
-   if (strcmp(action, "save")) {
-      return;
-   }
-   rr_receiver_manual_add_t req = {0};
-   const char *url = rrui_form_value(form, "url");
-   const char *name = rrui_form_value(form, "name");
-   const char *username = rrui_form_value(form, "username");
-   const char *password = rrui_form_value(form, "password");
-   const char *bridge = rrui_form_value(form, "bridge");
-   const char *driver = rrui_form_value(form, "driver");
-   const char *sdr_profile = rrui_form_value(form, "profile");
-   if (!url || strlen(url) >= sizeof(req.url) || (name && strlen(name) >= sizeof(req.name)) || (username && strlen(username) >= sizeof(req.username)) ||
-       (password && strlen(password) >= sizeof(req.password)) || (sdr_profile && strlen(sdr_profile) >= sizeof(req.profile))) {
-      rrui_form_set_value(form, "message", "Invalid URL or field too long.");
-      return;
-   }
-   g_strlcpy(req.driver, driver ? driver : "kiwi", sizeof(req.driver));
-   g_strlcpy(req.profile, sdr_profile ? sdr_profile : "", sizeof(req.profile));
-   if (!strcmp(req.driver, "openwebrx") && ((username && *username) || (password && *password))) {
-      rrui_form_set_value(form, "message", "OpenWebRX authentication is not supported; leave Kiwi credentials blank.");
-      return;
-   }
-   req.proxy = bridge && !strcmp(bridge, "remote");
-   const char *profile = rrui_form_value(form, "proxy_server");
-   if (req.proxy && (!profile || !*profile || strlen(profile) >= sizeof(req.proxy_profile))) {
-      rrui_form_set_value(form, "message", "Choose an online rrserver proxy.");
-      return;
-   }
-   if (profile) {
-      g_strlcpy(req.proxy_profile, profile, sizeof(req.proxy_profile));
-   }
-   if (req.proxy && password && *password) {
-      rrui_form_set_value(form, "message", "Password-protected Kiwi requires local bridge (no proxy forwarding).");
-      return;
-   }
-   g_strlcpy(req.url, url, sizeof(req.url));
-   g_strlcpy(req.name, name ? name : "", sizeof(req.name));
-   g_strlcpy(req.username, username ? username : "", sizeof(req.username));
-   g_strlcpy(req.password, password ? password : "", sizeof(req.password));
-   req.connect = rrui_form_checked(form, "connect");
-   if (!receiver_directory_add_manual(&req)) {
-      memset(&req, 0, sizeof(req));
-      rrui_form_set_value(form, "message", "Invalid SDR URL, driver, profile or credentials.");
-      return;
-   }
-   bool connected = true;
-   if (req.connect) {
-      if (req.proxy) {
-         connected = rrclient_connection_select(req.proxy_profile) && rrclient_receiver_connect_room_ex(req.url, false, NULL, true);
-      } else {
-         connected = rrclient_local_bridge_connect_driver(req.url, req.driver);
-      }
-   }
-   memset(&req, 0, sizeof(req));
-   sdr_add_close();
-   sdr_notice(connected ? "SDR added." : "SDR added; connection failed.");
-   sdr_rebuild(true);
-}
-static void sdr_add_open(void) {
-   if (sdr_add_form || rrui_tui_modal_active()) {
-      return;
-   }
-   const rrclient_ui_required_t required[] = {{"url", RRUI_ENTRY, false},     {"name", RRUI_ENTRY, false},        {"driver", RRUI_LIST, false},
-                                              {"profile", RRUI_ENTRY, false}, {"username", RRUI_ENTRY, false},    {"password", RRUI_ENTRY, true},
-                                              {"bridge", RRUI_LIST, false},   {"proxy_server", RRUI_LIST, false}, {"connect", RRUI_CHECKBOX, false}};
-   sdr_add_form = rrclient_ui_layout_load("sdr-add.rrs", RRUI_DIALOG, required, G_N_ELEMENTS(required), sdr_add_action);
-   if (!sdr_add_form) {
-      sdr_notice("Add SDR dialog unavailable.");
-      return;
-   }
-   rrui_form_list_append(sdr_add_form, "driver", "kiwi", "KiwiSDR");
-   rrui_form_list_append(sdr_add_form, "driver", "openwebrx", "OpenWebRX / OpenWebRX+");
-   rrui_form_set_value(sdr_add_form, "driver", "kiwi");
-   rrui_form_list_append(sdr_add_form, "bridge", "local", "Local rrbridge");
-   rrui_form_list_append(sdr_add_form, "bridge", "remote", "Proxy via rrserver");
-   rrui_form_set_value(sdr_add_form, "bridge", tui_sdr_proxy_bridge ? "remote" : "local");
-   const char *selected = rrclient_selected_server();
-   for (unsigned i = 0;; i++) {
-      const char *profile = rrclient_connection_iter(i);
-      if (!profile) {
-         break;
-      }
-      rrconn_t *connection = rrclient_connection_find(profile);
-      if (!connection || !connection->is_ws || !connection->authenticated || rrclient_connection_state(profile) != 1) {
-         continue;
-      }
-      rrui_form_list_append(sdr_add_form, "proxy_server", profile, profile);
-   }
-   if (selected) {
-      rrui_form_set_value(sdr_add_form, "proxy_server", selected);
-   }
-   rrui_form_set_checked(sdr_add_form, "connect", true);
-   if (!rrui_tui_open(sdr_add_form)) {
-      sdr_add_close();
-   }
-}
-static void sdr_sources_close(void) {
-   if (sdr_sources_form) {
-      rrui_tui_close(sdr_sources_form);
-      rrui_form_free(sdr_sources_form);
-      sdr_sources_form = NULL;
-   }
-}
-static void sdr_sources_action(rrui_form_t *form, const char *id, const char *action, void *unused) {
-   (void)id;
-   (void)unused;
-   if (!strcmp(action, "apply") || !strcmp(action, "all")) {
-      guint mask = 0;
-      for (guint i = 0; i < G_N_ELEMENTS(rr_sdr_source_options); i++) {
-         const rr_sdr_source_option_t *option = &rr_sdr_source_options[i];
-         if (!strcmp(action, "all") || rrui_form_checked(form, option->id))
-            mask |= option->flag;
-      }
-      tui_sdr_sources = mask;
-      rr_sdr_sources_save(mask);
-   }
-   sdr_sources_close();
-   sdr_rebuild(true);
-}
-static void sdr_sources_open(void) {
-   if (sdr_sources_form || rrui_tui_modal_active())
-      return;
-   rrclient_ui_required_t fields[G_N_ELEMENTS(rr_sdr_source_options)];
-   for (guint i = 0; i < G_N_ELEMENTS(rr_sdr_source_options); i++)
-      fields[i] = (rrclient_ui_required_t){rr_sdr_source_options[i].id, RRUI_CHECKBOX, false};
-   sdr_sources_form = rrclient_ui_layout_load("sdr-sources.rrs", RRUI_DIALOG, fields, G_N_ELEMENTS(fields), sdr_sources_action);
-   if (!sdr_sources_form)
-      return;
-   for (guint i = 0; i < G_N_ELEMENTS(rr_sdr_source_options); i++) {
-      const rr_sdr_source_option_t *option = &rr_sdr_source_options[i];
-      rrui_form_set_checked(sdr_sources_form, option->id, (tui_sdr_sources & option->flag) != 0);
-   }
-   if (!rrui_tui_open(sdr_sources_form))
-      sdr_sources_close();
-}
-static void sdr_action(rrui_form_t *f, const char *id, const char *action, void *unused) {
-   (void)id;
-   (void)unused;
-   if (!strcmp(action, "add")) {
-      sdr_add_open();
-      return;
-   }
-   if (!strcmp(action, "sources")) {
-      sdr_sources_open();
-      return;
-   }
-   if (!strcmp(action, "reset")) {
-      rrui_form_set_value(f, "search", "");
-      rrui_form_set_checked(f, "available", false);
-      rrui_form_set_checked(f, "web_only", false);
-      rrui_form_set_checked(f, "connected", false);
-      rrui_form_set_checked(f, "favorites", false);
-   }
-   tui_sdr_show_unavailable = rrui_form_checked(f, "available");
-   tui_sdr_show_web_only = rrui_form_checked(f, "web_only");
-   tui_sdr_connected = rrui_form_checked(f, "connected");
-   tui_sdr_favorites = rrui_form_checked(f, "favorites");
-   tui_sdr_proxy_bridge = rrui_form_checked(f, "proxy");
-   const char *search = rrui_form_value(f, "search");
-   g_strlcpy(tui_sdr_search, search ? search : "", sizeof(tui_sdr_search));
-   const receiver_directory_entry_t *r = tui_sdr_current();
-   if (!strcmp(action, "random")) {
-      /* Reservoir sampling: one uniform choice among eligible filtered
-       * receivers; never toggle an existing connection off. */
-      size_t eligible = 0;
-      const receiver_directory_entry_t *pick = NULL;
-      for (size_t i = 0; i < receiver_directory_count(); i++) {
-         const receiver_directory_entry_t *candidate = receiver_directory_receiver(i);
-         if (!candidate || !candidate->url || !receiver_directory_entry_accessible(candidate) || tui_sdr_is_connected(candidate) ||
-             !tui_sdr_matches(candidate)) {
-            continue;
-         }
-         if (g_random_double() < 1.0 / (double)++eligible) {
-            pick = candidate;
-         }
-      }
-      if (!pick) {
-         sdr_notice("No accessible, disconnected SDR matches the filters.");
-         return;
-      }
-      char *description = receiver_directory_display(pick->url);
-      tui_sdr_message[0] = 0;
-      tui_sdr_connect_receiver(pick);
-      char *notice = g_strdup_printf("%s: %s", tui_sdr_message[0] ? tui_sdr_message : "Random SDR", description);
-      sdr_notice(notice);
-      g_free(notice);
-      g_free(description);
-   } else if (!strcmp(action, "connect")) {
-      char *description = r ? receiver_directory_display(r->url) : NULL;
-      tui_sdr_message[0] = 0;
-      tui_sdr_connect_receiver(r);
-      char *notice = g_strdup_printf("%s%s%s", tui_sdr_message[0] ? tui_sdr_message : "Connection change requested.", description ? " — " : "",
-                                     description ? description : "");
-      sdr_notice(notice);
-      g_free(notice);
-      g_free(description);
-   } else if (!strcmp(action, "info") && r) {
-      sdr_show_detail(r);
-      return;
-   } else if (!strcmp(action, "mark") && r) {
-      sdr_show_mark(r);
-      return;
-   } else if (!strcmp(action, "favorite") && r) {
-      bool ok = receiver_directory_set_favorite(r->url, !r->favorite);
-      sdr_notice(ok ? "Favorite updated." : "Unable to update favorite.");
-   } else if (!strcmp(action, "refresh")) {
-      char force = 1;
-      rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
-      event_emit_message(&request);
-      sdr_notice("Directory refresh requested.");
-   }
-   sdr_rebuild(false);
-}
-static bool sdr_init(tui_window_t *w) {
-   const rrclient_ui_required_t req[] = {{"receivers", RRUI_LIST, false},     {"search", RRUI_ENTRY, false},       {"available", RRUI_CHECKBOX, false},
-                                         {"web_only", RRUI_CHECKBOX, false}, {"connected", RRUI_CHECKBOX, false}, {"favorites", RRUI_CHECKBOX, false}, {"proxy", RRUI_CHECKBOX, false}};
-   tui_sdr_sources = rr_sdr_sources_load();
-   sdr_form = rrclient_ui_layout_load("sdr-directory.rrs", RRUI_PANEL, req, G_N_ELEMENTS(req), sdr_action);
-   if (!sdr_form) {
-      return false;
-   }
-   if (!rrui_tui_tab_attach(w, sdr_form)) {
-      rrui_form_free(sdr_form);
-      sdr_form = NULL;
-      return false;
-   }
-   sdr_tab = w;
-   sdr_rebuild(true);
-   char force = 0;
-   rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
-   event_emit_message(&request);
-   rrui_form_set_focus(sdr_form, sdr_field(sdr_form, "receivers"));
-   return true;
-}
-static void sdr_tick(void) {
-   if (sdr_form && tui_active_window() == sdr_tab && g_get_monotonic_time() - sdr_checked >= 1000000) {
-      sdr_checked = g_get_monotonic_time();
-      sdr_rebuild(false);
-   }
-}
-static void sdr_shutdown(void) {
-   sdr_sources_close();
-   sdr_add_close();
-   if (sdr_tab) {
-      rrui_tui_tab_detach(sdr_tab);
-   }
-   rrui_form_free(sdr_form);
-   rrui_form_free(sdr_detail);
-   rrui_form_free(sdr_mark_form);
-   sdr_form = sdr_detail = sdr_mark_form = NULL;
-   sdr_tab = NULL;
-   g_clear_pointer(&sdr_signature, g_free);
-   g_clear_pointer(&sdr_target, g_free);
-}
 static void tui_sdr_safe_text(const char *s, int width) {
    for (int i = 0; i < width && s && s[i]; i++) {
       unsigned char c = (unsigned char)s[i];
@@ -2590,14 +1973,8 @@ static bool rrclient_sdr_hotkey(tui_window_t *win, unsigned key, unsigned mods, 
    (void)mods;
    (void)user_data;
 
-   if (tui_window_focus("SDR Directory")) {
-      sdr_rebuild(false);
-      tui_redraw_request();
-
-      return true;
-   }
-
-   return false;
+   event_emit("client.receiver-directory.show", NULL, NULL);
+   return true;
 }
 
 static bool rrclient_server_hotkey(tui_window_t *win, unsigned key, unsigned modifiers, void *user_data) {
@@ -2684,6 +2061,7 @@ static bool rrclient_tui_action(const char *id, void *input, void *data) {
 /* Ctrl+C opens the same modal form infrastructure used by other TUI
  * dialogs. No direct terminal writes or additional fake window/tab. */
 static rrui_form_t *tui_exit_form;
+static char tui_exit_reason[IRC_MSGLEN];
 void shutdown_app(int signum);
 static void rrclient_tui_exit_close(void) {
    rrui_form_t *f = tui_exit_form;
@@ -2703,12 +2081,13 @@ static void rrclient_tui_exit_action(rrui_form_t *f, const char *id,
    } else if (!strcmp(action, "exit")) {
       rrclient_tui_exit_close();
       Log(LOG_INFO, "tui", "Exit confirmed by user");
+      rrclient_quit_servers(tui_exit_reason);
       shutdown_app(0);
    }
 }
-static void rrclient_tui_exit_ask(tui_window_t *win) {
-   (void)win;
+void rrclient_tui_exit_request(const char *reason) {
    if (tui_exit_form || rrui_tui_modal_active()) return;
+   g_strlcpy(tui_exit_reason, reason && *reason ? reason : "Client exiting", sizeof(tui_exit_reason));
    const rrclient_ui_required_t required[] = {
       {"message", RRUI_LABEL, false}, {"cancel", RRUI_BUTTON, false},
       {"exit", RRUI_BUTTON, false}
@@ -2716,7 +2095,7 @@ static void rrclient_tui_exit_ask(tui_window_t *win) {
    tui_exit_form = rrclient_ui_layout_load("exit-confirm.rrs", RRUI_DIALOG,
       required, G_N_ELEMENTS(required), rrclient_tui_exit_action);
    if (!tui_exit_form) {
-      Log(LOG_WARN, "tui", "Cannot load exit confirmation; ignoring Ctrl+C");
+      Log(LOG_WARN, "tui", "Cannot load exit confirmation; ignoring exit request");
       return;
    }
    /* Make Enter cancel by default; Exit requires deliberate selection. */
@@ -2737,7 +2116,7 @@ static bool rrclient_tui_dispatch(tui_window_t *win,const char *key,unsigned mod
    (void)unused;
    if ((mods & TERMKEY_KEYMOD_CTRL) &&
        (!g_ascii_strcasecmp(key,"C") || (key[0]==3 && !key[1]))) {
-      rrclient_tui_exit_ask(win);
+      rrclient_tui_exit_request(NULL);
       return true;
    }
    if (!(mods & (TERMKEY_KEYMOD_ALT | TERMKEY_KEYMOD_CTRL)) &&
@@ -2825,7 +2204,6 @@ static gboolean tui_clock_cb_real(gpointer user_data) {
       return G_SOURCE_REMOVE;
    }
 
-   sdr_tick();
    rrclient_tui_workspace_refresh();
    // Over SSH: repaint only when the minute turns over (or on first tick)
    static time_t last_repaint = 0;
@@ -3009,7 +2387,6 @@ bool rrclient_cleanup(void) {
     * terminal. Restore cooked mode before potentially slow network/audio
     * shutdown. If interrupted later, the user's shell retains echo. */
    if (ui_mode == UI_MODE_TUI) {
-      sdr_shutdown();
       rrclient_tui_workspace_shutdown();
       rrclient_tui_script_picker_shutdown();
       tui_fini();
@@ -3783,11 +3160,7 @@ int main(int argc, char *argv[]) {
       // One shared tab per system output type, independent of server count.
       tui_window_create("host log");
       tui_window_create("client log");
-      tui_window_t *sdr_tab = tui_window_create("SDR Directory");
-
-      if (sdr_tab) {
-         sdr_init(sdr_tab);
-      }
+      tui_window_create("SDR Directory");
       event_on_binary("media.frame.log", rrclient_tui_host_log_frame, NULL);
       log_add_callback(rrclient_tui_log_print_va, LOG_CALLBACK_FILTERED);
       rrclient_tui_workspace_init();

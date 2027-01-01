@@ -2148,7 +2148,7 @@ static gpointer fetch(gpointer user) {
       .allow_http = true
    };
    rr_http_response_t response = {0};
-   bool received = rr_http_perform_extended(&req, &response, directory_http_header, j);
+   bool received = rr_http_perform_redirects(&req, &response, 5, directory_http_header, j);
    j->result = received ? 0 : (response.transport_code ? response.transport_code : 2);
    j->status = response.status;
    if (!received)
@@ -2293,14 +2293,13 @@ static gboolean finish(gpointer unused) {
       }
       job_free();
       completion_source = 0;
-      changed();
       /* A forced refresh of multiple providers must not stop after the
        * first secondary feed, even if its upstream is unavailable. */
       if (force_spyserver_after_kiwi) {
          force_spyserver_after_kiwi = false;
          force_spyserver_next = true;
       }
-      receiver_directory_refresh_force(false);
+      if(!receiver_directory_refresh_force(false))changed();
       return G_SOURCE_REMOVE;
    }
    GPtrArray *list = job->parsed;
@@ -2357,7 +2356,6 @@ static gboolean finish(gpointer unused) {
    cache_write();
    job_free();
    completion_source = 0;
-   changed();
    if (force_openwebrx_after_kiwi) {
       force_openwebrx_after_kiwi = false;
       force_openwebrx_next = true;
@@ -2366,7 +2364,9 @@ static gboolean finish(gpointer unused) {
       force_spyserver_after_kiwi = false;
       force_spyserver_next = true;
    }
-   receiver_directory_refresh_force(false);
+   /* The next provider publishes its own busy notification. Do not
+    * advertise an idle snapshot between consecutive upstream requests. */
+   if(!receiver_directory_refresh_force(false))changed();
    return G_SOURCE_REMOVE;
 }
 

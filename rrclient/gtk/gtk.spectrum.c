@@ -30,6 +30,7 @@
 #include "gtk.audio-routing.h"
 #include "gtk.tuning-group.h"
 #include "gtk.waterfall.geometry.h"
+#include "gtk.waterfall.gpu.h"
 
 /* All buttons and RustyScript snapshot requests use this one GTK-thread
  * exporter. A PNG is the displayed pixels, not a reconstructed RF FFT. */
@@ -54,6 +55,125 @@ static GtkWidget *waterfall_drawing_new(void) {
    GtkWidget *drawing = gtk_drawing_area_new();
    g_signal_connect(drawing, "realize", G_CALLBACK(waterfall_content_cursor), NULL);
    return drawing;
+}
+#ifdef RR_WATERFALL_GPU_GL
+static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,gpointer unused);
+static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
+   const char *disabled=g_getenv("RR_WATERFALL_SOFTWARE");
+   if(disabled && !strcmp(disabled,"1")) {
+      static gboolean logged=FALSE;
+      if(!logged) {
+         Log(LOG_INFO,"gtk.waterfall",
+             "Waterfalls: CPU/Cairo rendering (RR_WATERFALL_SOFTWARE=1)");
+         logged=TRUE;
+      }
+      return drawing;
+   }
+   GtkWidget *surface=gtk_overlay_new();
+   GtkWidget *gpu=gtk_gl_area_new();
+   gtk_gl_area_set_required_version(GTK_GL_AREA(gpu),3,2);
+   gtk_gl_area_set_use_es(GTK_GL_AREA(gpu),FALSE);
+   /* GTK must render at least once even when the FFT is still empty.
+    * Auto rendering also makes initial context probing independent of
+    * the 'GPU-only 3D' checkbox and first PCM frame. */
+   gtk_gl_area_set_auto_render(GTK_GL_AREA(gpu),TRUE);
+   gtk_widget_set_hexpand(gpu,TRUE);
+   gtk_widget_set_vexpand(gpu,TRUE);
+   gtk_widget_set_halign(gpu,GTK_ALIGN_FILL);
+   gtk_widget_set_valign(gpu,GTK_ALIGN_FILL);
+   gtk_container_add(GTK_CONTAINER(surface),gpu);
+   gtk_widget_set_hexpand(drawing,TRUE);
+   gtk_widget_set_vexpand(drawing,TRUE);
+   gtk_widget_set_halign(drawing,GTK_ALIGN_FILL);
+   gtk_widget_set_valign(drawing,GTK_ALIGN_FILL);
+   gtk_overlay_add_overlay(GTK_OVERLAY(surface),drawing);
+   static gboolean gpu_candidate_logged=FALSE;
+   if(!gpu_candidate_logged) {
+      Log(LOG_INFO,"gtk.waterfall",
+          "Waterfalls: OpenGL enabled; hardware renderer check pending");
+      gpu_candidate_logged=TRUE;
+   }
+   rr_wf_gl_state_t *state=g_new0(rr_wf_gl_state_t,1);
+   g_object_set_data_full(G_OBJECT(gpu),"rr-wf-gl-state",state,rr_wf_gl_state_free);
+   g_object_set_data(G_OBJECT(gpu),"rr-wf-owner",owner);
+   g_object_set_data(G_OBJECT(gpu),"rr-wf-rf",GINT_TO_POINTER(rf));
+   g_object_set_data(G_OBJECT(gpu),"rr-wf-drawing",drawing);
+   g_object_set_data(G_OBJECT(drawing),"rr-wf-gl-area",gpu);
+   g_signal_connect(gpu,"render",G_CALLBACK(waterfall_gpu_render),NULL);
+   g_signal_connect(gpu,"unrealize",G_CALLBACK(rr_wf_gl_release),NULL);
+   return surface;
+}
+static gboolean waterfall_gpu_active(GtkWidget *drawing) {
+   GtkWidget *gpu=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(!gpu)return FALSE;
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(gpu),"rr-wf-gl-state");
+   return state && state->ready && !state->failed;
+}
+static void waterfall_gpu_queue(GtkWidget *drawing) {
+   if(!drawing)return;
+   gtk_widget_queue_draw(drawing);
+   GtkWidget *gpu=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(gpu && gtk_widget_get_realized(gpu))
+      gtk_gl_area_queue_render(GTK_GL_AREA(gpu));
+}
+#else
+static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
+   (void)owner;(void)rf;
+   static gboolean logged=FALSE;
+   if(!logged) {
+      Log(LOG_INFO,"gtk.waterfall",
+          "Waterfalls: CPU/Cairo rendering (OpenGL not compiled in)");
+      logged=TRUE;
+   }
+   return drawing;
+}
+static gboolean waterfall_gpu_active(GtkWidget *drawing) {
+   (void)drawing;return FALSE;
+}
+static void waterfall_gpu_queue(GtkWidget *drawing) {
+   if(drawing)gtk_widget_queue_draw(drawing);
+}
+#endif
+
+/* One shared preference, not a per-FFT processing option. Disabled by
+ * default to preserve the existing Cairo 3D perspective fallback. */
+#define WATERFALL_REQUIRE_GPU_KEY "ui.waterfall.3d-require-gpu"
+static gint waterfall_require_gpu_for_3d=-1;
+static void waterfall_queue_all_viewers(void);
+static gboolean waterfall_3d_requires_gpu(void) {
+   if(waterfall_require_gpu_for_3d<0) {
+      char *saved=rrclient_database_setting_get(WATERFALL_REQUIRE_GPU_KEY);
+      waterfall_require_gpu_for_3d=saved && !strcmp(saved,"1");
+      g_free(saved);
+   }
+   return waterfall_require_gpu_for_3d!=0;
+}
+static gboolean waterfall_perspective_enabled(unsigned dimension,unsigned flow,
+                                              GtkWidget *drawing) {
+   return dimension==1 && (!waterfall_3d_requires_gpu() ||
+                          waterfall_gpu_active(drawing));
+}
+static void waterfall_require_gpu_toggled(GtkCheckMenuItem *item,gpointer unused) {
+   (void)unused;
+   waterfall_require_gpu_for_3d=gtk_check_menu_item_get_active(item);
+   rrclient_database_setting_set(WATERFALL_REQUIRE_GPU_KEY,
+                                  waterfall_require_gpu_for_3d?"1":"0");
+   Log(LOG_INFO,"gtk.waterfall",
+       "3D waterfall hardware-only policy: %s",
+       waterfall_require_gpu_for_3d?"enabled":"disabled (Cairo allowed)");
+   /* Redraw immediately, including detached fullscreen viewers. */
+   waterfall_queue_all_viewers();
+}
+static GtkWidget *waterfall_gpu_policy_menu(void) {
+   GtkWidget *item=gtk_check_menu_item_new_with_label(
+      "Disable 3D when GPU unavailable");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item),
+                                   waterfall_3d_requires_gpu());
+   gtk_widget_set_tooltip_text(item,
+      "When enabled, use 2D instead of CPU-rendered 3D if OpenGL cannot run.");
+   g_signal_connect(item,"toggled",
+       G_CALLBACK(waterfall_require_gpu_toggled),NULL);
+   return item;
 }
 static char *waterfall_safe_field(const char *value) {
    GString *out = g_string_sized_new(48);
@@ -208,7 +328,35 @@ static GtkWidget *waterfall_camera_button(void) {
    return button;
 }
 
-#define HISTORY 48
+/* Keep enough samples for expanded panels/fullscreen views. The renderer
+ * consumes only the visible portion: retention does not imply extra paints. */
+#define HISTORY 1024
+#define RF_HISTORY 1024
+#define WATERFALL_TIME_ROW_PX 2.0
+/* History storage remains at full resolution; only the viewport changes. */
+static double waterfall_2d_pitch(unsigned scale,unsigned count,int height,
+                                  unsigned classic_rows) {
+   if(scale==3)
+      return count ? (double)MAX(1,height)/MIN(count,classic_rows) : WATERFALL_TIME_ROW_PX;
+   return WATERFALL_TIME_ROW_PX*(1u<<MIN(scale,2));
+}
+#define WATERFALL_3D_ROW_PX 3.0
+/* Each viewer retains distinct 2D/3D history origins. */
+enum { WF_ORIGIN_TOP, WF_ORIGIN_BOTTOM, WF_ORIGIN_LEFT, WF_ORIGIN_RIGHT };
+static unsigned waterfall_origin_active(unsigned dimension,unsigned origin_2d,unsigned origin_3d) {
+   return dimension ? origin_3d : origin_2d;
+}
+static unsigned waterfall_origin_flow(unsigned dimension,unsigned origin_2d,unsigned origin_3d) {
+   return waterfall_origin_active(dimension,origin_2d,origin_3d)>=WF_ORIGIN_LEFT;
+}
+/* Logical time runs downward. 2D's newest row starts at 0, while
+ * perspective 3D starts at the far end of its plotting area. */
+static gboolean waterfall_origin_reverse_2d(unsigned origin) {
+   return origin==WF_ORIGIN_BOTTOM || origin==WF_ORIGIN_LEFT;
+}
+static gboolean waterfall_origin_reverse_3d(unsigned origin) {
+   return origin==WF_ORIGIN_TOP || origin==WF_ORIGIN_RIGHT;
+}
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
 #define SPECTRUM_HOVER_FONT 20
@@ -369,17 +517,68 @@ static gboolean spectrum_fullscreen_key(GtkWidget *window, GdkEventKey *event, g
    return FALSE;
 }
 
+/* Auto is stored as 4; explicit levels 0..3 bypass adaptation.
+ * Sampling the actual painter cost avoids GPU-model guessing. */
+#define WATERFALL_3D_AUTO 4u
+typedef struct {
+   unsigned level,slow,fast,samples,gpu_frames;
+   gint64 last_change_us;
+} waterfall_auto_quality_t;
+static unsigned waterfall_3d_quality(unsigned preference,
+                                      waterfall_auto_quality_t *state) {
+   if(preference!=WATERFALL_3D_AUTO)return MIN(preference,3u);
+   if(!state->samples && !state->last_change_us)state->level=2;
+   return MIN(state->level,3u);
+}
+static gboolean waterfall_3d_quality_sample(unsigned preference,
+   waterfall_auto_quality_t *state,gint64 elapsed_us) {
+   if(preference!=WATERFALL_3D_AUTO || elapsed_us<=0)return FALSE;
+   const gint64 now=g_get_monotonic_time();
+   if(!state->samples && !state->last_change_us)state->level=2;
+   state->samples++;
+   /* Lower quickly on repeated >18ms frames; only raise after sustained
+    * <6.5ms frames. Hold every change for 2s to avoid oscillation. */
+   if(elapsed_us>18000) {
+      state->slow++;
+      state->fast=0;
+   } else if(elapsed_us<6500) {
+      state->fast++;
+      if(state->slow)state->slow--;
+   } else {
+      state->slow=state->fast=0;
+   }
+   if(now-state->last_change_us<2000000)return FALSE;
+   if(state->slow>=4 && state->level>0) {
+      state->level--;
+      state->last_change_us=now;
+      state->slow=state->fast=0;
+      return TRUE;
+   }
+   if(state->fast>=30 && state->level<3) {
+      state->level++;
+      state->last_change_us=now;
+      state->slow=state->fast=0;
+      return TRUE;
+   }
+   return FALSE;
+}
 typedef struct {
    char *server, *room;
    char *member;
    char *gain_setting_key;
-   char *palette_setting_key, *flow_setting_key;
-   unsigned flow; /* 0 = vertical, 1 = horizontal */
+   char *palette_setting_key, *history_scale_key;
+   char *origin_2d_key, *origin_3d_key;
+   unsigned origin_2d, origin_3d, history_scale;
    GtkWidget *fullscreen, *fullscreen_drawing;
    GtkWidget *drawing, *mode, *gain, *source;
    GtkWidget *hover_widget;
    double hover_x, hover_y;
-   unsigned preferred_span_hz, palette_index, style;
+   unsigned preferred_span_hz, palette_index, style, dimension;
+   unsigned perspective_angle, perspective_height, perspective_depth, perspective_quality;
+   waterfall_auto_quality_t auto_quality;
+   char *perspective_angle_key, *perspective_height_key, *perspective_depth_key,
+        *perspective_quality_key;
+   char *dimension_setting_key;
    char *span_setting_key, *pan_setting_key;
    uint32_t max_hz, fft_rate_hz; /* useful band and actual FFT clock */
    double pan_hz, drag_start_x, drag_start_pan;
@@ -400,11 +599,23 @@ typedef struct {
    char source_id[64];
    char source_mode;
    gint64 streams_requested_at;
-   double display_gain_db;
+   double display_gain_db, exaggeration;
+   char *exaggeration_key;
    unsigned modem_rx_hz, modem_tx_hz;
    GtkWidget *modem_rx_spin, *modem_tx_spin;
 } spectrum_panel_t;
 static GList *af_viewers;
+/* Display-only contrast around a low-level pivot; 1x is unchanged. */
+static double waterfall_exaggerate(double v,double factor) {
+   return CLAMP(.20+(v-.20)*CLAMP(factor,1.,5.),0.,1.);
+}
+static double waterfall_exaggeration_load(const char *key) {
+   char *saved=rrclient_database_setting_get(key),*end=NULL;
+   double n=saved?g_ascii_strtod(saved,&end):1.;
+   if(!saved || end==saved || *end || !isfinite(n))n=1.;
+   g_free(saved);
+   return CLAMP(n,1.,5.);
+}
 static double level(float db, double gain_db) {
    /* The FFT normalization uses 8192, half the signed 16-bit full scale. Correct the reference, then show a fixed -90..-30 dBFS window. */
    return CLAMP((db + 30.0 + gain_db) / 60.0, 0.0, 1.0);
@@ -512,10 +723,9 @@ static void waterfall_option_activate(GtkCheckMenuItem *item, gpointer user) {
    waterfall_option_t *opt = user;
    *opt->value = opt->index;
    waterfall_save(opt->key, opt->index);
-   gtk_widget_queue_draw(opt->drawing);
-   if (opt->fullscreen && *opt->fullscreen) {
-      gtk_widget_queue_draw(*opt->fullscreen);
-   }
+   waterfall_gpu_queue(opt->drawing);
+   if (opt->fullscreen && *opt->fullscreen)
+      waterfall_gpu_queue(*opt->fullscreen);
 }
 
 static void waterfall_option_free(gpointer data, GClosure *closure) {
@@ -525,6 +735,80 @@ static void waterfall_option_free(gpointer data, GClosure *closure) {
    g_free(opt);
 }
 
+typedef struct {
+   double *value;
+   char *key;
+   GtkWidget *drawing;
+   GtkWidget **fullscreen;
+} wf_exaggeration_control_t;
+static void wf_exaggeration_changed(GtkRange *range,gpointer user) {
+   wf_exaggeration_control_t *control=user;
+   *control->value=CLAMP(gtk_range_get_value(range),1.,5.);
+   waterfall_gain_save(control->key,*control->value);
+   waterfall_gpu_queue(control->drawing);
+   if(control->fullscreen && *control->fullscreen)
+      waterfall_gpu_queue(*control->fullscreen);
+}
+static void wf_exaggeration_control_destroy(gpointer data) {
+   wf_exaggeration_control_t *control=data;
+   g_free(control->key);
+   g_free(control);
+}
+static gboolean wf_exaggeration_dialog_idle(gpointer user) {
+   wf_exaggeration_control_t *control=user;
+   /* Wait until GtkMenuShell releases its mouse/keyboard grab. Otherwise
+    * the scale inside even a separate dialog may still refuse dragging. */
+   GtkWidget *toplevel=gtk_widget_get_toplevel(control->drawing);
+   GtkWindow *parent=GTK_IS_WINDOW(toplevel)?GTK_WINDOW(toplevel):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Waterfall Exaggeration",
+      parent,GTK_DIALOG_DESTROY_WITH_PARENT,"_Close",GTK_RESPONSE_CLOSE,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+   gtk_container_set_border_width(GTK_CONTAINER(box),12);
+   GtkWidget *label=gtk_label_new("Exaggeration (1.0× = normal, 5.0× = maximum)");
+   GtkWidget *scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,1.,5.,.1);
+   gtk_scale_set_digits(GTK_SCALE(scale),1);
+   gtk_widget_set_size_request(scale,250,-1);
+   gtk_range_set_value(GTK_RANGE(scale),*control->value);
+   gtk_widget_set_tooltip_text(scale,
+      "Display-only peak contrast; no changes to audio, FFT or input level.");
+   gtk_box_pack_start(GTK_BOX(box),label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(box),scale,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(area),box);
+   /* Live updates while dragging; controls are owned by the menu item, which
+    * remains alive during this nested GTK dialog event loop. */
+   g_signal_connect(scale,"value-changed",
+                    G_CALLBACK(wf_exaggeration_changed),control);
+   gtk_widget_show_all(dialog);
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+   return G_SOURCE_REMOVE;
+}
+static void wf_exaggeration_menu_activate(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   wf_exaggeration_control_t *original=user;
+   /* The menu item may be destroyed when its menu is dismissed. The idle
+    * callback therefore owns its own copy of the preference binding. */
+   wf_exaggeration_control_t *control=g_new0(wf_exaggeration_control_t,1);
+   *control=*original;
+   control->key=g_strdup(original->key);
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,wf_exaggeration_dialog_idle,
+      control,wf_exaggeration_control_destroy);
+}
+static GtkWidget *waterfall_exaggeration_item(double *value,const char *key,
+      GtkWidget *drawing,GtkWidget **fullscreen) {
+   GtkWidget *item=gtk_menu_item_new_with_label("Exaggeration…");
+   wf_exaggeration_control_t *control=g_new0(wf_exaggeration_control_t,1);
+   control->value=value;
+   control->key=g_strdup(key);
+   control->drawing=drawing;
+   control->fullscreen=fullscreen;
+   g_object_set_data_full(G_OBJECT(item),"rr-wf-exaggeration-control",
+      control,(GDestroyNotify)wf_exaggeration_control_destroy);
+   g_signal_connect(item,"activate",
+      G_CALLBACK(wf_exaggeration_menu_activate),control);
+   return item;
+}
 static GtkWidget *waterfall_menu(const char *const *names, unsigned count, unsigned selected, unsigned *value, const char *key, GtkWidget *drawing, GtkWidget **fullscreen) {
    GtkWidget *menu = gtk_menu_new();
    GSList *group = NULL;
@@ -555,21 +839,46 @@ static GtkWidget *waterfall_menu(const char *const *names, unsigned count, unsig
    return menu;
 }
 
-static void waterfall_flow_load(char **key, unsigned *flow,
-                                const char *gain_key, const char *kind) {
+static void waterfall_origin_load(char **key,unsigned *origin,
+                                  const char *gain_key,const char *kind,
+                                  const char *mode,unsigned fallback) {
    g_free(*key);
-   *key = waterfall_view_key(gain_key, kind, "flow");
-   *flow = waterfall_pref(*key, 0, 1);
+   *key=waterfall_view_key(gain_key,kind,mode);
+   /* Honor the previous per-view flow preference on first use, without
+    * linking the independent 2D and 3D origin choices thereafter. */
+   char *legacy_key=waterfall_view_key(gain_key,kind,"flow");
+   const unsigned legacy_flow=waterfall_pref(legacy_key,0,1);
+   g_free(legacy_key);
+   const unsigned migrated=legacy_flow ?
+      (!strcmp(mode,"origin-2d")?WF_ORIGIN_RIGHT:WF_ORIGIN_LEFT) : fallback;
+   *origin=waterfall_pref(*key,migrated,WF_ORIGIN_RIGHT);
 }
-static GtkWidget *waterfall_flow_menu(unsigned *flow, const char *key,
-                                      GtkWidget *drawing, GtkWidget **fullscreen) {
-   static const char *const directions[] = {"Vertical (down)", "Horizontal (left)"};
-   GtkWidget *item = gtk_menu_item_new_with_label("Waterfall flow");
+static GtkWidget *waterfall_origin_menu(unsigned *origin,const char *key,
+                                        const char *mode,GtkWidget *drawing,
+                                        GtkWidget **fullscreen) {
+   static const char *const names[]={"Top","Bottom","Left","Right"};
+   GtkWidget *item=gtk_menu_item_new_with_label(mode);
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(item),
-      waterfall_menu(directions, G_N_ELEMENTS(directions), *flow, flow, key, drawing, fullscreen));
+      waterfall_menu(names,G_N_ELEMENTS(names),*origin,origin,key,drawing,fullscreen));
    return item;
 }
-
+static void waterfall_history_scale_load(char **key,unsigned *scale,
+                                         const char *gain_key,const char *kind) {
+   g_free(*key);
+   *key=waterfall_view_key(gain_key,kind,"2d-history-scale");
+   *scale=waterfall_pref(*key,0,3);
+}
+static GtkWidget *waterfall_history_scale_menu(unsigned *scale,const char *key,
+                                         GtkWidget *drawing,GtkWidget **fullscreen) {
+   static const char *const labels[]={
+      "Accurate (2 px / row)","Relaxed (4 px / row)",
+      "Sparse (8 px / row)","Classic stretch (48 AF / 32 RF rows)"
+   };
+   GtkWidget *item=gtk_menu_item_new_with_label("2D history scale");
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(item),
+      waterfall_menu(labels,G_N_ELEMENTS(labels),*scale,scale,key,drawing,fullscreen));
+   return item;
+}
 static const char *const af_styles[] = {"Spectrum + Waterfall", "Spectrum", "Waterfall", "Bars", "Waterfall + Bars"};
 
 static const char *const rf_styles[] = {"Waterfall", "Spectrum", "Spectrum + Waterfall"};
@@ -625,9 +934,9 @@ static void af_view_settings_load(spectrum_panel_t *p) {
 }
 
 static void af_view_redraw(spectrum_panel_t *p) {
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -639,15 +948,42 @@ static void af_view_set_span(spectrum_panel_t *p, unsigned span) {
    af_view_redraw(p);
 }
 
-static unsigned af_source_bin(const spectrum_panel_t *p, unsigned x_bin) {
+/* Sample at a *screen* pixel, not the next integer FFT bin. This
+ * prevents stair-step spectrum peaks and checkerboard waterfall columns
+ * without doing another FFT or adding PCM-side work. Frequency axes and
+ * clicks retain the same source-Nyquist/zoom mapping. */
+static double af_fractional_bin(const spectrum_panel_t *p,
+                                double x, int width) {
    double low, high;
    af_view_bounds(p, &low, &high);
-   double hz = low + (high - low) * x_bin / (RR_AF_BINS - 1.);
-
-   const double nyquist = p->fft_rate_hz ? p->fft_rate_hz / 2. : RR_AF_MAX_HZ;
-   return (unsigned)CLAMP(round(hz * (RR_AF_BINS - 1.) / nyquist), 0., RR_AF_BINS - 1.);
+   const double nyquist=p->fft_rate_hz ? p->fft_rate_hz*.5 : RR_AF_MAX_HZ;
+   const double hz=low+(high-low)*CLAMP(x/MAX(1.,width-1.),0.,1.);
+   return CLAMP(hz*(RR_AF_BINS-1.)/MAX(1.,nyquist),
+                0.,RR_AF_BINS-1.);
+}
+static double af_sample_db(const float *bins,double index) {
+   const unsigned first=(unsigned)index;
+   const unsigned second=MIN(first+1,RR_AF_BINS-1);
+   const double part=index-first;
+   return bins[first]*(1.-part)+bins[second]*part;
 }
 
+/* A subpixel signal must survive when several source FFT bins share one
+ * display column. Interpolate only while magnified; when compressed, use
+ * the strongest real bin intersecting the pixel footprint. No synthetic
+ * frequency resolution or extra audio-side DSP is introduced. */
+static double af_pixel_db(const float *bins,double center,double half_span) {
+   if(half_span<=.5)
+      return af_sample_db(bins,center);
+   const unsigned first=(unsigned)CLAMP(ceil(center-half_span),0.,RR_AF_BINS-1.);
+   const unsigned last=(unsigned)CLAMP(floor(center+half_span),0.,RR_AF_BINS-1.);
+   if(first>last)
+      return af_sample_db(bins,center);
+   double peak=bins[first];
+   for(unsigned i=first+1;i<=last;i++)
+      peak=MAX(peak,bins[i]);
+   return peak;
+}
 static double af_hz_to_x(const spectrum_panel_t *p, unsigned hz, int width) {
    double low, high;
    af_view_bounds(p, &low, &high);
@@ -700,6 +1036,8 @@ static void af_pan_move(spectrum_panel_t *p, double x, int width) {
  * the spectrogram. Overlay buttons remain separate siblings. */
 static GtkWidget *af_input_drawing(GtkWidget *input) {
    GtkWidget *drawing = g_object_get_data(G_OBJECT(input), "rr-af-drawing");
+   if(!drawing)
+      drawing=g_object_get_data(G_OBJECT(input),"rr-wf-drawing");
    return drawing ? drawing : input;
 }
 static gboolean af_motion(GtkWidget *widget, GdkEventMotion *event, gpointer data) {
@@ -712,7 +1050,7 @@ static gboolean af_motion(GtkWidget *widget, GdkEventMotion *event, gpointer dat
    p->hover_x = event->x;
    p->hover_y = event->y;
    if (p->dragging && (event->state & GDK_BUTTON1_MASK)) {
-      const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+      const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
       af_pan_move(p, rr_waterfall_frequency_x(&g, event->x, event->y), g.width);
    }
    gtk_widget_queue_draw(widget);
@@ -720,7 +1058,8 @@ static gboolean af_motion(GtkWidget *widget, GdkEventMotion *event, gpointer dat
 }
 static gboolean af_leave(GtkWidget *widget, GdkEventCrossing *event, gpointer data) {
    spectrum_panel_t *p = data;
-   (void)event;
+   /* Moving into a child render window is not leaving the waterfall. */
+   if(event->detail == GDK_NOTIFY_INFERIOR)return FALSE;
    widget = af_input_drawing(widget);
    if (p->hover_widget == widget) {
       p->hover_widget = NULL;
@@ -736,7 +1075,7 @@ static gboolean af_release(GtkWidget *widget, GdkEventButton *event, gpointer da
    if (event->button != 1 || !p->dragging) {
       return FALSE;
    }
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    af_pan_move(p, rr_waterfall_frequency_x(&g, event->x, event->y), g.width);
    p->dragging = false;
    if (p->drag_moved) {
@@ -767,7 +1106,7 @@ static void af_offset_update(spectrum_panel_t *p, bool tx, unsigned hz) {
    }
 
    if (p->drawing) {
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
    }
 }
 
@@ -789,7 +1128,27 @@ static GtkWidget *af_input_new(GtkWidget *drawing, spectrum_panel_t *p) {
    gtk_widget_add_events(input, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
       GDK_POINTER_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
    g_object_set_data(G_OBJECT(input), "rr-af-drawing", drawing);
-   gtk_container_add(GTK_CONTAINER(input), drawing);
+   gtk_container_add(GTK_CONTAINER(input), waterfall_gpu_surface(drawing,p,FALSE));
+   /* A GtkGLArea has its own native GdkWindow. In accelerated 3D mode
+    * it can receive pointer events before the outer event box, unlike
+    * the old Cairo-only drawing. Attach to both possible event targets.
+    * Returning TRUE for a handled right click prevents duplicate popups
+    * if the event propagates to the parent event box. */
+   GtkWidget *targets[] = { drawing,
+#ifdef RR_WATERFALL_GPU_GL
+      g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area"),
+#endif
+   };
+   for(guint i=0;i<G_N_ELEMENTS(targets);i++) {
+      GtkWidget *target=targets[i];
+      if(!target)continue;
+      gtk_widget_add_events(target,GDK_BUTTON_PRESS_MASK |
+         GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
+      g_signal_connect(target,"button-press-event",G_CALLBACK(af_click),p);
+      g_signal_connect(target,"button-release-event",G_CALLBACK(af_release),p);
+      g_signal_connect(target,"motion-notify-event",G_CALLBACK(af_motion),p);
+      g_signal_connect(target,"leave-notify-event",G_CALLBACK(af_leave),p);
+   }
    g_signal_connect(input, "button-press-event", G_CALLBACK(af_click), p);
    g_signal_connect(input, "button-release-event", G_CALLBACK(af_release), p);
    g_signal_connect(input, "motion-notify-event", G_CALLBACK(af_motion), p);
@@ -838,7 +1197,7 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
    }
    if (event->type == GDK_BUTTON_PRESS && event->button == 1) {
       p->dragging = p->drag_moved = false;
-      const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+      const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
       if (!rr_waterfall_plot_contains(&g, event->x, event->y)) return TRUE;
       p->dragging = true;
       p->drag_start_x = rr_waterfall_frequency_x(&g, event->x, event->y);
@@ -852,111 +1211,280 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
    return af_context_menu(widget, event, data);
 }
 
+/* A display-only complexity budget: fewer sampled frequency columns and
+ * fewer *drawn* history ridges. All source FFT and history data are retained. */
+static unsigned waterfall_3d_columns(int width,unsigned quality) {
+   static const unsigned budgets[]={48,96,160,256};
+   return MIN((unsigned)MAX(8,width),budgets[MIN(quality,3)]);
+}
+static unsigned waterfall_3d_row_stride(unsigned quality) {
+   static const unsigned stride[]={4,2,1,1};
+   return stride[MIN(quality,3)];
+}
+static unsigned waterfall_3d_drawn_rows(unsigned visible,unsigned stride) {
+   return (visible+stride-1)/stride;
+}
+/* Time geometry uses a fixed pitch even with only a few received rows.
+ * When enlarged, the extra projected depth exposes additional samples. */
+static unsigned waterfall_3d_visible_rows(unsigned count,unsigned limit,
+                                           double projected_depth) {
+   const unsigned fit=MAX(1,(unsigned)ceil(MAX(1.,projected_depth)/
+                                       WATERFALL_3D_ROW_PX));
+   return MIN(MIN(count,limit),fit);
+}
+/* 3D perspective is a presentation of the same FFT history, not another
+ * signal-processing path. Each ribbon segment takes its own palette color
+ * from its measured frequency bin; a single max-per-row color obscures
+ * weak adjacent signals and looks nothing like an SDR relief display. */
+static void af_draw_perspective(cairo_t *cr,spectrum_panel_t *p,
+                                int width,int height) {
+   const int columns=(int)waterfall_3d_columns(width,waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
+   const unsigned stride=waterfall_3d_row_stride(waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
+   const unsigned max_rows[]={48,160,HISTORY};
+   const double depth_ratios[]={.40,.57,.70};
+   const double projected_depth=height*depth_ratios[MIN(p->perspective_angle,2)];
+   const unsigned visible=waterfall_3d_visible_rows(p->count,
+               max_rows[MIN(p->perspective_depth,2)],projected_depth);
+   const unsigned ridges=waterfall_3d_drawn_rows(visible,stride);
+   const double lean[]={.055,.12,.20};
+   const double depth[]={.40,.57,.70};
+   const double reliefs[]={.23,.36,.49};
+   const double side=MAX(5.,width*.012);
+   const double skew=lean[MIN(p->perspective_angle,2)]*width;
+   const double depth_y=depth[MIN(p->perspective_angle,2)]*height;
+   const double front_width=MAX(1.,width-skew-side*2);
+   const double floor_y=height-5.;
+   const double relief=height*reliefs[MIN(p->perspective_height,2)];
+   const double half_bin=fabs(af_fractional_bin(p,1.,columns)-
+                              af_fractional_bin(p,0.,columns))*.5;
+   const unsigned palette=p->palette_index==AF_STEREO_PALETTE ?
+                          0:p->palette_index;
+   double values[257];
+   cairo_save(cr);
+   cairo_rectangle(cr,0,0,width,height);
+   cairo_clip(cr);
+   cairo_set_antialias(cr,CAIRO_ANTIALIAS_BEST);
+   /* Receding frequency/time floor grid. */
+   cairo_set_source_rgba(cr,.42,.62,.75,.20);
+   cairo_set_line_width(cr,1.);
+   for(int i=0;i<=6;i++) {
+      const double d=i/6.;
+      const double x=side+d*skew, y=floor_y-d*depth_y;
+      cairo_move_to(cr,x,y);
+      cairo_line_to(cr,x+front_width,y);
+   }
+   for(int i=0;i<=8;i++) {
+      const double x=side+front_width*i/8.;
+      cairo_move_to(cr,x,floor_y);
+      cairo_line_to(cr,x+skew,floor_y-depth_y);
+   }
+   cairo_stroke(cr);
+   /* Oldest first for painter-correct occlusion; newest ridge on top. */
+   for(int ridge=(int)ridges-1;ridge>=0;ridge--) {
+      const unsigned age=(unsigned)ridge*stride;
+      const float *bins=p->rows[(p->head+HISTORY-1-age)%HISTORY];
+      const double d=MIN(1.,age*WATERFALL_3D_ROW_PX/MAX(1.,depth_y));
+      const double x0=side+d*skew;
+      const double baseline=floor_y-d*depth_y;
+      const double scale=relief*(1.-d*.38);
+      for(int i=0;i<=columns;i++) {
+         const double b=af_fractional_bin(p,(double)i*(columns-1)/columns,
+                                          columns);
+         values[i]=waterfall_exaggerate(level(af_pixel_db(bins,b,half_bin),p->display_gain_db),p->exaggeration);
+      }
+      /* Thin filled segment walls retain per-frequency palette detail.
+       * Avoid per-pixel image allocation or filtering the FFT itself. */
+      for(int i=0;i<columns;i++) {
+         const double u0=(double)i/columns,u1=(double)(i+1)/columns;
+         const double x1=x0+u0*front_width,x2=x0+u1*front_width;
+         const double v0=values[i],v1=values[i+1];
+         const double v=MAX(v0,v1);
+         const uint32_t rgb=palette_pixel(v,palette);
+         const double r=((rgb>>16)&255)/255.;
+         const double g=((rgb>>8)&255)/255.;
+         const double b=(rgb&255)/255.;
+         cairo_new_path(cr);
+         cairo_move_to(cr,x1,baseline);
+         cairo_line_to(cr,x1,baseline-v0*scale);
+         cairo_line_to(cr,x2,baseline-v1*scale);
+         cairo_line_to(cr,x2,baseline);
+         cairo_close_path(cr);
+         /* Slope-dependent lighting gives the relief readable facets,
+          * while the palette continues to encode actual signal strength. */
+         const double light=CLAMP(.78-(v1-v0)*.72,.52,1.12);
+         cairo_set_source_rgba(cr,CLAMP(r*light,0.,1.),
+                                 CLAMP(g*light,0.,1.),
+                                 CLAMP(b*light,0.,1.),.27+.48*(1.-d));
+         cairo_fill(cr);
+      }
+      /* Draw crisp ridge highlights separately from the filled walls. */
+      cairo_new_path(cr);
+      for(int i=0;i<=columns;i++) {
+         const double x=x0+front_width*i/columns;
+         const double y=baseline-values[i]*scale;
+         if(!i)cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+      }
+      if(age==0) {
+         cairo_set_source_rgba(cr,0.,0.,0.,.85);
+         cairo_set_line_width(cr,3.6);
+         cairo_stroke_preserve(cr);
+         cairo_set_source_rgba(cr,.90,.97,1.,1.);
+         cairo_set_line_width(cr,1.8);
+      } else {
+         cairo_set_source_rgba(cr,.76,.92,1.,.24+.58*(1.-d));
+         cairo_set_line_width(cr,.75);
+      }
+      cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+}
 static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
    spectrum_panel_t *p = data;
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    int width = g.width, height = g.height;
 
    if (width < 8 || height < 8) {
       return FALSE;
    }
-   cairo_set_source_rgb(cr, 0.05, 0.085, 0.13);
-   cairo_paint(cr);
+   const gboolean gpu=waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),
+                      widget) && waterfall_gpu_active(widget);
+   if(!gpu) {
+      cairo_set_source_rgb(cr, 0.05, 0.085, 0.13);
+      cairo_paint(cr);
+   }
    spectrum_geometry_begin(cr, &g);
    int mode = (int)p->style;
-   bool bars = mode == 3 || mode == 4;
-   bool trace = mode == 0 || mode == 1 || bars;
-   bool waterfall = mode == 0 || mode == 2 || mode == 4;
+   const bool three_d=waterfall_perspective_enabled(p->dimension,
+                                                     waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget);
+   bool bars = !three_d && (mode == 3 || mode == 4);
+   bool trace = !three_d && (mode == 0 || mode == 1 || bars);
+   bool waterfall = !three_d && (mode == 0 || mode == 2 || mode == 4);
 
    int plot_height = g.plot_height;
    int trace_height = trace ? (waterfall ? MIN(plot_height, MAX(34, plot_height / 4)) : plot_height) : 0;
 
+   if(three_d && p->count && !gpu) {
+      cairo_save(cr);
+      if(waterfall_origin_reverse_3d(p->origin_3d)) {
+         cairo_translate(cr,0.,plot_height);
+         cairo_scale(cr,1.,-1.);
+      }
+      af_draw_perspective(cr,p,width,plot_height);
+      cairo_restore(cr);
+   }
+
    if (trace && p->count) {
-      cairo_set_line_width(cr, 1.1);
-      cairo_set_source_rgb(cr, 0.43, 0.79, 0.99);
-
-      for (unsigned i = 0; i < RR_AF_BINS; i++) {
-         /* Trace and waterfall must sample the same visible zoomed bins. */
-         unsigned source_bin = af_source_bin(p, i);
-         double x = (double)i * (width - 1) / (RR_AF_BINS - 1);
-         double y = trace_height - 3 - level(p->current[source_bin], p->display_gain_db) * (trace_height - 6);
-
-         if (bars) {
-            double bar_width = MAX(1.0, width / (double)RR_AF_BINS - 1);
-
-            if (waterfall) {
-               cairo_set_source_rgba(cr, .43, .79, .99, .72);
-               cairo_rectangle(cr, x, y, bar_width, trace_height - y);
-               cairo_fill(cr);
-               cairo_set_source_rgb(cr, .43, .79, .99);
-            } else {
-               cairo_rectangle(cr, x, y, bar_width, trace_height - y);
-            }
-         } else if (i == 0) {
-            cairo_move_to(cr, x, y);
-         } else {
-            cairo_line_to(cr, x, y);
-         }
+      cairo_save(cr);
+      cairo_set_antialias(cr,CAIRO_ANTIALIAS_BEST);
+      cairo_set_line_join(cr,CAIRO_LINE_JOIN_ROUND);
+      cairo_set_line_width(cr,1.35);
+      /* Draw a single filled contour instead of thousands of 1px bars.
+       * It retains narrow peaks, gives lower-level signals continuity,
+       * and avoids the comb-shaped outline when the viewer is scaled. */
+      const double bottom=trace_height-1.;
+      const double trace_bin_half_span=fabs(af_fractional_bin(p,1.,width)-
+                                           af_fractional_bin(p,0.,width))*.5;
+      cairo_move_to(cr,0.,bottom);
+      for(int x=0;x<width;x++) {
+         const double index=af_fractional_bin(p,x+.5,width);
+         const double strength=waterfall_exaggerate(level(af_pixel_db(p->current,index,trace_bin_half_span),
+                                     p->display_gain_db),p->exaggeration);
+         const double y=trace_height-3.-strength*(trace_height-6.);
+         cairo_line_to(cr,x,y);
       }
-
+      cairo_line_to(cr,width-1.,bottom);
+      cairo_close_path(cr);
       if (bars) {
-         cairo_fill(cr);
-      } else {
-         cairo_stroke(cr);
+         cairo_set_source_rgba(cr,.31,.66,.91,waterfall?.58:.78);
+         cairo_fill_preserve(cr);
       }
+      cairo_set_source_rgb(cr,.51,.83,1.);
+      cairo_stroke(cr);
+      cairo_restore(cr);
    }
 
    if (waterfall) {
       int top = trace_height + (trace ? 2 : 0);
       int available = MAX(1, plot_height - top);
-      /* One small ARGB image per redraw instead of thousands of individual Cairo rectangle/fill calls on the GTK/network main loop. */
-      cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, RR_AF_BINS, available);
-
-      if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-         unsigned char *pixels = cairo_image_surface_get_data(surface);
-         int stride = cairo_image_surface_get_stride(surface);
-
-         for (int y = 0; y < available; y++) {
-            uint32_t *scanline = (uint32_t *)(pixels + (size_t)y * stride);
-            unsigned age = (unsigned)((uint64_t)y * HISTORY / (unsigned)available);
-            const float *row = age < p->count ? p->rows[(p->head + HISTORY - 1 - age) % HISTORY] : NULL;
-
-            for (unsigned bin = 0; bin < RR_AF_BINS; bin++) {
-               unsigned source_bin = af_source_bin(p, bin);
-               double normalized = row ? level(row[MIN(source_bin, RR_AF_BINS - 1)], p->display_gain_db) : 0.0;
-               const unsigned palette = p->palette_index == AF_STEREO_PALETTE ? 0 : p->palette_index;
-               scanline[bin] = row ? palette_pixel(normalized, palette) : 0xff0d1621u;
-
-               if (row && p->stereo) {
-                  unsigned offset = (p->head + HISTORY - 1 - age) % HISTORY;
-                  unsigned idx = MIN(source_bin, RR_AF_BINS - 1);
-                  double l = level(p->left[offset][idx], p->display_gain_db);
-                  double r = level(p->right[offset][idx], p->display_gain_db);
-                  normalized = MAX(l, r);
-                  if (p->palette_index == AF_STEREO_PALETTE) {
-                     /* Additive cyan (L) / amber (R), explicitly selected. */
-                     unsigned red = (unsigned)(255 * CLAMP(.04 + .12 * l + .96 * r, 0., 1.));
-                     unsigned green = (unsigned)(255 * CLAMP(.06 + .80 * l + .50 * r, 0., 1.));
-                     unsigned blue = (unsigned)(255 * CLAMP(.10 + .94 * l + .06 * r, 0., 1.));
-                     scanline[bin] = 0xff000000u | (red << 16) | (green << 8) | blue;
-                  } else {
-                     scanline[bin] = palette_pixel(normalized, palette);
+      /* Render in viewport pixels to avoid nearest-neighbor zoom blocks.
+       * Blend adjacent FFT frames along time for smooth scrolling; keep
+       * input FFT bins and the palette's full dynamic range intact. */
+      const int raster_width=MIN(width,4096);
+      cairo_surface_t *surface=cairo_image_surface_create(
+         CAIRO_FORMAT_ARGB32,raster_width,available);
+      if (cairo_surface_status(surface)==CAIRO_STATUS_SUCCESS) {
+         unsigned char *pixels=cairo_image_surface_get_data(surface);
+         const int stride=cairo_image_surface_get_stride(surface);
+         const unsigned palette=p->palette_index==AF_STEREO_PALETTE ?
+            0:p->palette_index;
+         /* Frequency mapping is stable for an entire redraw. */
+         double *indices=g_new(double,raster_width);
+         const double waterfall_bin_half_span=
+            fabs(af_fractional_bin(p,1.,raster_width)-
+                 af_fractional_bin(p,0.,raster_width))*.5;
+         for(int x=0;x<raster_width;x++)
+            indices[x]=af_fractional_bin(p,x+.5,raster_width);
+         /* Scale changes the visible time window, never the retained FFT. */
+         const double pitch=waterfall_2d_pitch(p->history_scale,p->count,available,48);
+         for(int y=0;y<available;y++) {
+            uint32_t *scanline=(uint32_t *)(pixels+(size_t)y*stride);
+            const unsigned origin=waterfall_origin_active(p->dimension,p->origin_2d,p->origin_3d);
+            const double history_y=waterfall_origin_reverse_2d(origin)?available-1-y:y;
+            const double age=history_y/pitch;
+            const unsigned current_age=(unsigned)age;
+            const unsigned older_age=current_age+1;
+            const double blend=age-current_age;
+            const gboolean fresh=current_age<p->count;
+            const gboolean older=older_age<p->count;
+            const unsigned latest=(p->head+HISTORY-1-current_age)%HISTORY;
+            const unsigned previous=(p->head+HISTORY-1-older_age%HISTORY)%HISTORY;
+            const float *now=fresh?p->rows[latest]:NULL;
+            const float *before=older?p->rows[previous]:NULL;
+            const float *left=fresh?p->left[latest]:NULL;
+            const float *right=fresh?p->right[latest]:NULL;
+            const float *old_left=older?p->left[previous]:NULL;
+            const float *old_right=older?p->right[previous]:NULL;
+            for(int x=0;x<raster_width;x++) {
+               if(!now) {
+                  scanline[x]=0xff0d1621u;
+                  continue;
+               }
+               const double index=indices[x];
+               double db=af_pixel_db(now,index,waterfall_bin_half_span);
+               if(before)db=db*(1.-blend)+
+                  af_pixel_db(before,index,waterfall_bin_half_span)*blend;
+               double normalized=waterfall_exaggerate(level(db,p->display_gain_db),p->exaggeration);
+               if(p->stereo) {
+                  double l=af_pixel_db(left,index,waterfall_bin_half_span);
+                  double r=af_pixel_db(right,index,waterfall_bin_half_span);
+                  if(old_left && old_right) {
+                     l=l*(1.-blend)+af_pixel_db(old_left,index,waterfall_bin_half_span)*blend;
+                     r=r*(1.-blend)+af_pixel_db(old_right,index,waterfall_bin_half_span)*blend;
+                  }
+                  l=waterfall_exaggerate(level(l,p->display_gain_db),p->exaggeration);
+                  r=waterfall_exaggerate(level(r,p->display_gain_db),p->exaggeration);
+                  normalized=MAX(l,r);
+                  if(p->palette_index==AF_STEREO_PALETTE) {
+                     const unsigned red=(unsigned)(255*CLAMP(.04+.12*l+.96*r,0.,1.));
+                     const unsigned green=(unsigned)(255*CLAMP(.06+.80*l+.50*r,0.,1.));
+                     const unsigned blue=(unsigned)(255*CLAMP(.10+.94*l+.06*r,0.,1.));
+                     scanline[x]=0xff000000u|(red<<16)|(green<<8)|blue;
+                     continue;
                   }
                }
-
-               /* The selected palette owns the entire waterfall, including
-                * bright bins in the combined waterfall/bars presentation. */
+               scanline[x]=palette_pixel(normalized,palette);
             }
          }
-
+         g_free(indices);
          cairo_surface_mark_dirty(surface);
          cairo_save(cr);
-         cairo_translate(cr, 0, top);
-         cairo_scale(cr, (double)width / RR_AF_BINS, 1.0);
-         cairo_set_source_surface(cr, surface, 0, 0);
-         cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
-         cairo_rectangle(cr, 0, 0, RR_AF_BINS, available);
+         cairo_translate(cr,0,top);
+         cairo_scale(cr,(double)width/raster_width,1.);
+         cairo_set_source_surface(cr,surface,0,0);
+         cairo_pattern_set_filter(cairo_get_source(cr),CAIRO_FILTER_BILINEAR);
+         cairo_rectangle(cr,0,0,raster_width,available);
          cairo_fill(cr);
          cairo_restore(cr);
       }
@@ -1027,6 +1555,10 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
       spectrum_hover_label(cr, &g, x, label);
    }
    cairo_restore(cr);
+   if(three_d && !gpu &&
+      waterfall_3d_quality_sample(p->perspective_quality,&p->auto_quality,
+                                  g_get_monotonic_time()-draw_started_us))
+      waterfall_gpu_queue(widget);
    spectrum_profile_draw("AF", &spectrum_af_perf, draw_started_us);
    return FALSE;
 }
@@ -1053,10 +1585,10 @@ static void af_result_event(const rr_event_message_t *message, void *data) {
       if (p->count && g_get_monotonic_time() - p->af_last_ready_at >= G_USEC_PER_SEC) {
          p->head = p->count = 0;
          if (gtk_widget_get_mapped(p->drawing)) {
-            gtk_widget_queue_draw(p->drawing);
+            waterfall_gpu_queue(p->drawing);
          }
          if (p->fullscreen_drawing && gtk_widget_get_mapped(p->fullscreen_drawing)) {
-            gtk_widget_queue_draw(p->fullscreen_drawing);
+            waterfall_gpu_queue(p->fullscreen_drawing);
          }
       }
 
@@ -1086,10 +1618,10 @@ static void af_result_event(const rr_event_message_t *message, void *data) {
    p->head = (p->head + 1) % HISTORY;
    p->count = MIN(p->count + 1, HISTORY);
    if (gtk_widget_get_mapped(p->drawing)) {
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
    }
    if (p->fullscreen_drawing && gtk_widget_get_mapped(p->fullscreen_drawing)) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -1147,10 +1679,18 @@ static void destroy_panel(gpointer data) {
    }
    g_free(p->member);
    g_free(p->gain_setting_key);
+   g_free(p->exaggeration_key);
    g_free(p->palette_setting_key);
-   g_free(p->flow_setting_key);
+   g_free(p->origin_2d_key);
+   g_free(p->origin_3d_key);
+   g_free(p->history_scale_key);
    g_free(p->span_setting_key);
    g_free(p->pan_setting_key);
+   g_free(p->dimension_setting_key);
+   g_free(p->perspective_angle_key);
+   g_free(p->perspective_height_key);
+   g_free(p->perspective_depth_key);
+   g_free(p->perspective_quality_key);
    g_free(p->source_inventory);
 
    if (p->listening) {
@@ -1215,13 +1755,74 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
    gtk_tuning_group_menu_append(menu, p->member);
    GtkWidget *palette_item = gtk_menu_item_new_with_label("Color palette");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, p->palette_setting_key, p->drawing, &p->fullscreen_drawing, TRUE));
+   GtkWidget *dimension_item=gtk_menu_item_new_with_label("Waterfall view (2D / 3D)");
+   const char *const dimensions[]={"2D Waterfall","3D Perspective Waterfall"};
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(dimension_item),
+      waterfall_menu(dimensions,G_N_ELEMENTS(dimensions),p->dimension,
+                     &p->dimension,p->dimension_setting_key,
+                     p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_exaggeration_item(&p->exaggeration,p->exaggeration_key,p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_gpu_policy_menu());
+   /* Keep 3D settings discoverable even in 2D mode. The parent items
+    * remain visible but insensitive until perspective rendering is selected. */
+   {
+      GtkWidget *angle_item=gtk_menu_item_new_with_label("3D viewing angle");
+      const char *const angles[]={"Shallow","Standard","Deep"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle_item),
+         waterfall_menu(angles,G_N_ELEMENTS(angles),p->perspective_angle,
+                        &p->perspective_angle,p->perspective_angle_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle_item);
+      gtk_widget_set_sensitive(angle_item,p->dimension==1);
+      GtkWidget *height_item=gtk_menu_item_new_with_label("3D peak height");
+      const char *const heights[]={"Low","Normal","High"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(height_item),
+         waterfall_menu(heights,G_N_ELEMENTS(heights),p->perspective_height,
+                        &p->perspective_height,p->perspective_height_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),height_item);
+      gtk_widget_set_sensitive(height_item,p->dimension==1);
+      GtkWidget *history=gtk_menu_item_new_with_label("3D history depth");
+      const char *const depths[]={"Short","Medium","Long"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(history),
+         waterfall_menu(depths,G_N_ELEMENTS(depths),p->perspective_depth,
+                        &p->perspective_depth,p->perspective_depth_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
+      gtk_widget_set_sensitive(history,p->dimension==1);
+      GtkWidget *quality=gtk_menu_item_new_with_label("3D complexity");
+      const char *const qualities[]={"Potato (fastest)","Low","Balanced","High detail","Auto (adaptive)"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(quality),
+         waterfall_menu(qualities,G_N_ELEMENTS(qualities),p->perspective_quality,
+                        &p->perspective_quality,p->perspective_quality_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
+      gtk_widget_set_sensitive(quality,p->dimension==1);
+      if(p->dimension==1 && p->perspective_quality==WATERFALL_3D_AUTO) {
+         const char *const levels[]={"Potato","Low","Balanced","High detail"};
+         char *label=g_strdup_printf("Auto currently: %s",
+            levels[waterfall_3d_quality(p->perspective_quality,&p->auto_quality)]);
+         GtkWidget *status=gtk_menu_item_new_with_label(label);
+         gtk_widget_set_sensitive(status,FALSE);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),status);
+         g_free(label);
+      }
+   }
    GtkWidget *style_item = gtk_menu_item_new_with_label("Display style");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(style_item),
                              waterfall_menu(af_styles, G_N_ELEMENTS(af_styles), p->style, &p->style, "waterfall.af.style", p->drawing, &p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), style_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
-      waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
+      waterfall_origin_menu(&p->origin_2d,p->origin_2d_key,
+                            "2D origin",p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_origin_menu(&p->origin_3d,p->origin_3d_key,
+                            "3D origin",p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_history_scale_menu(&p->history_scale,p->history_scale_key,
+                                   p->drawing,&p->fullscreen_drawing));
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
    GtkWidget *zoom_menu = gtk_menu_new();
    GSList *group = NULL;
@@ -1299,7 +1900,7 @@ static void source_changed(GtkComboBox *combo, gpointer data) {
    }
    p->head = p->count = 0;
    p->af_pending = false;
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Source names come from the core-owned audio graph snapshot, never from GTK walking decoder/route lists. This same snapshot drives Audio Graph. */
@@ -1382,7 +1983,7 @@ static void gain_changed(GtkRange *range, gpointer data) {
    spectrum_panel_t *p = data;
    p->display_gain_db = gtk_range_get_value(range);
    waterfall_gain_save(p->gain_setting_key, p->display_gain_db);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Spectrum selectors should not cover the trace when idle. The menu and focused/hovered widget always remain fully opaque and usable. */
@@ -1504,9 +2105,23 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->max_hz = RR_AF_MAX_HZ;
    p->style = waterfall_pref("waterfall.af.style", 0, G_N_ELEMENTS(af_styles) - 1);
    p->gain_setting_key = af_gain_key(p);
+   p->exaggeration_key=waterfall_view_key(p->gain_setting_key,"af","exaggeration");
+   p->exaggeration=waterfall_exaggeration_load(p->exaggeration_key);
+   p->dimension_setting_key=waterfall_view_key(p->gain_setting_key,"af","dimension");
+   p->dimension=waterfall_pref(p->dimension_setting_key,0,1);
+   p->perspective_angle_key=waterfall_view_key(p->gain_setting_key,"af","3d-angle");
+   p->perspective_height_key=waterfall_view_key(p->gain_setting_key,"af","3d-height");
+   p->perspective_angle=waterfall_pref(p->perspective_angle_key,1,2);
+   p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
+   p->perspective_depth_key=waterfall_view_key(p->gain_setting_key,"af","3d-depth");
+   p->perspective_depth=waterfall_pref(p->perspective_depth_key,2,2);
+   p->perspective_quality_key=waterfall_view_key(p->gain_setting_key,"af","3d-complexity");
+   p->perspective_quality=waterfall_pref(p->perspective_quality_key,WATERFALL_3D_AUTO,WATERFALL_3D_AUTO);
    af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
-   waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "af");
+   waterfall_origin_load(&p->origin_2d_key,&p->origin_2d,p->gain_setting_key,"af","origin-2d",WF_ORIGIN_TOP);
+   waterfall_origin_load(&p->origin_3d_key,&p->origin_3d,p->gain_setting_key,"af","origin-3d",WF_ORIGIN_BOTTOM);
+   waterfall_history_scale_load(&p->history_scale_key,&p->history_scale,p->gain_setting_key,"af");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
 
@@ -1595,8 +2210,9 @@ typedef struct {
    char *member;
    char *zoom_setting_key; /* Stable per waterfall, not per SDR or VFO. */
    char *gain_setting_key;
-   char *palette_setting_key, *flow_setting_key;
-   unsigned flow; /* 0 = vertical, 1 = horizontal */
+   char *palette_setting_key, *history_scale_key;
+   char *origin_2d_key, *origin_3d_key;
+   unsigned origin_2d, origin_3d, history_scale;
    bool grouped, group_ready, owner_required;
    rrclient_vfo_panel_state_t group_state;
    rrclient_vfo_panel_target_t click_target;
@@ -1605,9 +2221,14 @@ typedef struct {
    rr_event_token_t local_sdr_row_token, local_sdr_catalog_token;
    bool selector_refreshing;
    double hover_x, hover_y;
-   double display_gain_db;
+   double display_gain_db, exaggeration;
+   char *exaggeration_key;
    bool rf_enabled;
-   unsigned palette_index, style;
+   unsigned palette_index, style, dimension, perspective_angle, perspective_height,
+            perspective_depth, perspective_quality;
+   waterfall_auto_quality_t auto_quality;
+   char *dimension_setting_key, *perspective_angle_key, *perspective_height_key,
+        *perspective_depth_key, *perspective_quality_key;
    unsigned zoom;             /* Effective upstream native receiver zoom. */
    bool zoom_initialized;
    double zoom_fraction;      /* Local fractional display crop, < 1 octave. */
@@ -1620,8 +2241,8 @@ typedef struct {
    gint64 recenter_at;
    uint64_t recenter_low_hz, recenter_high_hz;
    uint64_t last_confirmed_hz; /* recenters only on actual frequency changes */
-   rr_bridge_spectrum_row rows[32];
-   bool vfo_boundary[32];
+   rr_bridge_spectrum_row rows[RF_HISTORY];
+   bool vfo_boundary[RF_HISTORY];
    char last_vfo;
    unsigned head, count;
    gint64 received_at, drawn_at, last_retry_at;
@@ -1633,6 +2254,18 @@ typedef struct {
  * Named panels have stable keys; unnamed standalones use their creation
  * ordinal, preserving independent zoom when more than one is present. */
 static GList *rf_viewers;
+static void waterfall_queue_all_viewers(void) {
+   for(GList *it=af_viewers;it;it=it->next) {
+      spectrum_panel_t *p=it->data;
+      waterfall_gpu_queue(p->drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
+   }
+   for(GList *it=rf_viewers;it;it=it->next) {
+      rf_strip_t *p=it->data;
+      waterfall_gpu_queue(p->drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
+   }
+}
 static char *rf_zoom_member_key(const char *member) {
    char *id = g_compute_checksum_for_string(G_CHECKSUM_SHA256, member, -1);
    char *key = g_strdup_printf("ui.waterfall.rf.zoom.%s", id);
@@ -1743,7 +2376,7 @@ static void rf_clear_history(rf_strip_t *p) {
    p->pan_hz = 0;
    p->last_confirmed_hz = 0;
    p->zoom_initialized = false;
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* For grouped RF displays select only a spectrum published by the owning
@@ -1816,8 +2449,8 @@ static void rf_sync_group(rf_strip_t *p) {
    p->group_ready = ready;
    p->group_state = state;
    if (frequency_changed) {
-      gtk_widget_queue_draw(p->drawing);
-      if (p->fullscreen_drawing) gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->drawing);
+      if (p->fullscreen_drawing) waterfall_gpu_queue(p->fullscreen_drawing);
    }
    if (target_changed) {
       p->selected_vfo = local;
@@ -1873,7 +2506,7 @@ static void rf_vfo_changed(GtkComboBox *combo, gpointer data) {
          p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
       }
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 static void rf_refresh_selector(rf_strip_t *p) {
@@ -2000,7 +2633,7 @@ static gboolean rf_recover_stream(gpointer user) {
       rf_request(p, TRUE, zoom, 0);
       p->last_retry_at = now;
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    return G_SOURCE_CONTINUE;
 }
@@ -2009,10 +2642,10 @@ static gboolean rf_draw_later(gpointer user) {
    rf_strip_t *p = user;
    p->draw_timer = 0;
    if (gtk_widget_get_mapped(p->drawing)) {
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
    }
    if (p->fullscreen_drawing && gtk_widget_get_mapped(p->fullscreen_drawing)) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 
    return G_SOURCE_REMOVE;
@@ -2117,7 +2750,7 @@ static void rf_remote_catalog(const char *event, const char *data, rrconn_t *con
    (void)connection;
    rf_strip_t *p = user;
    rf_caps_changed(NULL, NULL, 0, NULL, p);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Fractional display crop between backend zoom steps. Both pixels and scale/marker must use these same frequency bounds. */
@@ -2138,13 +2771,306 @@ static void rf_view_bounds(const rf_strip_t *p, const rr_bridge_spectrum_row *ro
    *high = start + span;
 }
 
+/* Perspective RF uses the original receiver power rows. Each ridge maps
+ * the current display crop into that row's own frequency limits, so zoom,
+ * pan and receiver changes do not silently shift old samples. */
+static void rf_draw_perspective(cairo_t *cr,rf_strip_t *p,
+                                double low,double high,int width,int height) {
+   const unsigned columns=waterfall_3d_columns(width,waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
+   const unsigned stride=waterfall_3d_row_stride(waterfall_3d_quality(p->perspective_quality,&p->auto_quality));
+   const unsigned max_rows[]={32,128,RF_HISTORY};
+   const double depth_ratios[]={.40,.57,.70};
+   const double projected_depth=height*depth_ratios[MIN(p->perspective_angle,2)];
+   const unsigned depth=waterfall_3d_visible_rows(p->count,
+              max_rows[MIN(p->perspective_depth,2)],projected_depth);
+   const unsigned ridges=waterfall_3d_drawn_rows(depth,stride);
+   const double lean[]={.055,.12,.20};
+   const double slopes[]={.40,.57,.70};
+   const double peaks[]={.23,.36,.49};
+   const double side=MAX(5.,width*.012);
+   const double skew=width*lean[MIN(p->perspective_angle,2)];
+   const double retreat=height*slopes[MIN(p->perspective_angle,2)];
+   const double span_width=MAX(1.,width-skew-side*2.);
+   const double floor_y=height-5.;
+   const double amplitude=height*peaks[MIN(p->perspective_height,2)];
+   double values[257];
+   cairo_save(cr);
+   cairo_rectangle(cr,0,0,width,height);
+   cairo_clip(cr);
+   cairo_set_antialias(cr,CAIRO_ANTIALIAS_BEST);
+   cairo_set_source_rgba(cr,.42,.62,.75,.20);
+   cairo_set_line_width(cr,1.);
+   for(unsigned i=0;i<=6;i++) {
+      const double d=i/6.;
+      cairo_move_to(cr,side+d*skew,floor_y-d*retreat);
+      cairo_line_to(cr,side+d*skew+span_width,floor_y-d*retreat);
+   }
+   for(unsigned i=0;i<=8;i++) {
+      const double x=side+span_width*i/8.;
+      cairo_move_to(cr,x,floor_y);
+      cairo_line_to(cr,x+skew,floor_y-retreat);
+   }
+   cairo_stroke(cr);
+   for(int ridge=(int)ridges-1;ridge>=0;ridge--) {
+      const unsigned age=(unsigned)ridge*stride;
+      const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
+                            G_N_ELEMENTS(p->rows);
+      const rr_bridge_spectrum_row *row=&p->rows[index];
+      const double fraction=MIN(1.,age*WATERFALL_3D_ROW_PX/MAX(1.,retreat));
+      const double x0=side+skew*fraction;
+      const double baseline=floor_y-retreat*fraction;
+      const double scale=amplitude*(1.-fraction*.38);
+      const double row_span=(double)row->high_hz-row->low_hz;
+      for(unsigned i=0;i<=columns;i++) {
+         const double hz=low+(high-low)*i/columns;
+         const double bin_index=row_span>0. ?
+            (hz-row->low_hz)*RR_BRIDGE_SPECTRUM_BINS/row_span-.5 : -1.;
+         double strength=0.;
+         if(bin_index>=0. && bin_index<RR_BRIDGE_SPECTRUM_BINS) {
+            /* Peak-preserving reduction when several RF bins share a
+             * screen column, linear interpolation only when magnified. */
+            const double half=(high-low)*RR_BRIDGE_SPECTRUM_BINS/
+                                MAX(1.,row_span)/columns*.5;
+            const int first=MAX(0,(int)ceil(bin_index-half));
+            const int last=MIN(RR_BRIDGE_SPECTRUM_BINS-1,
+                               (int)floor(bin_index+half));
+            double power=0.;
+            if(first<=last) {
+               for(int b=first;b<=last;b++)
+                  power=MAX(power,(double)row->power[b]);
+            } else {
+               const unsigned a=(unsigned)bin_index;
+               const unsigned b=MIN(a+1,RR_BRIDGE_SPECTRUM_BINS-1);
+               const double t=bin_index-a;
+               power=row->power[a]*(1.-t)+row->power[b]*t;
+            }
+            strength=CLAMP(power/255.+p->display_gain_db/80.,0.,1.);
+         }
+         values[i]=waterfall_exaggerate(strength,p->exaggeration);
+      }
+      for(unsigned i=0;i<columns;i++) {
+         const double x1=x0+span_width*i/columns;
+         const double x2=x0+span_width*(i+1)/columns;
+         const uint32_t rgb=palette_pixel(MAX(values[i],values[i+1]),
+                                           p->palette_index);
+         cairo_new_path(cr);
+         cairo_move_to(cr,x1,baseline);
+         cairo_line_to(cr,x1,baseline-values[i]*scale);
+         cairo_line_to(cr,x2,baseline-values[i+1]*scale);
+         cairo_line_to(cr,x2,baseline);
+         cairo_close_path(cr);
+         const double light=CLAMP(.78-(values[i+1]-values[i])*.72,.52,1.12);
+         cairo_set_source_rgba(cr,
+            CLAMP(((rgb>>16)&255)/255.*light,0.,1.),
+            CLAMP(((rgb>>8)&255)/255.*light,0.,1.),
+            CLAMP((rgb&255)/255.*light,0.,1.),.27+.48*(1.-fraction));
+         cairo_fill(cr);
+      }
+      cairo_new_path(cr);
+      for(unsigned i=0;i<=columns;i++) {
+         const double x=x0+span_width*i/columns;
+         const double y=baseline-values[i]*scale;
+         if(i==0)cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+      }
+      if(age==0) {
+         cairo_set_source_rgba(cr,0.,0.,0.,.85);
+         cairo_set_line_width(cr,3.6);
+         cairo_stroke_preserve(cr);
+         cairo_set_source_rgba(cr,.90,.97,1.,1.);
+         cairo_set_line_width(cr,1.8);
+      } else {
+         cairo_set_source_rgba(cr,.76,.92,1.,.24+.58*(1.-fraction));
+         cairo_set_line_width(cr,.75);
+      }
+      cairo_stroke(cr);
+      /* RF rows can span different VFOs. Preserve the existing boundary
+       * marker as an explicit ridge break rather than blending spectra. */
+      if(p->vfo_boundary[index]) {
+         cairo_set_source_rgba(cr,1.,.7,.25,.9);
+         cairo_move_to(cr,x0,baseline+1.);
+         cairo_line_to(cr,x0+span_width,baseline+1.);
+         cairo_set_line_width(cr,1.4);
+         cairo_stroke(cr);
+      }
+   }
+   cairo_restore(cr);
+}
+
+#ifdef RR_WATERFALL_GPU_GL
+typedef struct {
+   const spectrum_panel_t *af;
+   const rf_strip_t *rf;
+   double low,high,half_bin;
+} waterfall_gpu_source_t;
+static double waterfall_gpu_af_sample(const void *user,unsigned age,
+                                       unsigned col,unsigned columns) {
+   const waterfall_gpu_source_t *src=user;
+   const spectrum_panel_t *p=src->af;
+   const unsigned index=(p->head+HISTORY-1-age)%HISTORY;
+   const double bin=af_fractional_bin(p,
+      (double)col*(columns-1)/columns,columns);
+   return waterfall_exaggerate(level(af_pixel_db(p->rows[index],bin,src->half_bin),
+                p->display_gain_db),p->exaggeration);
+}
+static double waterfall_gpu_rf_sample(const void *user,unsigned age,
+                                       unsigned col,unsigned columns) {
+   const waterfall_gpu_source_t *src=user;
+   const rf_strip_t *p=src->rf;
+   const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
+                         G_N_ELEMENTS(p->rows);
+   const rr_bridge_spectrum_row *row=&p->rows[index];
+   const double span=(double)row->high_hz-row->low_hz;
+   if(span<=0.)return 0.;
+   const double hz=src->low+(src->high-src->low)*col/columns;
+   const double bin=(hz-row->low_hz)*RR_BRIDGE_SPECTRUM_BINS/span-.5;
+   if(bin<0. || bin>=RR_BRIDGE_SPECTRUM_BINS)return 0.;
+   const double half=(src->high-src->low)*RR_BRIDGE_SPECTRUM_BINS/
+                      span/columns*.5;
+   double power;
+   if(half>.5) {
+      const int first=MAX(0,(int)ceil(bin-half));
+      const int last=MIN(RR_BRIDGE_SPECTRUM_BINS-1,(int)floor(bin+half));
+      power=row->power[(unsigned)bin];
+      for(int i=first;i<=last;i++)
+         power=MAX(power,(double)row->power[i]);
+   } else {
+      const unsigned i=(unsigned)bin;
+      const unsigned j=MIN(i+1,RR_BRIDGE_SPECTRUM_BINS-1);
+      const double part=bin-i;
+      power=row->power[i]*(1.-part)+row->power[j]*part;
+   }
+   return waterfall_exaggerate(CLAMP(power/255.+p->display_gain_db/80.,0.,1.),p->exaggeration);
+}
+static gboolean waterfall_gpu_rf_boundary(const void *user,unsigned age) {
+   const rf_strip_t *p=((const waterfall_gpu_source_t *)user)->rf;
+   const unsigned index=(p->head+G_N_ELEMENTS(p->rows)-1-age)%
+                         G_N_ELEMENTS(p->rows);
+   return p->vfo_boundary[index];
+}
+static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
+                                     gpointer unused) {
+   (void)context;(void)unused;
+   if(gtk_gl_area_get_error(area)) {
+      if(!g_object_get_data(G_OBJECT(area),"rr-wf-error-logged")) {
+         const GError *error=gtk_gl_area_get_error(area);
+         Log(LOG_WARN,"gtk.waterfall",
+             "Waterfalls: CPU/Cairo fallback (OpenGL context failed: %s)",
+             error?error->message:"unknown error");
+         g_object_set_data(G_OBJECT(area),"rr-wf-error-logged",
+                           GINT_TO_POINTER(1));
+      }
+      return TRUE;
+   }
+   const gboolean is_rf=GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(area),"rr-wf-rf"));
+   void *owner=g_object_get_data(G_OBJECT(area),"rr-wf-owner");
+   if(!owner)return TRUE;
+   GtkWidget *drawing=g_object_get_data(G_OBJECT(area),"rr-wf-drawing");
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
+   /* Initialize the actual GL context before inspecting data or 3D
+    * preference. The old path returned with !count and never marked the
+    * renderer ready, leaving GPU-only 3D permanently stuck in 2D. */
+   const gboolean was_ready=state && state->ready;
+   const gboolean was_failed=state && state->failed;
+   if(!state || !rr_wf_gl_init(area,state)) {
+      if(drawing && state && state->failed && !was_failed)
+         gtk_widget_queue_draw(drawing);
+      return TRUE;
+   }
+   if(!was_ready && drawing)
+      gtk_widget_queue_draw(drawing);
+   const unsigned origin=GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(area),"rr-wf-rf")) ?
+      waterfall_origin_active(((rf_strip_t *)owner)->dimension,
+         ((rf_strip_t *)owner)->origin_2d,((rf_strip_t *)owner)->origin_3d) :
+      waterfall_origin_active(((spectrum_panel_t *)owner)->dimension,
+         ((spectrum_panel_t *)owner)->origin_2d,((spectrum_panel_t *)owner)->origin_3d);
+   const rr_waterfall_geometry geom=spectrum_geometry(GTK_WIDGET(area),
+                                                      origin>=WF_ORIGIN_LEFT);
+   waterfall_gpu_source_t source={0};
+   rr_wf_gl_scene_t scene={0};
+   scene.source=&source;
+   scene.plot_height=geom.plot_height;
+   scene.row_pitch_px=WATERFALL_3D_ROW_PX;
+   scene.horizontal=geom.horizontal;
+   scene.reverse_time=waterfall_origin_reverse_3d(origin);
+   if(is_rf) {
+      rf_strip_t *p=owner;
+      if(p->dimension!=1 || !p->rf_enabled ||
+         !p->count || g_get_monotonic_time()-p->received_at>3000000)
+         return TRUE; /* Software path covers inactive or rotated views. */
+      const rr_bridge_spectrum_row *row=
+         &p->rows[(p->head+G_N_ELEMENTS(p->rows)-1)%G_N_ELEMENTS(p->rows)];
+      source.rf=p;
+      rf_view_bounds(p,row,&source.low,&source.high);
+      const unsigned quality=waterfall_3d_quality(p->perspective_quality,&p->auto_quality);
+      const unsigned maximum[]={32,128,RF_HISTORY};
+      const double ratios[]={.40,.57,.70};
+      const double projected_depth=geom.plot_height*ratios[MIN(p->perspective_angle,2)];
+      const unsigned visible=waterfall_3d_visible_rows(p->count,
+                   maximum[MIN(p->perspective_depth,2)],projected_depth);
+      scene.row_step=waterfall_3d_row_stride(quality);
+      scene.rows=waterfall_3d_drawn_rows(visible,scene.row_step);
+      scene.columns=waterfall_3d_columns(geom.width,quality);
+      scene.sample=waterfall_gpu_rf_sample;
+      scene.boundary=waterfall_gpu_rf_boundary;
+      scene.palette=p->palette_index;
+      scene.angle=p->perspective_angle;
+      scene.peak_height=p->perspective_height;
+   } else {
+      spectrum_panel_t *p=owner;
+      if(p->dimension!=1 || !p->count)return TRUE;
+      source.af=p;
+      const unsigned quality=waterfall_3d_quality(p->perspective_quality,&p->auto_quality);
+      const unsigned columns=waterfall_3d_columns(geom.width,quality);
+      source.half_bin=fabs(af_fractional_bin(p,1.,columns)-
+                           af_fractional_bin(p,0.,columns))*.5;
+      const unsigned maximum[]={48,160,HISTORY};
+      const double ratios[]={.40,.57,.70};
+      const double projected_depth=geom.plot_height*ratios[MIN(p->perspective_angle,2)];
+      const unsigned visible=waterfall_3d_visible_rows(p->count,
+                   maximum[MIN(p->perspective_depth,2)],projected_depth);
+      scene.row_step=waterfall_3d_row_stride(quality);
+      scene.rows=waterfall_3d_drawn_rows(visible,scene.row_step);
+      scene.columns=columns;
+      scene.sample=waterfall_gpu_af_sample;
+      scene.palette=p->palette_index==AF_STEREO_PALETTE?0:p->palette_index;
+      scene.angle=p->perspective_angle;
+      scene.peak_height=p->perspective_height;
+   }
+   const gint64 started_us=g_get_monotonic_time();
+   const gboolean success=rr_wf_gl_draw(area,&scene,palette_pixel);
+   /* GL submission is asynchronous. Sync only one in twelve Auto frames
+    * to include actual GPU completion in the measured budget. */
+   if(success) {
+      waterfall_auto_quality_t *adaptive=is_rf ?
+         &((rf_strip_t *)owner)->auto_quality :
+         &((spectrum_panel_t *)owner)->auto_quality;
+      const unsigned setting=is_rf ?
+         ((rf_strip_t *)owner)->perspective_quality :
+         ((spectrum_panel_t *)owner)->perspective_quality;
+      if(setting==WATERFALL_3D_AUTO && !(++adaptive->gpu_frames%12)) {
+         glFinish();
+         if(waterfall_3d_quality_sample(setting,adaptive,
+                        g_get_monotonic_time()-started_us))
+            waterfall_gpu_queue(drawing);
+      }
+   }
+   return TRUE;
+}
+#endif
 static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    gint64 draw_started_us = g_get_monotonic_time();
    rf_strip_t *p = data;
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    int w = g.width, h = g.height;
-   cairo_set_source_rgb(cr, .06, .08, .11);
-   cairo_paint(cr);
+   const gboolean gpu=waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),
+                      widget) && waterfall_gpu_active(widget);
+   if(!gpu) {
+      cairo_set_source_rgb(cr, .06, .08, .11);
+      cairo_paint(cr);
+   }
 
    if (!p->rf_enabled || !p->count || g_get_monotonic_time() - p->received_at > 3000000) {
       if (p->rf_enabled) {
@@ -2157,11 +3083,26 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
       return FALSE;
    }
    if (w < 8 || h < 8) return FALSE;
-   int depth = MIN((int)p->count, 32);
    int plot_h = g.plot_height;
+   /* Keep fixed vertical time resolution; only copy visible history. */
+   const double row_pitch=waterfall_2d_pitch(p->history_scale,p->count,plot_h,32);
+   int depth = MIN((int)p->count,
+                   MAX(1,(int)ceil(plot_h/row_pitch)));
    const rr_bridge_spectrum_row *latest = &p->rows[(p->head + G_N_ELEMENTS(p->rows) - 1) % G_N_ELEMENTS(p->rows)];
    double view_low, view_high;
    rf_view_bounds(p, latest, &view_low, &view_high);
+   spectrum_geometry_begin(cr, &g);
+   if(waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget)) {
+      if(!gpu) {
+         cairo_save(cr);
+         if(waterfall_origin_reverse_3d(p->origin_3d)) {
+            cairo_translate(cr,0.,plot_h);
+            cairo_scale(cr,1.,-1.);
+         }
+         rf_draw_perspective(cr,p,view_low,view_high,w,plot_h);
+         cairo_restore(cr);
+      }
+   } else {
    /* Build one tightly packed ARGB32 image; avoid thousands of Cairo state changes/fills on the audio client's GTK main thread. */
    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, RR_BRIDGE_SPECTRUM_BINS, depth);
 
@@ -2182,7 +3123,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
          double span = (double)p->rows[index].high_hz - p->rows[index].low_hz;
          int bin = span > 0 ? (int)((hz - p->rows[index].low_hz) * RR_BRIDGE_SPECTRUM_BINS / span) : -1;
          dest[x] = bin >= 0 && bin < RR_BRIDGE_SPECTRUM_BINS
-                      ? palette_pixel(CLAMP(p->rows[index].power[bin] / 255.0 + p->display_gain_db / 80.0, 0.0, 1.0), p->palette_index)
+                      ? palette_pixel(waterfall_exaggerate(CLAMP(p->rows[index].power[bin] / 255.0 + p->display_gain_db / 80.0, 0.0, 1.0),p->exaggeration), p->palette_index)
                       : 0xff0d1621u;
       }
 
@@ -2194,14 +3135,19 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    }
 
    cairo_surface_mark_dirty(surface);
-   spectrum_geometry_begin(cr, &g);
    cairo_save(cr);
-   cairo_scale(cr, (double)w / RR_BRIDGE_SPECTRUM_BINS, (double)plot_h / depth);
+   if(waterfall_origin_reverse_2d(waterfall_origin_active(p->dimension,p->origin_2d,p->origin_3d))) {
+      cairo_translate(cr,0.,plot_h);
+      cairo_scale(cr,1.,-1.);
+   }
+   cairo_scale(cr, (double)w / RR_BRIDGE_SPECTRUM_BINS,
+                  row_pitch);
    cairo_set_source_surface(cr, surface, 0, 0);
    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
    cairo_paint(cr);
    cairo_restore(cr);
    cairo_surface_destroy(surface);
+   }
    /* Tune marker is display-only. The frequency and RF span come from generic bridge state/rows, never Kiwi-specific arithmetic. */
    rr_local_bridge_ui_state_t marker_state = {0};
    uint64_t tuned_hz = 0;
@@ -2255,6 +3201,10 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    }
 
    cairo_restore(cr);
+   if(waterfall_perspective_enabled(p->dimension,waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d),widget) && !gpu &&
+      waterfall_3d_quality_sample(p->perspective_quality,&p->auto_quality,
+                                  g_get_monotonic_time()-draw_started_us))
+      waterfall_gpu_queue(widget);
    spectrum_profile_draw("RF", &spectrum_rf_perf, draw_started_us);
    return FALSE;
 }
@@ -2270,7 +3220,7 @@ static gboolean rf_hover(GtkWidget *widget, GdkEventMotion *event, gpointer data
    p->hover_y = event->y;
 
    if (p->dragging && (event->state & GDK_BUTTON1_MASK) && p->count) {
-      const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+      const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
       const double x = rr_waterfall_frequency_x(&g, event->x, event->y);
       if (fabs(x - p->drag_x) > 4.) {
          p->drag_moved = true;
@@ -2330,7 +3280,7 @@ static void rf_gain_changed(GtkRange *range, gpointer data) {
    rf_strip_t *p = data;
    p->display_gain_db = gtk_range_get_value(range);
    waterfall_gain_save(p->gain_setting_key, p->display_gain_db);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 }
 
 /* Only copied, immutable bridge fields may be read by GTK. */
@@ -2397,8 +3347,8 @@ static void rf_caps_changed(const char *event, const void *data, size_t len, rrc
          p->recenter_at = 0;
          unsigned native = CLAMP(p->zoom, min_zoom, max_zoom);
          rf_request(p, p->rf_enabled, native, tuned.frequency_hz);
-         gtk_widget_queue_draw(p->drawing);
-         if (p->fullscreen_drawing) gtk_widget_queue_draw(p->fullscreen_drawing);
+         waterfall_gpu_queue(p->drawing);
+         if (p->fullscreen_drawing) waterfall_gpu_queue(p->fullscreen_drawing);
       }
       p->last_confirmed_hz = tuned.frequency_hz;
    } else {
@@ -2448,10 +3398,10 @@ static void rf_toggle(GtkToggleButton *button, gpointer data) {
       p->count = 0;
       p->head = 0;
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -2480,10 +3430,10 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
       p->preferred_zoom = CLAMP(p->preferred_zoom + delta * .20, 0., 6.);
       rf_zoom_setting_save(p);
       p->pan_hz = 0;
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
 
       if (p->fullscreen_drawing) {
-         gtk_widget_queue_draw(p->fullscreen_drawing);
+         waterfall_gpu_queue(p->fullscreen_drawing);
       }
 
       return TRUE;
@@ -2515,10 +3465,10 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
    if (native_changed || fraction == 0) {
       p->pan_hz = 0;
    }
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 
    return TRUE;
@@ -2564,7 +3514,7 @@ static gboolean rf_release(GtkWidget *widget, GdkEventButton *event, gpointer us
       return FALSE;
    }
    p->dragging = false;
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    const double x = rr_waterfall_frequency_x(&g, event->x, event->y);
    if (fabs(x - p->drag_x) > 4.) {
       p->drag_moved = true;
@@ -2618,10 +3568,10 @@ static void rf_zoom_activate(GtkCheckMenuItem *item, gpointer data) {
    }
    p->pan_hz = 0;
    rf_zoom_setting_save(p);
-   gtk_widget_queue_draw(p->drawing);
+   waterfall_gpu_queue(p->drawing);
 
    if (p->fullscreen_drawing) {
-      gtk_widget_queue_draw(p->fullscreen_drawing);
+      waterfall_gpu_queue(p->fullscreen_drawing);
    }
 }
 
@@ -2640,7 +3590,7 @@ static void rf_fullscreen_toggle(rf_strip_t *p) {
    p->fullscreen_drawing = drawing;
    gtk_widget_add_events(drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_POINTER_MOTION_MASK |
                                      GDK_LEAVE_NOTIFY_MASK);
-   gtk_container_add(GTK_CONTAINER(window), drawing);
+   gtk_container_add(GTK_CONTAINER(window), waterfall_gpu_surface(drawing,p,TRUE));
    g_signal_connect(window, "destroy", G_CALLBACK(rf_fullscreen_closed), p);
    g_signal_connect(window, "key-press-event", G_CALLBACK(spectrum_fullscreen_key), NULL);
    g_signal_connect(drawing, "draw", G_CALLBACK(rf_draw), p);
@@ -2667,8 +3617,70 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
    GtkWidget *palette_item = gtk_menu_item_new_with_label("Color palette");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, p->palette_setting_key, p->drawing, &p->fullscreen_drawing, FALSE));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
+   GtkWidget *dimension_item=gtk_menu_item_new_with_label("Waterfall view (2D / 3D)");
+   const char *const dimensions[]={"2D Waterfall","3D Perspective Waterfall"};
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(dimension_item),
+      waterfall_menu(dimensions,G_N_ELEMENTS(dimensions),p->dimension,
+                     &p->dimension,p->dimension_setting_key,
+                     p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),dimension_item);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_exaggeration_item(&p->exaggeration,p->exaggeration_key,p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),waterfall_gpu_policy_menu());
+   /* Keep 3D settings discoverable even in 2D mode. The parent items
+    * remain visible but insensitive until perspective rendering is selected. */
+   {
+      GtkWidget *angle=gtk_menu_item_new_with_label("3D viewing angle");
+      const char *const angles[]={"Shallow","Standard","Deep"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(angle),
+         waterfall_menu(angles,G_N_ELEMENTS(angles),p->perspective_angle,
+                        &p->perspective_angle,p->perspective_angle_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),angle);
+      gtk_widget_set_sensitive(angle,p->dimension==1);
+      GtkWidget *height=gtk_menu_item_new_with_label("3D peak height");
+      const char *const heights[]={"Low","Normal","High"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(height),
+         waterfall_menu(heights,G_N_ELEMENTS(heights),p->perspective_height,
+                        &p->perspective_height,p->perspective_height_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),height);
+      gtk_widget_set_sensitive(height,p->dimension==1);
+      GtkWidget *history=gtk_menu_item_new_with_label("3D history depth");
+      const char *const depths[]={"Short","Medium","Long"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(history),
+         waterfall_menu(depths,G_N_ELEMENTS(depths),p->perspective_depth,
+                        &p->perspective_depth,p->perspective_depth_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),history);
+      gtk_widget_set_sensitive(history,p->dimension==1);
+      GtkWidget *quality=gtk_menu_item_new_with_label("3D complexity");
+      const char *const qualities[]={"Potato (fastest)","Low","Balanced","High detail","Auto (adaptive)"};
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(quality),
+         waterfall_menu(qualities,G_N_ELEMENTS(qualities),p->perspective_quality,
+                        &p->perspective_quality,p->perspective_quality_key,
+                        p->drawing,&p->fullscreen_drawing));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),quality);
+      gtk_widget_set_sensitive(quality,p->dimension==1);
+      if(p->dimension==1 && p->perspective_quality==WATERFALL_3D_AUTO) {
+         const char *const levels[]={"Potato","Low","Balanced","High detail"};
+         char *label=g_strdup_printf("Auto currently: %s",
+            levels[waterfall_3d_quality(p->perspective_quality,&p->auto_quality)]);
+         GtkWidget *status=gtk_menu_item_new_with_label(label);
+         gtk_widget_set_sensitive(status,FALSE);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),status);
+         g_free(label);
+      }
+   }
+
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
-      waterfall_flow_menu(&p->flow, p->flow_setting_key, p->drawing, &p->fullscreen_drawing));
+      waterfall_origin_menu(&p->origin_2d,p->origin_2d_key,
+                            "2D origin",p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_origin_menu(&p->origin_3d,p->origin_3d_key,
+                            "3D origin",p->drawing,&p->fullscreen_drawing));
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+      waterfall_history_scale_menu(&p->history_scale,p->history_scale_key,
+                                   p->drawing,&p->fullscreen_drawing));
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
    GtkWidget *zoom_menu = gtk_menu_new();
    GSList *group = NULL;
@@ -2722,7 +3734,7 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
       if (event->type == GDK_2BUTTON_PRESS) rf_fullscreen_toggle(p);
       return TRUE;
    }
-   const rr_waterfall_geometry g = spectrum_geometry(widget, p->flow);
+   const rr_waterfall_geometry g = spectrum_geometry(widget, waterfall_origin_flow(p->dimension,p->origin_2d,p->origin_3d));
    const double x = CLAMP(rr_waterfall_frequency_x(&g, event->x, event->y), 0., MAX(0., g.width - 1.));
    if (event->type == GDK_BUTTON_PRESS) {
       p->dragging = p->drag_moved = false;
@@ -2793,9 +3805,9 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
           fabs(before - (p->zoom + p->zoom_fraction)) > 0.00001)
          p->preferred_zoom = p->zoom + p->zoom_fraction;
       rf_zoom_setting_save(p);
-      gtk_widget_queue_draw(p->drawing);
+      waterfall_gpu_queue(p->drawing);
       if (p->fullscreen_drawing) {
-         gtk_widget_queue_draw(p->fullscreen_drawing);
+         waterfall_gpu_queue(p->fullscreen_drawing);
       }
       return TRUE;
    }
@@ -2849,8 +3861,16 @@ static void rf_destroy(gpointer data) {
    rf_zoom_setting_save(p);
    g_free(p->zoom_setting_key);
    g_free(p->gain_setting_key);
+   g_free(p->exaggeration_key);
    g_free(p->palette_setting_key);
-   g_free(p->flow_setting_key);
+   g_free(p->origin_2d_key);
+   g_free(p->origin_3d_key);
+   g_free(p->history_scale_key);
+   g_free(p->dimension_setting_key);
+   g_free(p->perspective_angle_key);
+   g_free(p->perspective_height_key);
+   g_free(p->perspective_depth_key);
+   g_free(p->perspective_quality_key);
    g_free(p->member);
    g_free(p);
 }
@@ -2913,11 +3933,25 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    rf_zoom_setting_init(p);
    p->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
       p->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
+   p->exaggeration_key=waterfall_view_key(p->gain_setting_key,"rf","exaggeration");
+   p->exaggeration=waterfall_exaggeration_load(p->exaggeration_key);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.rf.gain-db", -40.0, 40.0);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "rf");
-   waterfall_flow_load(&p->flow_setting_key, &p->flow, p->gain_setting_key, "rf");
+   waterfall_origin_load(&p->origin_2d_key,&p->origin_2d,p->gain_setting_key,"rf","origin-2d",WF_ORIGIN_TOP);
+   waterfall_origin_load(&p->origin_3d_key,&p->origin_3d,p->gain_setting_key,"rf","origin-3d",WF_ORIGIN_BOTTOM);
+   waterfall_history_scale_load(&p->history_scale_key,&p->history_scale,p->gain_setting_key,"rf");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
+   p->dimension_setting_key=waterfall_view_key(p->gain_setting_key,"rf","dimension");
+   p->perspective_angle_key=waterfall_view_key(p->gain_setting_key,"rf","3d-angle");
+   p->perspective_height_key=waterfall_view_key(p->gain_setting_key,"rf","3d-height");
+   p->dimension=waterfall_pref(p->dimension_setting_key,0,1);
+   p->perspective_angle=waterfall_pref(p->perspective_angle_key,1,2);
+   p->perspective_height=waterfall_pref(p->perspective_height_key,1,2);
+   p->perspective_depth_key=waterfall_view_key(p->gain_setting_key,"rf","3d-depth");
+   p->perspective_depth=waterfall_pref(p->perspective_depth_key,2,2);
+   p->perspective_quality_key=waterfall_view_key(p->gain_setting_key,"rf","3d-complexity");
+   p->perspective_quality=waterfall_pref(p->perspective_quality_key,WATERFALL_3D_AUTO,WATERFALL_3D_AUTO);
    GtkWidget *overlay = gtk_overlay_new();
    GtkWidget *drawing = waterfall_drawing_new();
    p->drawing = drawing;
@@ -2931,7 +3965,7 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    gtk_widget_set_tooltip_text(
       drawing,
       "RF waterfall: click to tune, drag to pan, double-click to zoom in, Shift+double-click to zoom out, Ctrl+double-click fullscreen; Escape restores");
-   gtk_container_add(GTK_CONTAINER(overlay), drawing);
+   gtk_container_add(GTK_CONTAINER(overlay), waterfall_gpu_surface(drawing,p,TRUE));
    p->vfo_select = gtk_combo_box_text_new();
    spectrum_selector_fade(p->vfo_select);
    gtk_widget_set_tooltip_text(p->vfo_select, "Follow the active receiver or pin an RF-capable VFO");
@@ -3054,11 +4088,31 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(af->member);
       af->member = g_strdup(member);
       g_free(af->gain_setting_key);
+      g_free(af->exaggeration_key);
       af->gain_setting_key = af_gain_key(af);
+      af->exaggeration_key=waterfall_view_key(af->gain_setting_key,"af","exaggeration");
+      af->exaggeration=waterfall_exaggeration_load(af->exaggeration_key);
       af_view_settings_load(af);
+      g_free(af->dimension_setting_key);
+      g_free(af->perspective_angle_key);
+      g_free(af->perspective_height_key);
+      g_free(af->perspective_depth_key);
+      g_free(af->perspective_quality_key);
+      af->dimension_setting_key=waterfall_view_key(af->gain_setting_key,"af","dimension");
+      af->perspective_angle_key=waterfall_view_key(af->gain_setting_key,"af","3d-angle");
+      af->perspective_height_key=waterfall_view_key(af->gain_setting_key,"af","3d-height");
+      af->dimension=waterfall_pref(af->dimension_setting_key,0,1);
+      af->perspective_angle=waterfall_pref(af->perspective_angle_key,1,2);
+      af->perspective_height=waterfall_pref(af->perspective_height_key,1,2);
+      af->perspective_depth_key=waterfall_view_key(af->gain_setting_key,"af","3d-depth");
+      af->perspective_depth=waterfall_pref(af->perspective_depth_key,2,2);
+      af->perspective_quality_key=waterfall_view_key(af->gain_setting_key,"af","3d-complexity");
+      af->perspective_quality=waterfall_pref(af->perspective_quality_key,WATERFALL_3D_AUTO,WATERFALL_3D_AUTO);
       g_free(af->palette_setting_key);
       af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
-      waterfall_flow_load(&af->flow_setting_key, &af->flow, af->gain_setting_key, "af");
+      waterfall_origin_load(&af->origin_2d_key,&af->origin_2d,af->gain_setting_key,"af","origin-2d",WF_ORIGIN_TOP);
+      waterfall_origin_load(&af->origin_3d_key,&af->origin_3d,af->gain_setting_key,"af","origin-3d",WF_ORIGIN_BOTTOM);
+      waterfall_history_scale_load(&af->history_scale_key,&af->history_scale,af->gain_setting_key,"af");
       af->palette_index = waterfall_palette_load(af->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
       af->display_gain_db = waterfall_gain_load(af->gain_setting_key,
                                                 "ui.waterfall.af.gain-db", -40.0, 60.0);
@@ -3077,20 +4131,40 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
          rf_zoom_member_key(member) : rf_zoom_standalone_key(rf);
       rf_zoom_setting_load(rf);
       g_free(rf->gain_setting_key);
+      g_free(rf->exaggeration_key);
       rf->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
          rf->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
       g_free(rf->palette_setting_key);
+      rf->exaggeration_key=waterfall_view_key(rf->gain_setting_key,"rf","exaggeration");
+      rf->exaggeration=waterfall_exaggeration_load(rf->exaggeration_key);
       rf->palette_setting_key = waterfall_palette_key(rf->gain_setting_key, "rf");
-      waterfall_flow_load(&rf->flow_setting_key, &rf->flow, rf->gain_setting_key, "rf");
+      waterfall_origin_load(&rf->origin_2d_key,&rf->origin_2d,rf->gain_setting_key,"rf","origin-2d",WF_ORIGIN_TOP);
+      waterfall_origin_load(&rf->origin_3d_key,&rf->origin_3d,rf->gain_setting_key,"rf","origin-3d",WF_ORIGIN_BOTTOM);
+      waterfall_history_scale_load(&rf->history_scale_key,&rf->history_scale,rf->gain_setting_key,"rf");
       rf->palette_index = waterfall_palette_load(rf->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
+      g_free(rf->dimension_setting_key);
+      g_free(rf->perspective_angle_key);
+      g_free(rf->perspective_height_key);
+      g_free(rf->perspective_depth_key);
+      g_free(rf->perspective_quality_key);
+      rf->dimension_setting_key=waterfall_view_key(rf->gain_setting_key,"rf","dimension");
+      rf->perspective_angle_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-angle");
+      rf->perspective_height_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-height");
+      rf->dimension=waterfall_pref(rf->dimension_setting_key,0,1);
+      rf->perspective_angle=waterfall_pref(rf->perspective_angle_key,1,2);
+      rf->perspective_height=waterfall_pref(rf->perspective_height_key,1,2);
+      rf->perspective_depth_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-depth");
+      rf->perspective_depth=waterfall_pref(rf->perspective_depth_key,2,2);
+      rf->perspective_quality_key=waterfall_view_key(rf->gain_setting_key,"rf","3d-complexity");
+      rf->perspective_quality=waterfall_pref(rf->perspective_quality_key,WATERFALL_3D_AUTO,WATERFALL_3D_AUTO);
       rf->display_gain_db = waterfall_gain_load(rf->gain_setting_key,
                                                 "ui.waterfall.rf.gain-db", -40.0, 40.0);
       gtk_range_set_value(GTK_RANGE(rf->gain), rf->display_gain_db);
       rf->zoom_initialized = false;
       rf_refresh_selector(rf);
       rf_caps_changed(NULL, NULL, 0, NULL, rf);
-      gtk_widget_queue_draw(rf->drawing);
-      if (rf->fullscreen_drawing) gtk_widget_queue_draw(rf->fullscreen_drawing);
+      waterfall_gpu_queue(rf->drawing);
+      if (rf->fullscreen_drawing) waterfall_gpu_queue(rf->fullscreen_drawing);
    }
 }
 void rr_gtk_spectrum_refresh_group(GtkWidget *view) {
@@ -3117,7 +4191,7 @@ void rr_gtk_spectrum_bind_af_input(GtkWidget *view, const char *block) {
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(p->source), block, "Graph audio input");
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(p->source), block);
    gtk_widget_set_sensitive(p->source, FALSE);
-   gtk_widget_set_tooltip_text(p->source, "Connect a 16 kHz mono PCM source to the AF Waterfall block in Routing");
+   gtk_widget_set_tooltip_text(p->source, "Connect PCM L/R in Routing. Auto follows the actual input sample rate (16/44.1/48 kHz); fixed mode accepts only matching PCM.");
    p->source_refreshing = false;
 }
 void rr_gtk_spectrum_require_rf_owner(GtkWidget *view) {
@@ -3125,4 +4199,101 @@ void rr_gtk_spectrum_require_rf_owner(GtkWidget *view) {
    if (!p) return;
    p->owner_required = true;
    rf_refresh_selector(p);
+}
+
+
+/* Debug actions inspect existing surfaces without clearing any FFT history.
+ * Return a human-readable report for dialogs even if INFO logs are filtered. */
+#ifdef RR_WATERFALL_GPU_GL
+static void waterfall_gl_stats_surface(GString *report,const char *kind,GtkWidget *drawing) {
+   if(!drawing)return;
+   GtkWidget *area=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(!area) {
+      g_string_append_printf(report,"%s: no GL area (software override or absent surface)\n",kind);
+      return;
+   }
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
+   const GError *error=gtk_gl_area_get_error(GTK_GL_AREA(area));
+   g_string_append_printf(report,
+       "%s: realized=%s mapped=%s ready=%s failed=%s\n"
+       "  renderer=%s attempts=%" G_GUINT64_FORMAT " GPU frames=%" G_GUINT64_FORMAT "\n"
+       "  context error=%s\n",
+       kind,gtk_widget_get_realized(area)?"yes":"no",
+       gtk_widget_get_mapped(area)?"yes":"no",
+       state&&state->ready?"yes":"no",state&&state->failed?"yes":"no",
+       state&&state->renderer[0]?state->renderer:"not probed",
+       state?state->init_attempts:0,state?state->frames:0,
+       error?error->message:"none");
+}
+static void waterfall_gl_retry_surface(GtkWidget *drawing) {
+   if(!drawing)return;
+   GtkWidget *area=g_object_get_data(G_OBJECT(drawing),"rr-wf-gl-area");
+   if(!area)return;
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
+   if(!state)return;
+   if(gtk_widget_get_realized(area)) {
+      rr_wf_gl_release(area,NULL);
+      gtk_widget_unrealize(area);
+      gtk_gl_area_set_error(GTK_GL_AREA(area),NULL);
+      gtk_widget_realize(area);
+   }
+   state->failed=FALSE;
+   state->ready=FALSE;
+   g_object_set_data(G_OBJECT(area),"rr-wf-error-logged",NULL);
+   waterfall_gpu_queue(drawing);
+}
+#endif
+char *rr_gtk_waterfall_gl_stats(void) {
+   GString *report=g_string_new(NULL);
+#ifdef RR_WATERFALL_GPU_GL
+   const char *override=g_getenv("RR_WATERFALL_SOFTWARE");
+   g_string_append_printf(report,
+       "OpenGL compiled=yes libepoxy=yes\nRR_WATERFALL_SOFTWARE=%s\nGPU-only-3D=%s\n",
+       override?override:"unset",waterfall_3d_requires_gpu()?"yes":"no");
+   guint af=0,rf=0;
+   for(GList *it=af_viewers;it;it=it->next) {
+      spectrum_panel_t *p=it->data;
+      waterfall_gl_stats_surface(report,"AF",p->drawing);
+      waterfall_gl_stats_surface(report,"AF fullscreen",p->fullscreen_drawing);
+      af++;
+   }
+   for(GList *it=rf_viewers;it;it=it->next) {
+      rf_strip_t *p=it->data;
+      waterfall_gl_stats_surface(report,"RF",p->drawing);
+      waterfall_gl_stats_surface(report,"RF fullscreen",p->fullscreen_drawing);
+      rf++;
+   }
+   g_string_append_printf(report,"Viewers: AF=%u RF=%u\n",af,rf);
+#else
+   g_string_append(report,
+       "OpenGL compiled=no (check USE_OPENGL and pkg-config epoxy at build time)\n");
+#endif
+   Log(LOG_INFO,"gtk.waterfall.debug","OpenGL stats:\n%s",report->str);
+   return g_string_free(report,FALSE);
+}
+void rr_gtk_waterfall_gl_reinitialize(void) {
+#ifdef RR_WATERFALL_GPU_GL
+   if(!g_strcmp0(g_getenv("RR_WATERFALL_SOFTWARE"),"1")) {
+      Log(LOG_WARN,"gtk.waterfall.debug",
+          "OpenGL retry unavailable: RR_WATERFALL_SOFTWARE=1 (unset and restart)");
+      return;
+   }
+   for(GList *it=af_viewers;it;it=it->next) {
+      spectrum_panel_t *p=it->data;
+      waterfall_gl_retry_surface(p->drawing);
+      waterfall_gl_retry_surface(p->fullscreen_drawing);
+   }
+   for(GList *it=rf_viewers;it;it=it->next) {
+      rf_strip_t *p=it->data;
+      waterfall_gl_retry_surface(p->drawing);
+      waterfall_gl_retry_surface(p->fullscreen_drawing);
+   }
+   Log(LOG_INFO,"gtk.waterfall.debug",
+       "OpenGL reinitialization requested for existing waterfall viewers; buffered history retained");
+   char *report=rr_gtk_waterfall_gl_stats();
+   g_free(report);
+#else
+   Log(LOG_WARN,"gtk.waterfall.debug",
+       "OpenGL reinitialization unavailable: support was not compiled");
+#endif
 }

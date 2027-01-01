@@ -40,6 +40,11 @@ bool rr_map_grid_place_lookup(const char *grid, rr_map_grid_place_t *out);
 bool rr_map_message_is_cq(const char *message);
 bool rr_map_spot_add(rr_map_store_t *store, const char *source, const char *mode, const char *callsign, const char *grid, uint64_t frequency_hz,
                      const char *message, int64_t timestamp);
+/* A captured receiver identity is separate from the decoder input ID.
+ * NULL/empty origin is unknown; never reconstruct it from a later graph. */
+bool rr_map_spot_add_origin(rr_map_store_t *store,const char *source,const char *mode,
+   const char *callsign,const char *grid,uint64_t frequency_hz,const char *message,
+   int64_t timestamp,const char *origin,const char *receiver_grid);
 /* Parse an uncompressed APRS AX.25 position report from a Dire Wolf
  * text line (CALL>APRS,...:!DDMM.hhN/DDDMM.hhWsymbol). This is an actual
  * reported coordinate, unlike an approximate Maidenhead cell center.
@@ -53,6 +58,8 @@ bool rr_map_aprs_position_parse(const char *line, rr_map_aprs_position_t *out);
 /* Location is stored with an empty grid, keeping existing grid-based spots
  * intact and retaining source/frequency/decoded packet provenance. */
 bool rr_map_aprs_position_add(rr_map_store_t *store, const char *source, uint64_t frequency_hz, const char *message, int64_t timestamp);
+bool rr_map_aprs_position_add_origin(rr_map_store_t *store,const char *source,
+   uint64_t frequency_hz,const char *message,int64_t timestamp,const char *origin,const char *receiver_grid);
 
 /* Retention bounds are separate from raw logging opt-in.
  * Protected callsign notes and manually saved QSOs are never pruned. */
@@ -70,11 +77,16 @@ bool rr_map_store_maintain_at(const char *directory, int64_t now);
 bool rr_map_log_all_decodes(rr_map_store_t *store);
 bool rr_map_set_log_all_decodes(rr_map_store_t *store, bool enabled);
 bool rr_map_decode_add(rr_map_store_t *store, const char *source, const char *engine, uint64_t frequency_hz, const char *message, int64_t timestamp);
+bool rr_map_decode_add_origin(rr_map_store_t *store,const char *source,const char *engine,
+   uint64_t frequency_hz,const char *message,int64_t timestamp,const char *origin,const char *receiver_grid);
 /* Bounded persistent decode feed, independent of map visibility and
  * raw logging. snr is NULL when not measured by the decoder. */
 bool rr_map_spot_set_latest_snr(rr_map_store_t *store, double snr);
 bool rr_map_observation_add(rr_map_store_t *store, const char *source, const char *engine, uint64_t frequency_hz, const char *message, int64_t timestamp,
                             bool located, const double *snr);
+bool rr_map_observation_add_origin(rr_map_store_t *store,const char *source,const char *engine,
+   uint64_t frequency_hz,const char *message,int64_t timestamp,bool located,const double *snr,
+   const char *origin,const char *receiver_grid);
 /* Durable local operator history; the caller owns returned strings. */
 bool rr_map_callsign_note_set(rr_map_store_t *store, const char *callsign, const char *note);
 char *rr_map_callsign_note_get(rr_map_store_t *store, const char *callsign);

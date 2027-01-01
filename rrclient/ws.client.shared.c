@@ -108,7 +108,16 @@ void ws_rooms_context_swap(void **saved) {
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *d, int opcode) {
    (void)sender;
 
-   if (!dest || !d || opcode != WEBSOCKET_OP_TEXT || !dest->native_transport || rr_transport_state(dest->native_transport) != RR_TRANSPORT_OPEN) {
+   /* Native transports also carry IRC/IRCS byte streams. Transport
+    * availability alone is not permission to send RustyRig JSON. */
+   if (!dest || !d || opcode != WEBSOCKET_OP_TEXT) {
+      return false;
+   }
+   if (!dest->is_ws) {
+      Log(LOG_WARN, "rrproto.client", "Rejected native protocol send to IRC connection");
+      return false;
+   }
+   if (!dest->native_transport || rr_transport_state(dest->native_transport) != RR_TRANSPORT_OPEN) {
       return false;
    }
    const char *encoded = rr_wire_encode_peer(d, dest);

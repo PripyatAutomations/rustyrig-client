@@ -367,6 +367,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
 }
 
 static void graph_canvas_update_size(void);
+static void routing_queue(void);
 /* Local paired trunks use the same RustyUI model as server trunks.
  * They are presentation partitions; never transmit an unvalidated signal. */
 #define ROUTING_TRUNKS_KEY "audio.graph.trunks.v1"
@@ -838,9 +839,43 @@ static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
             break;
          }
       }
-      /* Do not hide an executable route merely because its live graph
-       * snapshot has not caught up yet, or the backend rejected removal. */
+      /* A completed paired trunk can bind an AF waterfall directly,
+       * without a corresponding snapshot link. The same core input owns
+       * its audio even when the renderer only displays the two trunk
+       * legs. Check the EXACT saved source and L/R input before clearing:
+       * never detach a saved wire while another live source owns it. */
+      if (!disabled && w->signal==RR_SIGNAL_PCM) {
+         unsigned slot=0;
+         char tail=0;
+         rr_audio_utility_info_t info={0};
+         if(sscanf(sink,"proc.utility.%u%c",&slot,&tail)==1 &&
+            slot>0 && rr_audio_utility_get(slot,&info) &&
+            info.kind==RR_UTILITY_AF_VIEW && channel>=0 && channel<=1) {
+            const char *bound=channel?info.source_b:info.source_a;
+            if(!strcmp(bound,source)) {
+               rr_audio_utility_request_t req={
+                  .slot=slot,.action=channel?'J':'I'
+               };
+               rr_audio_utility_request(&req);
+               routing_queue();
+            } else {
+               /* This trunk leg is orphaned. The source currently bound
+                * to the AF pin (if any) belongs to another cable; leave
+                * it untouched and retire the stale visual leg. */
+               Log(LOG_INFO,"gtk.routing",
+                   "Removing orphaned AF trunk leg %s:%s -> %s (input %c; current source=%s)",
+                   w->trunk,w->pin,sink,channel?'R':'L',
+                   *bound?bound:"(unconnected)");
+            }
+            disabled=TRUE;
+         }
+      }
+      /* Do not hide a live executable route merely because a graph
+       * snapshot omitted it or the core rejected an unrelated binding. */
       if (!disabled) {
+         Log(LOG_WARN,"gtk.routing",
+             "Trunk disconnect rejected %s:%s -> %s (channel %d): live binding not confirmed",
+             w->trunk,w->pin,sink,channel);
          return FALSE;
       }
    }
@@ -1990,6 +2025,18 @@ static GHashTable *routing_saved_utility_kinds;
 static char routing_saved_utility_kind(const char *id) {
    return routing_saved_utility_kinds ?
       (char)GPOINTER_TO_UINT(g_hash_table_lookup(routing_saved_utility_kinds, id)) : 0;
+}
+/* A missing DSO can leave a perfectly valid, registered graph node.
+ * Distinguish that failure from a missing hardware/session endpoint. */
+static const char *routing_utility_provider(const rr_ag_view_node_t *node) {
+   unsigned slot=0;
+   char tail=0;
+   if(!node || sscanf(node->id,"proc.utility.%u%c",&slot,&tail)!=1)
+      return NULL;
+   rr_audio_utility_info_t live={0};
+   char kind=rr_audio_utility_get(slot,&live) ? live.kind :
+      routing_saved_utility_kind(node->id);
+   return rr_audio_utility_module_type(kind);
 }
 static void routing_saved_utility_set(const char *id, char kind) {
    if (!id || !*id || !kind) return;
@@ -8759,10 +8806,20 @@ static gboolean routing_native_dsp_wire_rate_invalid(const rr_audio_graph_snapsh
       return !routing_pcm_clock_supported(sink_clock) ||
              outlet_rate!=sink_clock;
    }
-   if(!beep_source && !beep_sink)return FALSE;
+   /* AF viewers are passive taps: unlike inline DSP they consume
+    * the producer's real PCM clock when Auto is selected. In fixed mode,
+    * a mismatch is an inactive cable, not an implicit resampling path. */
+   if(!beep_source && !beep_sink &&
+      !(sscanf(b->id,"proc.utility.%u%c",&slot_b,&extra)==1 &&
+        rr_audio_utility_get(slot_b,&info_b) &&
+        info_b.kind==RR_UTILITY_AF_VIEW))
+      return FALSE;
    const unsigned from=outlet_rate ? outlet_rate :
       beep_source ? info_a.rate_hz :
       (a->downstream_rate_hz ? a->downstream_rate_hz : a->rate_hz);
+   if(info_b.kind==RR_UTILITY_AF_VIEW)
+      return from<8000u || from>192000u ||
+         (!info_b.rate_auto && info_b.rate_hz!=from);
    /* Modem capture is an explicit sink adapter: legacy 16 kHz workers
     * accept native HQ PCM through their own negotiated capture bridge.
     * Check the worker's actual accepted source rates, not its internal
@@ -8819,7 +8876,7 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
               src->sample_format != RR_PCM_S16LE) {
       return FALSE;
    }
-   if (!routing_pcm_clock_supported(rate) ||
+   if ((rate < 8000u || rate > 192000u) ||
        routing_trunk_port_signal(src_index, src_pin, FALSE, NULL) != RR_SIGNAL_PCM) {
       return FALSE;
    }
@@ -8835,7 +8892,8 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
       rr_audio_utility_testgen(info.kind);
    const gboolean effect = sscanf(dst->id, "proc.utility.%u%c", &dst_slot, &tail) == 1 &&
       rr_audio_utility_get(dst_slot, &input) &&
-      !rr_audio_utility_radio_view(input.kind) && input.kind != RR_UTILITY_RECORDER &&
+      (!rr_audio_utility_radio_view(input.kind) || input.kind == RR_UTILITY_AF_VIEW) &&
+      input.kind != RR_UTILITY_RECORDER &&
       input.kind != 'E' && input.kind != 'P' && input.kind != 'J';
    if ((!utility && !room && !effect) ||
        (!tx && !rx && !room && !mic && !effect) ||
@@ -8871,11 +8929,23 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
       }
       channel = pcm_index;
       action = pcm_index ? 'j' : 'i';
-      /* A resampler already IS the required explicit clock boundary. */
-      target_rate = input.kind == 'R' ? rate : input.rate_hz;
+      /* Passive AF waterfalls observe the producer's real PCM clock.
+       * Auto follows the source; fixed-rate taps accept only matching
+       * clocks. Neither path inserts a hidden resampler. */
+      if (input.kind == RR_UTILITY_AF_VIEW && !input.rate_auto &&
+          input.rate_hz != rate)
+         return FALSE;
+      target_rate = input.kind == 'R' ||
+         (input.kind == RR_UTILITY_AF_VIEW && input.rate_auto) ?
+         rate : input.rate_hz;
       slot = dst_slot;
    }
-   if (!routing_pcm_clock_supported(target_rate) || (mic && rate != target_rate) ||
+   if ((effect && input.kind == RR_UTILITY_AF_VIEW ?
+           (target_rate < 8000u || target_rate > 192000u) :
+           !routing_pcm_clock_supported(target_rate)) ||
+       ((tx || rx || room || (effect && input.kind != RR_UTILITY_AF_VIEW)) &&
+        !routing_pcm_clock_supported(rate)) ||
+       (mic && rate != target_rate) ||
        (!effect && dst_pin > 2) || (room && dst_pin > 1)) {
       return FALSE;
    }
@@ -10847,8 +10917,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       const gboolean room_runtime_inactive = graph_missing_since[i] &&
          (g_str_has_prefix(n->id, "room.audio.") ||
           g_str_has_prefix(n->id, "room.ptt."));
-      const gboolean missing_provider = graph_missing_since[i] &&
-         !audio_local_sdr_source_id(n->id) && !room_runtime_inactive;
+      const gboolean missing_provider = (graph_missing_since[i] &&
+         !audio_local_sdr_source_id(n->id) && !room_runtime_inactive) ||
+         (n->health == RR_AG_FAILED && routing_utility_provider(n));
       gboolean source = n->type == RR_AG_SOURCE;
       /* Canonical IDs are already present in the graph. Display no alternate
        * identity: user labels remain a separate optional annotation. */
@@ -13947,14 +14018,9 @@ static void routing_restore_missing_utility(GtkMenuItem *item,gpointer unused) {
          "No saved utility type; use its original configuration to recreate it");
       return;
    }
-   const unsigned rate=saved->downstream_rate_hz?
-                       saved->downstream_rate_hz:saved->rate_hz;
-   if(rate && rate!=16000 && rate!=44100 && rate!=48000) {
-      routing_connection_refused(id,"Restore Block","Unsupported saved PCM clock");
-      return;
-   }
-   rr_audio_utility_request_t req={.action='A',.slot=slot,
-                                    .kind=kind,.value=(float)(rate?rate:16000)};
+   /* The core restores the database record (including AUTO and all
+    * saved bindings), not a guessed clock from this retained face. */
+   rr_audio_utility_request_t req={.action='z',.slot=slot};
    rr_audio_utility_request(&req);
    /* Refresh merges the new runtime node into its retained visual identity.
     * Saved wires remain inactive until the core confirms their bindings. */
@@ -14022,6 +14088,12 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
          gtk_widget_show_all(menu);
          gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
          return TRUE;
+      }
+      if (n->health == RR_AG_FAILED && routing_utility_provider(n)) {
+         GtkWidget *rescan=gtk_menu_item_new_with_label("Rescan / Reload Native Modules");
+         g_signal_connect(rescan,"activate",
+                          G_CALLBACK(routing_rescan_missing_modules),NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),rescan);
       }
       routing_block_menu_items(menu, n->id);
       /* Common actions below already add the canonical Properties item. */
@@ -15556,9 +15628,13 @@ static void routing_compact_selector_sync(routing_compact_control_t *control) {
       return;
    }
    if (!strcmp(control->kind,"cvselect")) {
+      GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(control->selector);
+      gboolean popup_shown=FALSE;
+      g_object_get(combo,"popup-shown",&popup_shown,NULL);
+      /* A topology poll must not destroy the dropdown under the mouse. */
+      if(popup_shown)return;
       const gboolean was_updating=control->updating;
       control->updating=TRUE;
-      GtkComboBoxText *combo=GTK_COMBO_BOX_TEXT(control->selector);
       gtk_combo_box_text_remove_all(combo);
       unsigned slot=0;
       char kind=0;
@@ -16029,7 +16105,7 @@ static void routing_compact_sync(void) {
       /* Never overwrite a knob/fader mid-drag. */
       /* A CV SELECT's labels can change when outputs are rewired even
        * when the numeric value and its widget remain unchanged. */
-      if(!strcmp(control->kind,"cvselect") && !found &&
+      if(!strcmp(control->kind,"cvselect") && control->selector && !found &&
          !gtk_widget_has_focus(control->selector))
          routing_compact_selector_sync(control);
       if (found && !control->effect_worker[0] && !control->knob_dragging && !gtk_widget_has_focus(control->value)) {
@@ -16909,6 +16985,16 @@ static guint routing_wire_action_link_count(GHashTable *ids) {
          count++;
       }
    }
+   /* Trunk legs are owned by the persistent paired-trunk graph, not the
+    * ordinary PCM snapshot. Their count and removal must follow the same
+    * Disconnect All action or selecting a waterfall leaves them behind. */
+   for (guint i=0;routing_trunk_wires && i<routing_trunk_wires->len;i++) {
+      const routing_trunk_wire_t *w=g_ptr_array_index(routing_trunk_wires,i);
+      if(routing_trunk_wire_exists(w) &&
+         (g_hash_table_contains(ids,w->terminal) ||
+          g_hash_table_contains(ids,w->trunk)))
+         count++;
+   }
    count+=routing_compact_wire_count_for_set(ids);
    for (unsigned i = 0; i < rr_logic_wire_count; i++) {
       if (g_hash_table_contains(ids, rr_logic_wires[i].from) || g_hash_table_contains(ids, rr_logic_wires[i].to)) {
@@ -17009,31 +17095,50 @@ static void routing_wire_disconnect_all_action(GtkMenuItem *item, gpointer unuse
          rr_logic_disconnect_index((unsigned)i);
       }
    }
-   /* Requests are asynchronous, so use one immutable snapshot and issue
-    * each distinct physical channel exactly once. */
-   for (guint i = 0; i < graph_snapshot->link_count; i++) {
-      const rr_ag_view_link_t *link = &graph_snapshot->links[i];
-      if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count) {
-         continue;
-      }
-      const char *from = graph_snapshot->nodes[link->src].id;
-      const char *to = graph_snapshot->nodes[link->dst].id;
-      if (!g_hash_table_contains(set, from) && !g_hash_table_contains(set, to)) {
-         continue;
-      }
-      if (link->kind == RR_AG_NUMBER) {
-         routing_disconnect_link(i, link->control_pin);
-      } else if (link->kind == RR_AG_CONTROL) {
-         routing_disconnect_link(i, 0);
+   /* The core snapshot can shrink immediately after a successful edit.
+    * Traverse backwards and copy the channel mask BEFORE issuing either
+    * per-channel request; ascending traversal skipped subsequent cables
+    * when a preceding link was removed. */
+   guint failed=0;
+   for (gint i=(gint)graph_snapshot->link_count-1;i>=0;i--) {
+      if((guint)i>=graph_snapshot->link_count)continue;
+      const rr_ag_view_link_t original=graph_snapshot->links[i];
+      if (original.src >= graph_snapshot->node_count ||
+          original.dst >= graph_snapshot->node_count)continue;
+      const char *from=graph_snapshot->nodes[original.src].id;
+      const char *to=graph_snapshot->nodes[original.dst].id;
+      if (!g_hash_table_contains(set,from) &&
+          !g_hash_table_contains(set,to))continue;
+      if (original.kind==RR_AG_NUMBER) {
+         if(!routing_disconnect_link((guint)i,original.control_pin))failed++;
+      } else if(original.kind==RR_AG_CONTROL) {
+         if(!routing_disconnect_link((guint)i,0))failed++;
       } else {
-         if (link->dst_channels & RR_AG_CHANNEL_LEFT) {
-            routing_disconnect_link(i, 0);
-         }
-         if (link->dst_channels & RR_AG_CHANNEL_RIGHT) {
-            routing_disconnect_link(i, 1);
-         }
+         /* Right first: both channels may live in one combined link;
+          * the first call can replace its link with a left-only tail. */
+         if((original.dst_channels & RR_AG_CHANNEL_RIGHT) &&
+            !routing_disconnect_link((guint)i,1))failed++;
+         if((original.dst_channels & RR_AG_CHANNEL_LEFT) &&
+            (guint)i<graph_snapshot->link_count &&
+            !routing_disconnect_link((guint)i,0))failed++;
       }
    }
+   /* Paired-trunk terminal legs are separate saved objects; removing the
+    * matching leg must not mutate the array we're iterating forwards. */
+   for (gint i=routing_trunk_wires?
+        (gint)routing_trunk_wires->len-1:-1;i>=0;i--) {
+      if(!routing_trunk_wires || (guint)i>=routing_trunk_wires->len)continue;
+      routing_trunk_wire_t wire=*(routing_trunk_wire_t *)
+         g_ptr_array_index(routing_trunk_wires,(guint)i);
+      if(!g_hash_table_contains(set,wire.terminal) &&
+         !g_hash_table_contains(set,wire.trunk))continue;
+      if(routing_trunk_wire_exists(&wire) &&
+         !routing_trunk_detach_wire(&wire))failed++;
+   }
+   if(failed)
+      Log(LOG_WARN,"gtk.routing",
+          "Disconnect All: %u bindings refused by their route owners; wiring preserved",
+          failed);
    g_hash_table_destroy(set);
    graph_canvas_update_size();
 }
@@ -20825,51 +20930,23 @@ static const routing_trunk_wire_t *routing_trunk_wire_hover(double x,double y) {
    const routing_painted_wire_t *wire = routing_pick_painted_wire(x, y, ROUTING_WIRE_TRUNK, TRUE);
    return wire ? routing_painted_trunk(wire) : NULL;
 }
+/* Hover labels are deliberately compact: the detailed A/Z endpoint
+ * inventory belongs in Properties, not a screen-wide tooltip. */
 static gchar *routing_trunk_hover_details(const char *id) {
    if (!routing_trunk_graph || !id) return NULL;
    rrui_trunk_block_t shape;
    if (!rrui_trunk_block(routing_trunk_graph,id,&shape)) return NULL;
    const char *label=rrs_patch_trunk_label(routing_trunk_graph,id);
-   GString *text=g_string_new(label && *label ? label : id);
-   g_string_append_printf(text,"\n%s · A: Page %u   Z: Page %u\n",
-                          id,shape.is_a?shape.page_id:shape.peer_page_id,
-                          shape.is_a?shape.peer_page_id:shape.page_id);
-   g_string_append(text,"Pin  Type       A endpoint  /  Z endpoint\n");
-   unsigned populated=0;
-   gboolean has_negotiable_spare=FALSE;
-   for (size_t pin=0;pin<shape.count;pin++) {
-      const rrui_trunk_pin_t *port=&shape.pins[pin];
-      if (port->spare) {
-         if (!port->type) has_negotiable_spare=TRUE;
-         continue;
-      }
-      const char *a=NULL,*z=NULL,*a_pin=NULL,*z_pin=NULL;
-      unsigned type=port->type;
-      for (guint j=0;routing_trunk_wires && j<routing_trunk_wires->len;j++) {
-         const routing_trunk_wire_t *w=g_ptr_array_index(routing_trunk_wires,j);
-         if (strcmp(w->pin,port->id) || !routing_trunk_wire_exists(w)) continue;
-         const char *peer=rrs_patch_trunk_peer(routing_trunk_graph,id);
-         if (strcmp(w->trunk,id) && (!peer || strcmp(w->trunk,peer))) continue;
-         if (rrs_patch_trunk_is_a(routing_trunk_graph,w->trunk)) {
-            a=w->terminal; a_pin=w->terminal_pin;
-         } else {
-            z=w->terminal; z_pin=w->terminal_pin;
-         }
-         if (!type) type=w->signal;
-      }
-      gchar *a_name=a && a_pin && *a_pin ? g_strdup_printf("%s:%s",a,a_pin) : g_strdup(a?a:"");
-      gchar *z_name=z && z_pin && *z_pin ? g_strdup_printf("%s:%s",z,z_pin) : g_strdup(z?z:"");
-      rrui_gtk_wire_line(text,(unsigned)pin+1,rrui_gtk_wire_type(type),a_name,z_name);
-      g_free(a_name);
-      g_free(z_name);
-      populated++;
+   unsigned assigned=0,spares=0;
+   for(size_t i=0;i<shape.count;i++) {
+      if(shape.pins[i].spare) spares++;
+      else assigned++;
    }
-   if (!populated) g_string_append(text,"No assigned circuits\n");
-   if (has_negotiable_spare)
-      g_string_append(text,
-         "Orange spare: accepts a supported signal type on attachment; "
-         "the paired circuit then uses that one type, not a mixed feed.\n");
-   return g_string_free(text,FALSE);
+   return g_strdup_printf("%s\\nA: Page %u · Z: Page %u\\n%u circuit%s · %u spare%s",
+      label && *label ? label : "Trunk",
+      shape.is_a?shape.page_id:shape.peer_page_id,
+      shape.is_a?shape.peer_page_id:shape.page_id,
+      assigned,assigned==1?"":"s",spares,spares==1?"":"s");
 }
 /* Describe the exact registered socket, rather than the parent block's
  * general health. Read from the same descriptor geometry used for dragging. */
@@ -21030,7 +21107,15 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + routing_pcm_height(n)) {
          continue;
       }
-      if (graph_missing_since[i]) {
+      if (graph_missing_since[i] && (audio_local_sdr_source_id(n->id) ||
+          g_str_has_prefix(n->id,"room.audio.") || g_str_has_prefix(n->id,"room.ptt."))) {
+         gchar *details=g_strdup_printf("%s\nINACTIVE — waiting for the receiver or room session; saved wiring retained",n->id);
+         gtk_tooltip_set_text(tooltip,details);
+         g_free(details);
+         return TRUE;
+      }
+      const char *native_type=routing_utility_provider(n);
+      if (graph_missing_since[i] || (native_type && n->health==RR_AG_FAILED)) {
          /* Persisted offline block: never confuse an absent implementation
           * with an instruction to delete the graph node or its wires. */
          /* rr_ag_view_node_t does not expose plugin_id. The persisted
@@ -21040,7 +21125,7 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
          if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0])
             provider = n->rig;
          else if (g_str_has_prefix(n->id, "proc.utility."))
-            provider = "RustyRig utility processor";
+            provider = native_type ? native_type : "RustyRig utility processor";
          else if (g_str_has_prefix(n->id, "decoder."))
             provider = "RustyRig decoder";
          else if (g_str_has_prefix(n->id, "local."))

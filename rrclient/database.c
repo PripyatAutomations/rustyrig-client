@@ -32,7 +32,7 @@ static int client_sql_profile(unsigned type, void *user, void *statement, void *
    if (type == SQLITE_TRACE_STMT && statement) {
       if (cfg_get_bool("debug.db.show-sql", false)) {
          char *sql = rr_sql_trace_statement(statement, cfg_get_bool("debug.db.show-sql-unredacted", false));
-         Log(LOG_INFO, "debug.db", "Client SQL: %s", sql);
+         Log(LOG_DEBUG, "db.debug", "Client SQL: %s", sql);
          g_free(sql);
       }
       return 0;

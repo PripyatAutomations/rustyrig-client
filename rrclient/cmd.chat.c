@@ -101,7 +101,9 @@ static bool cmd_irc_room(rrconn_t *connection, const char *room) {
  * requested operation.
  */
 bool cmd_room(int argc, char **args) {
-   if (!rrclient_connection_context()) {
+   rrconn_t *connection = rrclient_active_connection();
+   if (!connection || !connection->is_ws) {
+      ui_print(ui_active_window_name(), "/room requires a RustyRig connection");
       return true;
    }
    char data[512] = "";
@@ -114,13 +116,14 @@ bool cmd_room(int argc, char **args) {
    }
 
    dict *d = dict_new();
+   if (!d) return true;
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "room");
    dict_add(d, "talk.data", data);
-   ws_send_dict(NULL, rrclient_connection_context(), d, WEBSOCKET_OP_TEXT);
+   bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    dict_free(d);
 
-   return false;
+   return !sent;
 }
 
 /* Ordinary-room voice control deliberately does not touch rig PTT. The
@@ -235,12 +238,13 @@ bool cmd_list(int argc, char **args) {
       return true;
    }
    dict *d = dict_new();
+   if (!d) return true;
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "list");
-   ws_send_dict(NULL, rrclient_connection_context(), d, WEBSOCKET_OP_TEXT);
+   bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    dict_free(d);
 
-   return false;
+   return !sent;
 }
 
 bool cmd_query(int argc, char **args) {
@@ -342,6 +346,7 @@ bool cmd_join(int argc, char **args) {
 
 bool cmd_me(int argc, char **args) {
    rrconn_t *connection = rrclient_active_connection();
+   if (!connection) return true;
    const char *active_room = rrclient_active_room();
 
    if (connection && !connection->is_ws) {
@@ -365,6 +370,7 @@ bool cmd_me(int argc, char **args) {
    }
 
    dict *d = dict_new();
+   if (!d) return true;
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "msg");
    dict_add(d, "talk.data", buf);
@@ -397,16 +403,15 @@ bool cmd_me(int argc, char **args) {
       }
    }
 
-   if (rrclient_connection_context()) {
-      ws_send_dict(NULL, rrclient_connection_context(), d, WEBSOCKET_OP_TEXT);
-   }
+   bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    dict_free(d);
 
-   return false;
+   return !sent;
 }
 
 bool cmd_msg(int argc, char **args) {
    rrconn_t *connection = rrclient_active_connection();
+   if (!connection) return true;
 
    if (argc < 3 || !args[1] || !args[2] || !*args[1]) {
       return true;
@@ -470,19 +475,18 @@ bool cmd_msg(int argc, char **args) {
    }
 
    dict *d = dict_new();
+   if (!d) return true;
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "msg");
    dict_add(d, "talk.data", fullmsg);
    dict_add(d, "talk.target", target);
    dict_add(d, "talk.msg_type", "priv");
 
-   if (rrclient_connection_context()) {
-      ws_send_dict(NULL, rrclient_connection_context(), d, WEBSOCKET_OP_TEXT);
-   }
+   bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
 
    dict_free(d);
 
-   return false;
+   return !sent;
 }
 
 bool cmd_notice(int argc, char **args) {
@@ -626,7 +630,7 @@ bool cmd_part(int argc, char **args) {
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "part");
    dict_add(d, "talk.target", target);
-   bool sent = ws_send_dict(NULL, rrclient_connection_context(), d, WEBSOCKET_OP_TEXT);
+   bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    dict_free(d);
 
    if (!sent) {
@@ -710,6 +714,7 @@ bool cmd_names(int argc, char **args) {
 
 bool cmd_topic(int argc, char **args) {
    rrconn_t *connection = rrclient_active_connection();
+   if (!connection) return true;
    const char *room = rrclient_active_room();
 
    if (connection && !connection->is_ws) {
@@ -753,6 +758,7 @@ bool cmd_topic(int argc, char **args) {
       return false;
    }
    dict *d = dict_new();
+   if (!d) return true;
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "topic");
    dict_add(d, "talk.target", room);
@@ -772,10 +778,8 @@ bool cmd_topic(int argc, char **args) {
       dict_add(d, "talk.data", "");
    }
 
-   if (rrclient_connection_context()) {
-      ws_send_dict(NULL, rrclient_connection_context(), d, WEBSOCKET_OP_TEXT);
-   }
+   bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    dict_free(d);
 
-   return false;
+   return !sent;
 }

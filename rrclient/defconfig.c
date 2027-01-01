@@ -189,6 +189,7 @@ defconfig_t defcfg[] = {
    {"tui.use-mouse", "true", "Enable mouse in the TUI?", DEFCONFIG_BOOL, NULL},
    /* GTK is a loadable frontend; the host must retain its defaults even when rrclient itself is compiled without USE_GTK. */
    {"ui.full-screen", "true", "Go full-screen at start?", DEFCONFIG_BOOL, NULL},
+   {"ui.new-panel-menu", "false", "Use the experimental GTK Panels popover instead of the classic menu", DEFCONFIG_BOOL, NULL},
    {"ui.screensaver", "matrix", "Optional fullscreen idle screensaver (matrix or none)", DEFCONFIG_ENUM, "matrix|none"},
    {"ui.screensaver.timeout", "3600", "Idle seconds before screensaver; 0 disables automatic launch", DEFCONFIG_UINT, NULL},
    {"ui.gtk.zoom", "100", "GTK interface zoom percent (25-300); Alt/Ctrl +/- change UI scale without resizing window", DEFCONFIG_UINT, NULL},

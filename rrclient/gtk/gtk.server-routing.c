@@ -13867,40 +13867,14 @@ static const char *audio_wire_kind_name(const rr_gtk_graph_edge_t *edge,
           edge->kind==RR_GTK_GRAPH_CONTROL?"BOOL":
           edge->kind==RR_GTK_GRAPH_NUMBER?"NUMBER":"AUDIO";
 }
+/* The full remote A/Z pin inventory belongs in the properties editor.
+ * On-canvas hover should not consume half the available graph viewport. */
 static gchar *audio_trunk_hover_details(unsigned index) {
    if (!audio_document || index>=audio_document->trunk_count) return NULL;
    const rr_audio_route_trunk_t *t=&audio_document->trunks[index];
-   GString *text=g_string_new(t->label[0]?t->label:t->id);
-   g_string_append_printf(text,"\n%s  ·  A: Page %u   Z: Page %u\n",
-                          t->id,t->page[0],t->page[1]);
-   g_string_append(text,"Pin  Type       A endpoint  /  Z endpoint\n");
-   server_audio_view_t view;
-   server_audio_view_build(&view);
-   for (unsigned i=0;i<t->circuits;i++) {
-      const rr_audio_route_trunk_circuit_t *ch=&t->channel[i];
-      const char *type=rrui_gtk_wire_type(ch->type);
-      /* Map physical trunk ends independently of signal direction. */
-      const char *a=ch->direction==2?ch->destination:ch->source;
-      const char *z=ch->direction==2?ch->source:ch->destination;
-      unsigned apin=ch->direction==2?ch->destination_pin:ch->source_pin;
-      unsigned zpin=ch->direction==2?ch->source_pin:ch->destination_pin;
-      const char *apname=NULL,*zpname=NULL;
-      for (guint n=0;n<view.count;n++) {
-         if (a && *a && view.ids[n] && !strcmp(a,view.ids[n]) &&
-             apin<view.nodes[n].port_count)
-            apname=view.nodes[n].ports[apin].name;
-         if (z && *z && view.ids[n] && !strcmp(z,view.ids[n]) &&
-             zpin<view.nodes[n].port_count)
-            zpname=view.nodes[n].ports[zpin].name;
-      }
-      gchar *an=apname && *apname?g_strdup_printf("%s:%s",a,apname):g_strdup(a?a:"");
-      gchar *zn=zpname && *zpname?g_strdup_printf("%s:%s",z,zpname):g_strdup(z?z:"");
-      rrui_gtk_wire_line(text,i+1,type,an,zn);
-      g_free(an); g_free(zn);
-   }
-   server_audio_view_clear(&view);
-   if (!t->circuits) g_string_append(text,"No assigned circuits\n");
-   return g_string_free(text,FALSE);
+   return g_strdup_printf("%s\\nA: Page %u · Z: Page %u\\n%u circuit%s",
+      t->label[0]?t->label:"Trunk",t->page[0],t->page[1],
+      t->circuits,t->circuits==1?"":"s");
 }
 static gchar *audio_edge_hover_details(const server_audio_view_t *v,guint i) {
    if (!v || i>=v->edge_count) return NULL;

@@ -43,6 +43,131 @@ Web-888, OpenWebRX(+), SpyServer FFT and UberSDR spectrum. For
 NovaSDR and other demodulated-audio-only bridges do not presently
 advertise a native RF waterfall.
 
+## GTK 3D waterfall GPU rendering (experimental)
+
+The AF and RF **3D perspective** views can render their geometry using a
+GTK3 `GtkGLArea` and OpenGL 3.2 shader program, with the existing frequency
+axis, hover readout and tuning interaction drawn by GTK/Cairo on top. The
+normal **2D** waterfalls remain Cairo-based. FFT and spectrum rows, source
+frequency mapping, RX/TX control and DSP workers are unchanged.
+
+On native Linux GTK builds, OpenGL is selected by default and compiled
+when `pkg-config --exists epoxy` succeeds (install `libepoxy-dev` if
+needed). In rrpk, `./toolkit menuconfig` offers **Client modules →
+OpenGL GPU for 3D waterfalls**, enabled by default. Switching it off sets
+`USE_OPENGL=false` for direct source builds or the Debian build profile
+`pkg.rustyrig.no-opengl`; this omits the OpenGL code at compile time.
+Direct in-tree builds also accept `make USE_OPENGL=false`.
+The renderer is activated automatically for 3D when an accelerated OpenGL
+context is available; llvmpipe/softpipe/swrast and failed contexts keep
+the Cairo perspective renderer. No extra dependency is required for
+software-only or Windows builds.
+
+To force the software path for comparisons or diagnosis, launch the GTK
+client with `RR_WATERFALL_SOFTWARE=1` in its environment. Compare CPU load,
+scrolling, resize/fullscreen behavior and axis/marker alignment in both
+modes. Check `glxinfo -B` (where available) for the actual Mesa renderer;
+hardware presence in `lspci` alone does not prove hardware GL is active.
+
+### Runtime renderer reporting and GPU-only 3D
+
+The client reports backend selection in the normal RustyRig log subsystem
+`gtk.waterfall` (`LOG_INFO`): CPU/Cairo when the OpenGL backend was
+excluded at build time or disabled by `RR_WATERFALL_SOFTWARE=1`, or
+OpenGL requested while GPU/context probing is pending. After an OpenGL
+context becomes available, it reports the actual GPU renderer. Unsupported
+software rasterizers, shader initialization failures and GL context errors
+are reported as CPU/Cairo fallbacks (warnings). A compiled OpenGL backend
+is **not** proof that rendering was hardware accelerated.
+
+The AF and RF right-click menus both provide the shared preference
+**Disable 3D when GPU unavailable** (off by default). When enabled,
+an existing 3D choice is retained, but displayed as 2D whenever GPU
+perspective rendering is not active; if the hardware context becomes
+available, the selected 3D view resumes. The option is persisted as
+`ui.waterfall.3d-require-gpu` and repaints every open waterfall,
+including fullscreen views. A horizontal-flow perspective currently uses
+the Cairo path, so enabling hardware-only 3D makes that combination 2D.
+
+### 3D complexity controls
+
+Both AF and RF perspective views expose **3D complexity** from the right-click
+menu. The setting is saved per viewer and controls *presentation only*; FFT
+resolution, receiver zoom, sample rates, network spectrum data and retained
+history are unchanged.
+
+| Preset | Maximum frequency columns | Draw every Nth history row |
+| --- | ---: | ---: |
+| Potato (fastest) | 48 | 4 |
+| Low | 96 | 2 |
+| Balanced | 160 | 1 |
+| High detail | 256 | 1 |
+| Auto (default) | Starts at Balanced; adjusts between Potato and High detail | Adaptive |
+
+**Auto** observes rendering cost separately in each waterfall. It reduces
+complexity after repeated expensive draws (over 18 ms), and only increases it
+after sustained inexpensive draws (under 6.5 ms), with a two-second holdoff
+between changes. The OpenGL path samples a completed frame approximately once
+per twelve renders to avoid stalling the GPU every frame; the Cairo path
+measures its full draw callback. These thresholds are heuristics, not a
+guaranteed target FPS. The context menu shows the currently selected automatic
+level. Explicit manual presets never adjust themselves.
+
+The independent **3D history depth** control sets a maximum time window
+(AF 48/160/1024, RF 32/128/1024 samples). The selected limit is additionally
+bounded by the actual viewport height/flow direction. Complexity skips
+intermediate rendered ridges, retaining the newest row. GPU and Cairo use
+the same geometry budget; Potato and Low remain available for old hardware.
+
+### Resize-driven history instead of scaling
+
+AF and RF now retain up to **1024** consecutive FFT/spectrum rows each. A
+2D waterfall is drawn at about **2 display pixels per history row**, measured
+along the selected time-flow axis (vertical or horizontal); the visible
+window samples only as much buffered history as fits. Resizing a panel longer
+in the flow direction reveals older data or empty background until new data
+arrives. It does **not** expand the existing few rows to occupy the space.
+The same principle applies to the 3D perspective: approximately 3 pixels
+per historical step in the projected depth direction. The older 2D code
+stretched a fixed 48-row AF ring and a 32-row RF surface to any height.
+
+Each AF/RF viewer now has a persistent **2D history scale** submenu in its
+context menu: **Accurate (2 px/row, default)**, **Relaxed (4 px/row)**,
+**Sparse (8 px/row)**, or **Classic stretch**. Classic stretches the most
+recent 48 AF / 32 RF rows to fill the time axis, reproducing the older
+appearance on tall 4K panels. Only viewport mapping changes: every mode
+retains 1024 actual samples and changing the scale does not reset history.
+The setting is per viewer, including newly assigned floating-panel identities,
+and applies to either 2D time-flow orientation. The independent 3D history
+depth/geometry is unchanged.
+
+### Per-mode, per-viewer history origin
+
+Each AF and RF viewer has separate **2D origin** and **3D origin** context
+submenus (Top / Bottom / Left / Right). The chosen edge is where the newest
+history enters; older data moves away from it. These two preferences persist
+independently under the viewer identity, including floating panels and
+fullscreen, and do not modify the retained FFT history. The previous
+per-view waterfall-flow preference is used only as an initial migration
+fallback; new selections use their own saved keys.
+
+The orientation transform maintains upright labels and accurate frequency
+click/drag hit testing. 2D CPU rendering and 3D CPU/GPU rendering all use
+the corresponding logical history origin. Verify both time orientations
+with OpenGL enabled/disabled and fullscreen before promotion.
+Increasing history capacity affects only local client memory, never receiver
+FFT settings or server bandwidth.
+
+The ring capacity is deliberately bounded. Multiple open waterfalls each
+own their own history; a retained AF ring includes mono plus left/right FFT
+arrays and can use approximately 25 MB per viewer at full history capacity.
+
+
+The OpenGL implementation is intentionally a basic first pass: it uploads
+only sampled 3D ridge geometry, does no shader-side FFT and does not change
+the source's actual frequency resolution. Treat it as unverified until a
+user build and visual/performance test on a GL-capable machine.
+
 ## Source model
 
 Each source advertises `source.id` (stable per producing endpoint),

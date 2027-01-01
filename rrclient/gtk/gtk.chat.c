@@ -1623,7 +1623,8 @@ static void room_vfo_title_select(char vfo) {
       return;
    }
 
-   if (!rrclient_active_connection() || rrclient_connection_state(rrclient_selected_server()) != 1) {
+   rrconn_t *connection = rrclient_active_connection();
+   if (!connection || !connection->is_ws || rrclient_connection_state(rrclient_selected_server()) != 1) {
       return;
    }
    char command[16];
@@ -1638,7 +1639,7 @@ static void room_vfo_title_select(char vfo) {
    dict_add(request, "talk.msg_type", "pub");
    dict_add(request, "talk.target", room);
    dict_add(request, "talk.data", command);
-   ws_send_dict(NULL, rrclient_active_connection(), request, WEBSOCKET_OP_TEXT);
+   ws_send_dict(NULL, connection, request, WEBSOCKET_OP_TEXT);
    dict_free(request);
 }
 
@@ -3596,6 +3597,9 @@ bool gtk_chat_execute_command(const char *window, const char *command) {
    return parse_chat_input_real(command);
 }
 
+/* Explicit close and lifecycle removal are different operations for the
+ * persistent local SDR workspace. */
+static void gtk_chat_room_remove_internal(const char *room,gboolean explicit_close);
 /* Resolve this page's current server/room, then reuse common close semantics. */
 static void gtk_chat_tab_close(GtkWidget *page, gboolean force) {
    GtkRoomTab *tab = g_object_get_data(G_OBJECT(page), "rr-room-tab");
@@ -3610,7 +3614,7 @@ static void gtk_chat_tab_close(GtkWidget *page, gboolean force) {
       rrclient_local_bridge_disconnect();
       rrclient_media_room_parted(tab->room);
       rrclient_room_part(tab->room);
-      gtk_chat_room_remove(tab->room);
+      gtk_chat_room_remove_internal(tab->room,TRUE);
       return;
    }
 
@@ -3657,6 +3661,17 @@ static void gtk_chat_tab_close(GtkWidget *page, gboolean force) {
 static void gtk_chat_tab_add(const char *room, bool is_query, bool select) {
    if (!room || !*room || !main_notebook) {
       return;
+   }
+
+   /* The directory initiates asynchronous local SDR connect/disconnect
+    * operations. Creating/reannouncing &local-sdr is not an operator request
+    * to leave that workspace, so never let room lifecycle steal its tab. */
+   if (select && !strcmp(room, "&local-sdr")) {
+      GtkNotebook *notebook=GTK_NOTEBOOK(main_notebook);
+      GtkWidget *current=gtk_notebook_get_nth_page(notebook,
+                                      gtk_notebook_get_current_page(notebook));
+      if(current && g_object_get_data(G_OBJECT(current),"rr-sdr-directory-page"))
+         select=false;
    }
 
    if (!room_tabs) {
@@ -3802,24 +3817,48 @@ void gtk_chat_show_status(void) {
    }
 }
 
-void gtk_chat_room_remove(const char *room) {
+static void gtk_chat_room_remove_internal(const char *room,gboolean explicit_close) {
    if (!room_tabs || !room) {
       return;
    }
+   /* Local bridge disconnect, network loss and cancelled connection attempts
+    * must not close the user's &local-sdr workspace. Only its tab-close
+    * action can remove it. */
+   if (!explicit_close && !g_ascii_strcasecmp(room,"&local-sdr"))
+      return;
    GtkRoomTab *tab = g_hash_table_lookup(room_tabs, gtk_chat_window_name(room));
 
    if (!tab) {
       return;
    }
-   gint page = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), tab->page);
+   GtkNotebook *notebook=GTK_NOTEBOOK(main_notebook);
+   gint page=gtk_notebook_page_num(notebook,tab->page);
+   /* Room teardown can remove a tab preceding the active SDR Directory,
+    * routing editor or another non-chat page. Preserve that selected widget,
+    * not its numeric index, across GtkNotebook's removal/reindexing. */
+   GtkWidget *selected=gtk_notebook_get_nth_page(notebook,
+                                   gtk_notebook_get_current_page(notebook));
+   if(selected && selected!=tab->page)
+      g_object_ref(selected);
+   else
+      selected=NULL;
    userlist_remove_room_view(room);
 
    if (page >= 0) {
-      gtk_notebook_remove_page(GTK_NOTEBOOK(main_notebook), page);
+      gtk_notebook_remove_page(notebook, page);
+   }
+   if(selected) {
+      gint keep=gtk_notebook_page_num(notebook,selected);
+      if(keep>=0 && gtk_notebook_get_current_page(notebook)!=keep)
+         gtk_notebook_set_current_page(notebook,keep);
+      g_object_unref(selected);
    }
    g_hash_table_remove(room_tabs, gtk_chat_window_name(room));
    /* Removing the selected room does not necessarily emit a notebook switch signal; explicitly re-evaluate the shared floating VFO panel. */
    gtk_chat_room_vfos_changed(NULL);
+}
+void gtk_chat_room_remove(const char *room) {
+   gtk_chat_room_remove_internal(room,FALSE);
 }
 
 void gtk_chat_room_set_topic(const char *room, const char *topic) {

@@ -42,6 +42,10 @@ extern bool ui_status_active(void);
 /* False means success, true means the window could not be closed. */
 extern bool ui_close_window(const char *room);
 extern bool ui_confirm_quit(void);
+/* Dedicated terminal admin view consumes only its outstanding table reply. */
+bool rrclient_tui_admin_result(dict *reply, rrconn_t *connection);
+/* Nonblocking terminal confirmation; copies reason for the modal lifetime. */
+void rrclient_tui_exit_request(const char *reason);
 extern void ui_server_status_close(const char *event, const char *room, rrconn_t *connection, void *user);
 
 extern const char *rrclient_tui_prompt(tui_window_t *window);

@@ -146,6 +146,7 @@ rrclient_objs += map.pskreporter.o # Headless PSK Reporter XML parser, used by G
 rrclient_objs += sgp4.o # Native SGP4/SDP4 orbit propagation (MIT, vendored source)
 rrclient_objs += map.alerts.o # NWS GeoJSON alert snapshot adapter
 rrclient_objs += map.metar.o # Aviation Weather Center observation parser
+rrclient_objs += map.iono-model.o # KC2G ionospheric nowcast GeoJSON contours
 rrclient_objs += map.wms.o # Validated OGC raster request construction
 rrclient_objs += map.quakes.o # Headless USGS earthquake GeoJSON points
 rrclient_objs += backup.o
@@ -385,6 +386,20 @@ endif
 endif
 endif
 GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
+# Optional GTK3 OpenGL acceleration. USE_OPENGL=false is a hard
+# compile-time opt-out, even on hosts with libepoxy installed.
+# The default is enabled; absent libepoxy, Cairo remains available.
+USE_OPENGL ?= true
+ifneq ($(OS),WIN64)
+ifneq ($(USE_OPENGL),false)
+ifeq ($(shell pkg-config --exists epoxy 2>/dev/null && echo yes),yes)
+GTK_CFLAGS += $(shell pkg-config --cflags epoxy) -DRR_WATERFALL_GPU_GL=1
+GTK_LDFLAGS += $(shell pkg-config --libs epoxy)
+else
+$(warning OpenGL enabled but libepoxy development files unavailable; using Cairo waterfall renderer)
+endif
+endif
+endif
 ifeq (${USE_LIBNOTIFY},true)
 GTK_LDFLAGS += ${notify_ldflags}
 endif
@@ -398,22 +413,28 @@ GTK_LDFLAGS += -ldwmapi -ladvapi32 -lgdi32
 LDFLAGS_RRCLI += -ladvapi32
 endif
 
-# GNU make does not notice changes to a recipe's compiler flags. Keep a
-# signature of the effective GTK compile/link configuration and invalidate
-# GTK objects/module exactly when that configuration changes (for example,
-# USE_LIBNOTIFY toggling). This avoids stale objects retaining unresolved
-# optional-feature references after an incremental toolkit build.
-# Do not interpolate compiler flags into shell-quoted source here. Some
-# feature defines intentionally contain nested quotes (for example
-# -DRRPB_MODULE_DIR='"..."'), which would terminate the shell string.
-# Have GNU make write the signature input verbatim, then hash that file.
-GTK_BUILD_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-build.signature.input
-$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_INPUT)))
-$(file >$(GTK_BUILD_SIGNATURE_INPUT),$(CC) $(CFLAGS) $(CFLAGS_WARN) $(CFLAGS_RRCLI) $(LDFLAGS) $(GTK_CFLAGS) $(GTK_LDFLAGS) $(notify_cflags) $(notify_ldflags) $(USE_LIBNOTIFY) $(gtk_module_objs) $(GTK_RENDERER_LIBS))
-GTK_BUILD_SIGNATURE := $(shell sha256sum $(GTK_BUILD_SIGNATURE_INPUT) | cut -c1-32)
-GTK_BUILD_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-build.signature
-ifneq ($(shell cat $(GTK_BUILD_SIGNATURE_FILE) 2>/dev/null),$(GTK_BUILD_SIGNATURE))
-$(shell mkdir -p $(dir $(GTK_BUILD_SIGNATURE_FILE)); printf '%s\n' '$(GTK_BUILD_SIGNATURE)' > $(GTK_BUILD_SIGNATURE_FILE).tmp && mv -f $(GTK_BUILD_SIGNATURE_FILE).tmp $(GTK_BUILD_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
+# Windows DLLs need the client executable's generated PE import library.
+GTK_HOST_IMPORT := $(if $(filter WIN64,$(OS)),-L$(BUILD_DIR) -l:rrclient.exe.a,)
+
+# GNU make does not detect compiler/linker option changes on its own.
+# Keep separate signatures so editing GTK link dependencies or adding a
+# GTK translation unit does not throw away already-compiled objects.
+# Make's `$(file)` writes flags verbatim: quoted -D definitions must never
+# be interpolated into shell source.
+GTK_COMPILE_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-compile.signature.input
+GTK_LINK_SIGNATURE_INPUT := $(BUILD_DIR)/rrclient/gtk-link.signature.input
+$(shell mkdir -p $(dir $(GTK_COMPILE_SIGNATURE_INPUT)))
+$(file >$(GTK_COMPILE_SIGNATURE_INPUT),$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) $(GTK_CFLAGS) $(notify_cflags) $(USE_LIBNOTIFY))
+$(file >$(GTK_LINK_SIGNATURE_INPUT),$(CC) $(LIB_LDFLAGS) $(LDFLAGS) $(GTK_LDFLAGS) $(notify_ldflags) $(GTK_HOST_IMPORT) $(gtk_module_objs) $(GTK_RENDERER_LIBS))
+GTK_COMPILE_SIGNATURE := $(shell sha256sum $(GTK_COMPILE_SIGNATURE_INPUT) | cut -c1-32)
+GTK_LINK_SIGNATURE := $(shell sha256sum $(GTK_LINK_SIGNATURE_INPUT) | cut -c1-32)
+GTK_COMPILE_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-compile.signature
+GTK_LINK_SIGNATURE_FILE := $(BUILD_DIR)/rrclient/gtk-link.signature
+ifneq ($(shell cat $(GTK_COMPILE_SIGNATURE_FILE) 2>/dev/null),$(GTK_COMPILE_SIGNATURE))
+$(shell printf '%s\n' '$(GTK_COMPILE_SIGNATURE)' > $(GTK_COMPILE_SIGNATURE_FILE).tmp && mv -f $(GTK_COMPILE_SIGNATURE_FILE).tmp $(GTK_COMPILE_SIGNATURE_FILE); rm -f $(gtk_module_real_objs) $(gtk_module))
+endif
+ifneq ($(shell cat $(GTK_LINK_SIGNATURE_FILE) 2>/dev/null),$(GTK_LINK_SIGNATURE))
+$(shell printf '%s\n' '$(GTK_LINK_SIGNATURE)' > $(GTK_LINK_SIGNATURE_FILE).tmp && mv -f $(GTK_LINK_SIGNATURE_FILE).tmp $(GTK_LINK_SIGNATURE_FILE); rm -f $(gtk_module))
 endif
 
 # Generate a catalog of literal log subsystems for the GTK level composer.
@@ -427,25 +448,25 @@ ${RR_LOG_SUBSYSTEM_HEADER}: tools/releng-log-subsystems.pl ${RR_LOG_SUBSYSTEM_SO
 ${BUILD_DIR}/rrclient/gtk/gtk.logview.o: ${RR_LOG_SUBSYSTEM_HEADER}
 ${BUILD_DIR}/rrclient/gtk/gtk.logview.o: extra_cflags += -I${BUILD_DIR}/rrclient
 
-${BUILD_DIR}/rrclient/gtk/%.o: rrclient/gtk/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/%.o: rrclient/gtk/%.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/cfg.gtkcss.o: rrclient/gtk/cfg.gtkcss.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/cfg.gtkcss.o: rrclient/gtk/cfg.gtkcss.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/module.o: rrclient/gtk/module.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/module.o: rrclient/gtk/module.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
@@ -455,9 +476,9 @@ ${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${BUILD_HEADERS}
 # client API it uses) from the rrclient executable itself, which is linked
 # with -rdynamic so the module's undefined symbols bind against the host at
 # dlopen() time. Link the separate RustyUI GTK renderer explicitly.
-# Windows DLLs need the client executable's generated PE import library.
-GTK_HOST_IMPORT := $(if $(filter WIN64,$(OS)),-L$(BUILD_DIR) -l:rrclient.exe.a,)
-${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs} $(if $(filter WIN64,$(OS)),${rrclient})
+# Generated headers must exist before compilation, but need not relink
+# the module unless one of its actual compiled objects changed.
+${gtk_module}: ${gtk_module_real_objs} $(if $(filter WIN64,$(OS)),${rrclient}) | ${BUILD_HEADERS}
 	@echo "[link] $@ from $(words ${gtk_module_real_objs}) objects"
 	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${LDFLAGS} ${GTK_LDFLAGS} ${notify_ldflags} $(GTK_HOST_IMPORT) || exit 2
 ifeq ($(OS),WIN64)
@@ -472,7 +493,7 @@ endif
 	@file $@
 
 
-${BUILD_DIR}/rrclient/%.o: rrclient/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/%.o: rrclient/%.c GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile] $< => $@"
@@ -491,7 +512,7 @@ ifeq ($(OS),WIN64)
 WIN64_HOST_EXPORT_FLAGS := -Wl,--export-all-symbols -mwindows
 endif
 
-${rrclient}: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
+${rrclient}: ${libmongoose} ${rrclient_real_objs} | ${BUILD_HEADERS}
 	@echo "[link] $@ from $(words ${rrclient_real_objs}) objects"
 	@${CC} $(CLIENT_EXPORT_FLAGS) $(WIN64_HOST_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_directory_libs} $(recording_codec_core_libs) $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
 ifeq ($(filter DARWIN WIN64,$(OS)),)

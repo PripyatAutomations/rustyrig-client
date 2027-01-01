@@ -36,15 +36,21 @@ extern bool dying;
 extern time_t now;
 
 bool cmd_admin(int argc, char **args) {
+   if (argc == 1 && ui_mode == UI_MODE_TUI) {
+      if (!tui_window_find("Admin")) {
+         ui_print(NULL, "Admin workspace unavailable; use /admin <table>");
+         return true;
+      }
+      tui_window_focus("Admin");
+      tui_redraw_request();
+      return false;
+   }
    if (argc > 1 || !frontend_present()) {
       return cmd_admin_query(argc, args);
    }
 
-   if (frontend_ops()) {
+   if (frontend_ops())
       frontend_ops()->focus_tab("admin");
-   } else if (ui_mode == UI_MODE_TUI) {
-      // XXX: We don't have an admin tab, just inline commands in TUI
-   }
 
    return false;
 }
@@ -53,7 +59,12 @@ bool cmd_config(int argc, char **args) {
    if (frontend_ops()) {
       frontend_ops()->focus_tab("config");
    } else if (ui_mode == UI_MODE_TUI) {
-      // XXX: We don't have a config editor in TUI yet
+      if (!tui_window_find("Config")) {
+         ui_print(NULL, "Config workspace unavailable; check the Client Log or use /set");
+         return true;
+      }
+      tui_window_focus("Config");
+      tui_redraw_request();
    }
 
    return false;
@@ -75,7 +86,13 @@ bool cmd_log(int argc, char **args) {
    if (frontend_ops()) {
       frontend_ops()->focus_tab("log");
    } else if (ui_mode == UI_MODE_TUI) {
-      // XXX: We should switch to 'log' tab by name
+      const char *tab = argc > 1 && !strcasecmp(args[1], "host") ? "host log" : "client log";
+      if (!tui_window_find(tab)) {
+         ui_print(NULL, "Log workspace unavailable");
+         return true;
+      }
+      tui_window_focus(tab);
+      tui_redraw_request();
    }
 
    return false;
@@ -154,16 +171,15 @@ bool cmd_win(int argc, char **args) {
    }
 
    if (ui_mode == UI_MODE_TUI) {
-      int id = atoi(args[1]);
+      char *end = NULL;
+      long id = strtol(args[1], &end, 10);
 
-      ui_print(ui_active_window_name(), "ID: %s", args[1]);
-
-      if (id < 1 || id > TUI_MAX_WINDOWS) {
-         ui_print(ui_active_window_name(), "Invalid window %d, must be between 1 and %d", id, TUI_MAX_WINDOWS);
+      if (end == args[1] || *end || id < 1 || id > TUI_MAX_WINDOWS) {
+         ui_print(ui_active_window_name(), "Invalid window '%s', must be between 1 and %d", args[1], TUI_MAX_WINDOWS);
 
          return true;
       }
-      tui_window_focus_id(id);
+      tui_window_focus_id((int)id);
    } else if (frontend_ops()) {
       if (argc < 2) {
          return true;

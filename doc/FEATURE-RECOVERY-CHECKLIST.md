@@ -332,6 +332,25 @@ Updated: 2026-12-30. Owner: cross-repository development, tracked here on rustyr
   `4c82f202`. Actual streaming remains C04/C07/C10-C15; no build
   or live test performed.
 
+## December 31 follow-up: overlapping wire lanes and AF Auto UI (IMPLEMENTED / VERIFY)
+
+- Shared RustyUI `librustyaxe/v1.2.1-pre`: `da642bc8` and
+  `925d6c6a` introduce bounded geometry-only jogging of coincident
+  independently styled/active-inactive orthogonal cable runs, without changing
+  actual graph wiring or manually placed blocks. `db7a8e66` corrects entry/
+  exit positions that previously left a rejected 12px overlap. Headless
+  route regression coverage: `f215e4ac` (overlap, obstructed alternate
+  aisles, endpoint preservation). **No compile or runtime verification yet.**
+- AF graph-owned waterfall tooltip updated (`7b50e833`) to describe AUTO
+  following actual upstream PCM clock (16/44.1/48 kHz), fixed clock matching
+  and independent L/R graph pins. This is a presentation correction, **not**
+  a fix for the still-reported blank AUTO waterfall while fixed 48 kHz works.
+- Test manually with inactive and live wires through a long common alley,
+  adjacent L/R and cross-signal cables, selected/highlighted styling,
+  source fan-out, destination fan-in, dragging blocks and HiDPI.
+  Validate AF AUTO with a real 48 kHz source and verify the log's selected
+  sample rate. No builds, CI or tests run; main not promoted.
+
 ## December 30 recovery notes (not acceptance-tested)
 
 - **PB-06 / panel views:** Bulk **Panel Visibility** picker with per-tab

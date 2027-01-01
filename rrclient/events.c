@@ -1383,6 +1383,10 @@ static void rrclient_handle_admin_result(const char *event, const char *data, rr
       return;
    }
 
+   if (ui_mode == UI_MODE_TUI && rrclient_tui_admin_result(reply, connection)) {
+      dict_free(reply);
+      return;
+   }
    if (!strcmp(dict_get(reply, "talk.action", ""), "row")) {
       ui_print(NULL, "%s: %s", dict_get(reply, "talk.target", ""), dict_get(reply, "talk.data", ""));
    } else if (!strcmp(dict_get(reply, "talk.action", ""), "end")) {
@@ -1490,6 +1494,7 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
                                 g_str_has_prefix(command, "audio-") ||
                                 g_str_has_prefix(command, "gpio-") ||
                                 g_str_has_prefix(command, "server-config-") ||
+                                g_str_has_prefix(command, "server-api-key") ||
                                 !strcmp(command, "server-manage") ||
                                 !strcmp(command, "room-browser-ban") ||
                                 !strcmp(command, "room-browser-purge") ||

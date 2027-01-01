@@ -66,6 +66,10 @@ static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
 #include <rrclient/audio.blocks.h>
 #include <librustyrig/audio.engine.h>
 #include <rrclient/objects.h>
+#include <rrclient/connman.h>
+#include <rrclient/receiver.connect.h>
+#include <rrclient/receiver.directory.h>
+#include <rrclient/map.store.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/sdr.local.h>
 #include <rrclient/local.modem.h>
@@ -569,8 +573,52 @@ static void modem_inventory_rehash(const char *event, const char *data, rrconn_t
  * Modems can receive an output-switch lane or an inline DSP block rather
  * than the original room/SDR source. Follow that graph path, never borrow
  * the currently selected VFO from an unrelated rig. */
+typedef struct {
+   const char *uuid;
+   uint64_t hz;
+   char *grid;
+   size_t grid_capacity;
+} decoder_frequency_query_t;
+static void decoder_copy_grid(const char *value,char *grid,size_t capacity) {
+   rr_map_bounds_t bounds;
+   if(grid && capacity && !*grid && value && strlen(value)<capacity &&
+      rr_map_grid_bounds(value,&bounds))g_strlcpy(grid,value,capacity);
+}
+static void decoder_directory_grid(const char *url,char *grid,size_t capacity) {
+   if(!url || !*url || !grid || !capacity || *grid)return;
+   const receiver_directory_entry_t *e=receiver_directory_find_url(url);
+   if(e)decoder_copy_grid(e->grid,grid,capacity);
+}
+static void decoder_frequency_in_context(void *data) {
+   decoder_frequency_query_t *q=data;
+   const dict *vfo=rrclient_object_descriptor(q->uuid);
+   const char *owner=vfo?dict_get((dict *)vfo,"object.owner",""):"";
+   const dict *rig=*owner?rrclient_object_descriptor(owner):NULL;
+   const dict *descriptors[]={vfo,rig};
+   for(unsigned i=0;i<G_N_ELEMENTS(descriptors);i++) {
+      const dict *d=descriptors[i];
+      if(!d)continue;
+      decoder_copy_grid(dict_get((dict *)d,"object.gridsquare",""),q->grid,q->grid_capacity);
+      decoder_copy_grid(dict_get((dict *)d,"object.grid",""),q->grid,q->grid_capacity);
+   }
+   const dict *frequency=rrclient_object_property(q->uuid,"frequency");
+   if(!frequency || !dict_get_bool((dict *)frequency,"property.known",false) ||
+      !dict_get_bool((dict *)frequency,"property.available",true))return;
+   const long hz=dict_get_long((dict *)frequency,"property.value",0);
+   if(hz>0)q->hz=(uint64_t)hz;
+}
+static void decoder_local_origin(char vfo,char *origin,size_t capacity,
+                                 char *grid,size_t grid_capacity) {
+   if(!origin || capacity<=4)return;
+   if(rrclient_local_bridge_url_vfo(vfo,origin+4,capacity-4)) {
+      memcpy(origin,"url:",4);
+      decoder_directory_grid(origin+4,grid,grid_capacity);
+   }
+}
 static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth,
-                                                char *vfo,size_t capacity) {
+                                                char *vfo,size_t capacity,
+                                                char *origin,size_t origin_capacity,
+                                                char *grid,size_t grid_capacity) {
    if (!source || !*source || depth>8) return 0;
    if (g_str_has_prefix(source,"local.sdr.") &&
        source[10]>='A' && source[10]<='Z' && !source[11]) {
@@ -578,6 +626,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
       /* VFO association is useful even when its current dial has not
        * arrived. Keep identity and RF frequency separate. */
       if(vfo && capacity)g_strlcpy(vfo,source,capacity);
+      decoder_local_origin(source[10],origin,origin_capacity,grid,grid_capacity);
       return rrclient_local_bridge_state_vfo(source[10],&hz,NULL) ? hz : 0;
    }
    unsigned slot=0,output=0;
@@ -589,7 +638,7 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
        * rr_audio_utility_input() is mixer-only and would *always* fail. */
       if (rr_audio_utility_get(slot,&info) && info.kind=='Z' &&
           info.source_a[0] && strcmp(info.source_a,source))
-         return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity);
+         return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity,origin,origin_capacity,grid,grid_capacity);
       return 0;
    }
    if (sscanf(source,"proc.utility.%u%c",&slot,&extra)==1 && slot) {
@@ -597,10 +646,13 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
       if (rr_audio_utility_get(slot,&info)) {
          /* A multi-source mixer has no single RF dial to attribute;
           * inline DSP processors with one source do. */
-         if(strchr("MTEP",info.kind))
+         /* A/B and N-way selectors need an authoritative selected
+          * input, not the first configured source. Until that is exposed,
+          * their tuning is unknown. Likewise do not guess stereo ancestry. */
+         if(!info.kind || strchr("MTEPWJ",info.kind) || info.source_b[0])
             return 0;
          if(info.source_a[0] && strcmp(info.source_a,source))
-            return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity);
+            return decoder_source_frequency_chain(info.source_a,depth+1,vfo,capacity,origin,origin_capacity,grid,grid_capacity);
       }
    }
    struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS]={0};
@@ -614,16 +666,27 @@ static uint64_t decoder_source_frequency_chain(const char *source,unsigned depth
             !vfo_suffix[2] &&
             rrclient_local_bridge_state_vfo((char)g_ascii_toupper(vfo_suffix[1]),&hz,NULL)) {
             if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
+            decoder_local_origin((char)g_ascii_toupper(vfo_suffix[1]),origin,origin_capacity,grid,grid_capacity);
             return hz;
          }
       }
-      if(!streams[i].uuid[0]) return 0;
+      if(!streams[i].uuid[0] || !streams[i].server[0] ||
+         !strcmp(streams[i].server,"Local")) return 0;
+      rrconn_t *connection=rrclient_connection_find(streams[i].server);
+      if(!connection || !connection->is_ws || !connection->authenticated)return 0;
       if(vfo && capacity)g_strlcpy(vfo,streams[i].uuid,capacity);
-      const dict *frequency=rrclient_object_property(streams[i].uuid,"frequency");
-      if(!frequency || !dict_get_bool((dict *)frequency,"property.known",false))
-         return 0;
-      const long hz=dict_get_long((dict *)frequency,"property.value",0);
-      return hz>0 ? (uint64_t)hz : 0;
+      if(origin && origin_capacity && streams[i].room[0]) {
+         char *url=rrclient_receiver_room_url(streams[i].server,streams[i].room);
+         int n=url && *url?g_snprintf(origin,origin_capacity,"url:%s",url):
+             g_snprintf(origin,origin_capacity,"room:%s/%s",streams[i].server,streams[i].room);
+         if(n<0 || (size_t)n>=origin_capacity)origin[0]=0;
+         decoder_directory_grid(url,grid,grid_capacity);
+         g_free(url);
+      }
+      decoder_frequency_query_t query={.uuid=streams[i].uuid,
+                         .grid=grid,.grid_capacity=grid_capacity};
+      rrclient_connection_dispatch(connection,decoder_frequency_in_context,&query);
+      return query.hz;
    }
    return 0;
 }
@@ -632,13 +695,15 @@ bool rr_local_modem_source_vfo(const char *source,char *vfo_id,size_t capacity,
    if(vfo_id && capacity)vfo_id[0]=0;
    if(dial_hz)*dial_hz=0;
    if(!vfo_id || !capacity)return false;
-   const uint64_t hz=decoder_source_frequency_chain(source,0,vfo_id,capacity);
+   const uint64_t hz=decoder_source_frequency_chain(source,0,vfo_id,capacity,NULL,0,NULL,0);
    if(!vfo_id[0])return false;
    if(dial_hz)*dial_hz=hz;
    return true;
 }
-static uint64_t decoder_source_frequency(const char *source) {
-   return decoder_source_frequency_chain(source,0,NULL,0);
+static void decoder_capture_origin(rr_local_modem_decode_t *item) {
+   item->frequency_hz=decoder_source_frequency_chain(item->source,0,NULL,0,
+                    item->receiver_origin,sizeof(item->receiver_origin),
+                    item->receiver_grid,sizeof(item->receiver_grid));
 }
 
 /* Whole-token matching, independent of GTK and active Terminal tabs. */
@@ -701,6 +766,8 @@ static void callsign_notify(const rr_local_modem_decode_t *d, const char *body, 
    dict_add_bool(fields, "cq", rr_modem_callsign_in_text(body, "CQ"));
    dict_add(fields, "kind", kind);
    dict_add(fields, "origin", "modem");
+   dict_add(fields, "receiver_origin", d->receiver_origin);
+   dict_add(fields, "receiver_grid", d->receiver_grid);
    char modem[24];
    g_snprintf(modem, sizeof(modem), "modem%u", d->slot);
    dict_add(fields, "modem", modem);
@@ -741,13 +808,8 @@ static void callsign_notify(const rr_local_modem_decode_t *d, const char *body, 
    dict_add(fields, "vfo_uuid", vfo_uuid);
    /* Prefer the true RX source's advertised site/locator; do not silently
     * substitute the local operator's station.grid for a remote SDR. */
-   const dict *source_desc=vfo_uuid && *vfo_uuid?
-      rrclient_object_descriptor(vfo_uuid):NULL;
-   const char *receiver_grid=source_desc?
-      dict_get((dict *)source_desc,"object.gridsquare",""):"";
-   if(!*receiver_grid && source_desc)
-      receiver_grid=dict_get((dict *)source_desc,"object.grid","");
-   dict_add(fields,"receiver_grid",receiver_grid?receiver_grid:"");
+   dict_add(fields,"receiver_grid",d->receiver_grid);
+   dict_add(fields,"receiver_origin",d->receiver_origin);
    char *reported_grid=watch_decode_grid(body,call);
    dict_add(fields,"heard_grid",reported_grid?reported_grid:"");
    g_free(reported_grid);
@@ -1009,7 +1071,7 @@ static void decode_bytes(decoder_t *d, unsigned slot, const char *bytes, size_t 
             g_strlcpy(item.source, d->source, sizeof(item.source));
             g_strlcpy(item.engine, d->engine, sizeof(item.engine));
             g_strlcpy(item.mode, d->option, sizeof(item.mode));
-            item.frequency_hz = decoder_source_frequency(d->source);
+            decoder_capture_origin(&item);
             g_strlcpy(item.line, d->line, sizeof(item.line));
             rr_event_message_t msg = {.name = RR_LOCAL_MODEM_DECODE, .payload = &item, .length = sizeof(item)};
             event_emit_message(&msg);
@@ -1044,7 +1106,7 @@ static void local_aprs_kiss_frame(void *user, uint8_t command, const uint8_t *fr
    g_strlcpy(item.source, d->source, sizeof(item.source));
    g_strlcpy(item.engine, "aprs", sizeof(item.engine));
    g_strlcpy(item.mode, d->option, sizeof(item.mode));
-   item.frequency_hz = decoder_source_frequency(d->source);
+   decoder_capture_origin(&item);
    g_strlcpy(item.line, line, sizeof(item.line));
    rr_event_message_t event = {.name = RR_LOCAL_MODEM_DECODE, .payload = &item, .length = sizeof(item)};
    event_emit_message(&event);

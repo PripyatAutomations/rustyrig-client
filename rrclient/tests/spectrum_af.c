@@ -32,15 +32,27 @@ static unsigned strongest(const float bins[RR_AF_BINS]) {
    return peak;
 }
 
-static bool await_spectrum(const char *name, float bins[RR_AF_BINS]) {
+/* Visualizer ingress is deliberately nonblocking. A trylock miss is
+ * normal, so keep a source live until the worker has published its FFT. */
+static bool await_pcm_rate(const char *name, const int16_t *pcm, unsigned rate,
+                           float bins[RR_AF_BINS]) {
    for (unsigned retry = 0; retry < 50; retry++) {
-      if (rr_af_spectrum_read(name, bins)) {
+      rr_af_spectrum_push_rate(name, pcm, RR_AF_FFT_N, rate, 1);
+      unsigned observed = 0;
+      if (rr_af_spectrum_read_rate(name, bins, &observed) && observed == rate) {
          return true;
       }
       g_usleep(20000);
    }
-
    return false;
+}
+
+static bool await_tone(const char *name, double frequency, float bins[RR_AF_BINS]) {
+   int16_t pcm[RR_AF_FFT_N];
+   for (unsigned i = 0; i < RR_AF_FFT_N; i++) {
+      pcm[i] = (int16_t)(14000.0 * sin(2.0 * G_PI * frequency * i / RR_AF_SAMPLE_RATE));
+   }
+   return await_pcm_rate(name, pcm, RR_AF_SAMPLE_RATE, bins);
 }
 
 static void shared_palette_test(void) {
@@ -68,23 +80,19 @@ int main(void) {
    assert(rr_af_source_nyquist(48000) == 8000);
    float bins[RR_AF_BINS];
    rr_af_spectrum_listen(true);
-   inject("tone-1000", 1000.0);
-   inject("tone-1006", 1006.25);
-   assert(await_spectrum("tone-1000", bins));
+   assert(await_tone("tone-1000", 1000.0, bins));
    assert(strongest(bins) == 256);
    /* Wide AM upper-audio spectrum must be calculated rather than discarded. */
-   inject("wide-am-6500", 6500.0);
-   assert(await_spectrum("wide-am-6500", bins));
+   assert(await_tone("wide-am-6500", 6500.0, bins));
    assert(strongest(bins) == 1664);
-   assert(await_spectrum("tone-1006", bins));
+   assert(await_tone("tone-1006", 1006.25, bins));
    assert(strongest(bins) >= 257 && strongest(bins) <= 258);
    int16_t wide[RR_AF_FFT_N];
    for (unsigned i = 0; i < RR_AF_FFT_N; i++) {
       wide[i] = (int16_t)(14000.0 * sin(2.0 * G_PI * 12000.0 * i / 48000.0));
    }
-   rr_af_spectrum_push_rate("tone-1000", wide, RR_AF_FFT_N, 48000, 1);
    unsigned rate = 0;
-   assert(await_spectrum("tone-1000", bins));
+   assert(await_pcm_rate("tone-1000", wide, 48000, bins));
    assert(rr_af_spectrum_read_rate("tone-1000", bins, &rate) && rate == 48000);
    assert(strongest(bins) == 1024);
    /* Interleaved stereo must never be silently averaged into an AF sink.
@@ -96,20 +104,74 @@ int main(void) {
    }
    rr_af_spectrum_push_rate("stereo-not-a-mono-pin", stereo, RR_AF_FFT_N, 48000, 2);
    assert(!rr_af_spectrum_read("stereo-not-a-mono-pin", bins));
-   rr_af_spectrum_push_rate("explicit-left", wide, RR_AF_FFT_N, 48000, 1);
-   assert(await_spectrum("explicit-left", bins));
+   assert(await_pcm_rate("explicit-left", wide, 48000, bins));
    assert(strongest(bins) == 1024);
    /* Stereo waterfalls are two independent mono FFT subscriptions.
     * Their opposing test tones must remain distinct, never averaged. */
    int16_t right_lane[RR_AF_FFT_N];
    for (unsigned i = 0; i < RR_AF_FFT_N; i++)
       right_lane[i] = (int16_t)(14000.0 * sin(2.0 * G_PI * 3000.0 * i / 48000.0));
-   rr_af_spectrum_push_rate("af-stereo", wide, RR_AF_FFT_N, 48000, 1);
-   rr_af_spectrum_push_rate("af-stereo:right", right_lane, RR_AF_FFT_N, 48000, 1);
-   assert(await_spectrum("af-stereo", bins));
+   assert(await_pcm_rate("af-stereo", wide, 48000, bins));
    assert(strongest(bins) == 1024);
-   assert(await_spectrum("af-stereo:right", bins));
+   assert(await_pcm_rate("af-stereo:right", right_lane, 48000, bins));
    assert(strongest(bins) == 256);
+
+   float left_bins[RR_AF_BINS], right_bins[RR_AF_BINS];
+   rr_af_pair_status_t pair;
+   /* Exercise the actual paired reader used by the graph viewer, not a
+    * textual check of the packet-rate election. Retry bounded input in
+    * case the demand-driven analyzer skipped a nonblocking push. */
+   bool both_ready = false;
+   for (unsigned retry = 0; retry < 50; retry++) {
+      rr_af_spectrum_push_rate("af-stereo", wide, RR_AF_FFT_N, 48000, 1);
+      rr_af_spectrum_push_rate("af-stereo:right", right_lane, RR_AF_FFT_N, 48000, 1);
+      if (rr_af_spectrum_read_pair("af-stereo", "af-stereo:right",
+                                   bins, left_bins, right_bins, &pair) && pair.stereo) {
+         both_ready = true;
+         break;
+      }
+      g_usleep(20000);
+   }
+   assert(both_ready && pair.left_ready && pair.right_ready);
+   assert(pair.display_rate == 48000 && strongest(left_bins) == 1024);
+   assert(strongest(right_bins) == 256);
+   assert(bins[1024] == left_bins[1024] && bins[256] == right_bins[256]);
+
+   /* A right-only graph and a wired but unavailable left sibling both
+    * display the live right lane as mono, with its own frequency axis. */
+   assert(rr_af_spectrum_read_pair(NULL, "af-stereo:right",
+                                  bins, left_bins, right_bins, &pair));
+   assert(!pair.stereo && !pair.left_ready && pair.right_ready);
+   assert(pair.display_rate == 48000 && strongest(bins) == 256);
+   assert(rr_af_spectrum_read_pair("missing-left", "af-stereo:right",
+                                  bins, left_bins, right_bins, &pair));
+   assert(!pair.stereo && !pair.left_ready && pair.right_ready);
+   assert(pair.display_rate == 48000 && strongest(bins) == 256);
+
+   /* Different clocks must not combine bins. A valid left-only view
+    * remains usable at 16 kHz while a right lane runs at 48 kHz. */
+   bool mixed_ready = false;
+   for (unsigned retry = 0; retry < 50; retry++) {
+      inject("af-mixed-left", 1000.0);
+      rr_af_spectrum_push_rate("af-stereo:right", right_lane, RR_AF_FFT_N, 48000, 1);
+      if (rr_af_spectrum_read_pair("af-mixed-left", "af-stereo:right",
+                                   bins, left_bins, right_bins, &pair) &&
+          pair.left_ready && pair.right_ready) {
+         mixed_ready = true;
+         break;
+      }
+      g_usleep(20000);
+   }
+   assert(mixed_ready && !pair.stereo);
+   assert(pair.left_rate == 16000 && pair.right_rate == 48000);
+   assert(pair.display_rate == 16000 && strongest(bins) == 256);
+   rr_af_spectrum_forget("af-mixed-left");
+   assert(rr_af_spectrum_read_pair("af-mixed-left", "af-stereo:right",
+                                  bins, left_bins, right_bins, &pair));
+   assert(!pair.left_ready && pair.right_ready && pair.display_rate == 48000);
+   assert(!rr_af_spectrum_read_pair(NULL, NULL,
+                                   bins, left_bins, right_bins, &pair));
+   assert(!pair.left_ready && !pair.right_ready && !pair.display_rate);
    rr_af_spectrum_forget("af-stereo");
    rr_af_spectrum_forget("af-stereo:right");
    rr_af_spectrum_forget("tone-1000");
