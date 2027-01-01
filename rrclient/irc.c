@@ -142,14 +142,11 @@ static void irc_try_send(rrconn_t *cptr) {
    if (!cptr || cptr->fd < 0) {
       return;
    }
-   size_t len = 0;
-   char *p = cptr->sendq;
-
-   // find how much of sendq is complete messages ending with \r\n
-   while ((p = strstr(p, "\r\n"))) {
-      len = (p - cptr->sendq) + 2;
-      p += 2;
-   }
+   /* irc_send only enqueues complete CRLF-terminated lines. A short
+    * socket write may leave a partial line or just its final LF at the
+    * head of the queue; flush those remaining bytes without rescanning
+    * for another CRLF or waiting for a later command. */
+   size_t len = strlen(cptr->sendq);
 
    if (len == 0) {
       return;
