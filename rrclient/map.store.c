@@ -29,9 +29,34 @@ bool rr_map_message_is_cq(const char *message) {
    return false;
 }
 static bool run(sqlite3 *db, const char *sql);
+/* Fixed internal table names only. Add columns without rewriting old observations. */
+static bool provenance_upgrade(sqlite3 *db,const char *table) {
+   char sql[160];
+   g_snprintf(sql,sizeof(sql),"PRAGMA table_info(%s)",table);
+   sqlite3_stmt *q=NULL;
+   if(sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK)return false;
+   bool origin=false,grid=false;
+   int rc;
+   while((rc=sqlite3_step(q))==SQLITE_ROW) {
+      const char *name=(const char *)sqlite3_column_text(q,1);
+      if(name && !strcmp(name,"receiver_origin"))origin=true;
+      if(name && !strcmp(name,"receiver_grid"))grid=true;
+   }
+   sqlite3_finalize(q);
+   if(rc!=SQLITE_DONE)return false;
+   if(!origin) {
+      g_snprintf(sql,sizeof(sql),"ALTER TABLE %s ADD COLUMN receiver_origin TEXT NOT NULL DEFAULT ''",table);
+      if(!run(db,sql))return false;
+   }
+   if(!grid) {
+      g_snprintf(sql,sizeof(sql),"ALTER TABLE %s ADD COLUMN receiver_grid TEXT NOT NULL DEFAULT ''",table);
+      if(!run(db,sql))return false;
+   }
+   return true;
+}
 static bool spot_schema_upgrade(sqlite3 *db) {
    sqlite3_stmt *q = NULL;
-   bool column = false, has_origin = false;
+   bool column = false;
    if (sqlite3_prepare_v2(db, "PRAGMA table_info(spots)", -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -40,11 +65,10 @@ static bool spot_schema_upgrade(sqlite3 *db) {
       if (name && !strcmp(name, "is_cq")) {
          column = true;
       }
-      if(name && !strcmp(name,"receiver_origin"))has_origin=true;
    }
    sqlite3_finalize(q);
-   if(!has_origin && !run(db,"ALTER TABLE spots ADD COLUMN receiver_origin TEXT NOT NULL DEFAULT ''"))
-      return false;
+   if(!provenance_upgrade(db,"spots") || !provenance_upgrade(db,"raw_decodes") ||
+      !provenance_upgrade(db,"observations"))return false;
    /* Old databases do not carry numeric signal reports. Preserve the
     * difference between unknown SNR and a measured 0 dB value. */
    sqlite3_stmt *snr_columns = NULL;
@@ -420,13 +444,20 @@ bool rr_map_grid_place_lookup(const char *grid, rr_map_grid_place_t *out) {
    g_free(user_dir);
    return out->country[0] || out->region[0] || out->place[0];
 }
+/* Persist only a validated locator attached to a captured identity. */
+static void bind_provenance(sqlite3_stmt *q,int index,const char *origin,const char *grid) {
+   bool known=origin && *origin && strlen(origin)<1024;
+   rr_map_bounds_t bounds;
+   sqlite3_bind_text(q,index,known?origin:"",-1,SQLITE_TRANSIENT);
+   sqlite3_bind_text(q,index+1,known && grid && rr_map_grid_bounds(grid,&bounds)?grid:"",-1,SQLITE_TRANSIENT);
+}
 bool rr_map_spot_add(rr_map_store_t *store, const char *source, const char *mode, const char *callsign, const char *grid, uint64_t frequency_hz,
                      const char *message, int64_t timestamp) {
-   return rr_map_spot_add_origin(store,source,mode,callsign,grid,frequency_hz,message,timestamp,NULL);
+   return rr_map_spot_add_origin(store,source,mode,callsign,grid,frequency_hz,message,timestamp,NULL,NULL);
 }
 bool rr_map_spot_add_origin(rr_map_store_t *store,const char *source,const char *mode,
    const char *callsign,const char *grid,uint64_t frequency_hz,const char *message,
-   int64_t timestamp,const char *origin) {
+   int64_t timestamp,const char *origin,const char *receiver_grid) {
    if (!store || !store->spots || !source || !mode || !callsign || !grid) {
       return false;
    }
@@ -436,7 +467,7 @@ bool rr_map_spot_add_origin(rr_map_store_t *store,const char *source,const char 
    }
    sqlite3_stmt *q = NULL;
    const char *sql = "INSERT INTO spots(received_at,source,mode,callsign,"
-                     "grid,lat,lon,frequency_hz,message,is_cq,receiver_origin) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)";
+                     "grid,lat,lon,frequency_hz,message,is_cq,receiver_origin,receiver_grid) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)";
    if (sqlite3_prepare_v2(store->spots, sql, -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -450,7 +481,7 @@ bool rr_map_spot_add_origin(rr_map_store_t *store,const char *source,const char 
    sqlite3_bind_int64(q, 8, (sqlite3_int64)frequency_hz);
    sqlite3_bind_text(q, 9, message ? message : "", -1, SQLITE_TRANSIENT);
    sqlite3_bind_int(q, 10, rr_map_message_is_cq(message));
-   sqlite3_bind_text(q,11,origin && strlen(origin)<1024?origin:"",-1,SQLITE_TRANSIENT);
+   bind_provenance(q,11,origin,receiver_grid);
    bool ok = sqlite3_step(q) == SQLITE_DONE;
    sqlite3_finalize(q);
    return ok;
@@ -611,10 +642,10 @@ bool rr_map_aprs_position_parse(const char *line, rr_map_aprs_position_t *out) {
    return false;
 }
 bool rr_map_aprs_position_add(rr_map_store_t *store, const char *source, uint64_t frequency_hz, const char *message, int64_t timestamp) {
-   return rr_map_aprs_position_add_origin(store,source,frequency_hz,message,timestamp,NULL);
+   return rr_map_aprs_position_add_origin(store,source,frequency_hz,message,timestamp,NULL,NULL);
 }
 bool rr_map_aprs_position_add_origin(rr_map_store_t *store,const char *source,
-   uint64_t frequency_hz,const char *message,int64_t timestamp,const char *origin) {
+   uint64_t frequency_hz,const char *message,int64_t timestamp,const char *origin,const char *receiver_grid) {
    if (!store || !store->spots || !source || !message || strlen(source) > 128 || strlen(message) > 2048) {
       return false;
    }
@@ -624,8 +655,8 @@ bool rr_map_aprs_position_add_origin(rr_map_store_t *store,const char *source,
    }
    sqlite3_stmt *q = NULL;
    const char *sql = "INSERT INTO spots(received_at,source,mode,callsign,"
-                     "grid,lat,lon,frequency_hz,message,is_cq,receiver_origin) "
-                     "VALUES(?1,?2,'aprs',?3,'',?4,?5,?6,?7,0,?8)";
+                     "grid,lat,lon,frequency_hz,message,is_cq,receiver_origin,receiver_grid) "
+                     "VALUES(?1,?2,'aprs',?3,'',?4,?5,?6,?7,0,?8,?9)";
    if (sqlite3_prepare_v2(store->spots, sql, -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -636,7 +667,7 @@ bool rr_map_aprs_position_add_origin(rr_map_store_t *store,const char *source,
    sqlite3_bind_double(q, 5, position.lon);
    sqlite3_bind_int64(q, 6, (sqlite3_int64)frequency_hz);
    sqlite3_bind_text(q, 7, message, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(q,8,origin && strlen(origin)<1024?origin:"",-1,SQLITE_TRANSIENT);
+   bind_provenance(q,8,origin,receiver_grid);
    bool ok = sqlite3_step(q) == SQLITE_DONE;
    sqlite3_finalize(q);
    return ok;
@@ -894,14 +925,18 @@ bool rr_map_set_log_all_decodes(rr_map_store_t *store, bool enabled) {
    return ok;
 }
 bool rr_map_decode_add(rr_map_store_t *store, const char *source, const char *engine, uint64_t frequency_hz, const char *message, int64_t timestamp) {
+   return rr_map_decode_add_origin(store,source,engine,frequency_hz,message,timestamp,NULL,NULL);
+}
+bool rr_map_decode_add_origin(rr_map_store_t *store,const char *source,const char *engine,
+   uint64_t frequency_hz,const char *message,int64_t timestamp,const char *origin,const char *receiver_grid) {
    if (!store || !store->spots || !source || !engine || !message || !rr_map_log_all_decodes(store) || strlen(source) > 128 || strlen(engine) > 32 ||
        strlen(message) > 2048) {
       return false;
    }
    sqlite3_stmt *q = NULL;
    if (sqlite3_prepare_v2(store->spots,
-                          "INSERT INTO raw_decodes(received_at,source,engine,frequency_hz,message)"
-                          " VALUES(?1,?2,?3,?4,?5)",
+                          "INSERT INTO raw_decodes(received_at,source,engine,frequency_hz,message,receiver_origin,receiver_grid)"
+                          " VALUES(?1,?2,?3,?4,?5,?6,?7)",
                           -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -910,6 +945,7 @@ bool rr_map_decode_add(rr_map_store_t *store, const char *source, const char *en
    sqlite3_bind_text(q, 3, engine, -1, SQLITE_TRANSIENT);
    sqlite3_bind_int64(q, 4, (sqlite3_int64)frequency_hz);
    sqlite3_bind_text(q, 5, message, -1, SQLITE_TRANSIENT);
+   bind_provenance(q,6,origin,receiver_grid);
    bool ok = sqlite3_step(q) == SQLITE_DONE;
    sqlite3_finalize(q);
    return ok;
@@ -918,13 +954,18 @@ bool rr_map_decode_add(rr_map_store_t *store, const char *source, const char *en
 /* Keep only compact observations in the session database. */
 bool rr_map_observation_add(rr_map_store_t *store, const char *source, const char *engine, uint64_t frequency_hz, const char *message, int64_t timestamp,
                             bool located, const double *snr) {
+   return rr_map_observation_add_origin(store,source,engine,frequency_hz,message,timestamp,located,snr,NULL,NULL);
+}
+bool rr_map_observation_add_origin(rr_map_store_t *store,const char *source,const char *engine,
+   uint64_t frequency_hz,const char *message,int64_t timestamp,bool located,const double *snr,
+   const char *origin,const char *receiver_grid) {
    if (!store || !store->spots || !source || !engine || !message || !*message || strlen(source) > 128 || strlen(engine) > 32) {
       return false;
    }
    sqlite3_stmt *q = NULL;
    if (sqlite3_prepare_v2(store->spots,
                           "INSERT INTO observations(received_at,source,engine,frequency_hz,"
-                          "message,is_cq,located,snr) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                          "message,is_cq,located,snr,receiver_origin,receiver_grid) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                           -1, &q, NULL) != SQLITE_OK) {
       return false;
    }
@@ -940,6 +981,7 @@ bool rr_map_observation_add(rr_map_store_t *store, const char *source, const cha
    } else {
       sqlite3_bind_null(q, 8);
    }
+   bind_provenance(q,9,origin,receiver_grid);
    bool ok = sqlite3_step(q) == SQLITE_DONE;
    sqlite3_finalize(q);
    return ok;
