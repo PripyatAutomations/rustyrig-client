@@ -5191,7 +5191,7 @@ static rr_event_token_t sdr_show_token, sdr_change_token;
 static unsigned sdr_top;
 static int sdr_span;
 static bool sdr_favorites, sdr_available = true, sdr_connected, sdr_searching;
-static bool sdr_web_only, sdr_show_hidden, sdr_show_unreachable;
+static bool sdr_web_only, sdr_show_hidden, sdr_show_unreachable, sdr_proxy_bridge;
 static bool sdr_pref(const char *key) {
    char *value = rrclient_database_setting_get(key);
    bool enabled = value && !strcmp(value, "1");
@@ -5259,6 +5259,96 @@ static void sdr_info_open(const receiver_directory_entry_t *entry) {
 }
 static char sdr_search[128], sdr_notice[256];
 static void sdr_project(void);
+static rrui_form_t *sdr_mark_form;
+static char *sdr_mark_target;
+static void sdr_mark_close(void) {
+   if(sdr_mark_form) {
+      rrui_tui_close(sdr_mark_form);
+      rrui_form_free(sdr_mark_form);
+      sdr_mark_form=NULL;
+   }
+   g_clear_pointer(&sdr_mark_target,g_free);
+}
+static void sdr_mark_action(rrui_form_t *f,const char *id,const char *action,void *unused) {
+   (void)id;(void)unused;
+   if(!strcmp(action,"apply")) {
+      const char *state=rrui_form_value(f,"states");
+      if(sdr_mark_target && state &&
+         (!strcmp(state,"good") || !strcmp(state,"unreachable") ||
+          !strcmp(state,"restricted") || !strcmp(state,"unknown"))) {
+         bool ok=receiver_directory_set_state(sdr_mark_target,state,
+                     !strcmp(state,"unknown")?"":"User report; receiver was not probed");
+         g_strlcpy(sdr_notice,ok?"Receiver mark saved.":"Unable to save receiver mark.",sizeof(sdr_notice));
+      }
+   }
+   sdr_mark_close();
+   sdr_project();
+}
+static void sdr_mark_open(const receiver_directory_entry_t *e) {
+   if(!e || !e->url || rrui_tui_modal_active() || sdr_mark_form)return;
+   const rrclient_ui_required_t required[]={{"states",RRUI_LIST,false}};
+   sdr_mark_form=rrclient_ui_layout_load("sdr-mark.rrs",RRUI_DIALOG,required,
+                          G_N_ELEMENTS(required),sdr_mark_action);
+   if(!sdr_mark_form)return;
+   sdr_mark_target=g_strdup(e->url);
+   const char *states[]={"good","unreachable","restricted","unknown"};
+   for(unsigned i=0;i<G_N_ELEMENTS(states);i++)
+      rrui_form_list_append(sdr_mark_form,"states",states[i],states[i]);
+   rrui_form_select(sdr_mark_form,view_field(sdr_mark_form,"states"),3);
+   if(!rrui_tui_open(sdr_mark_form))sdr_mark_close();
+}
+static bool sdr_receiver_connected(const char *url) {
+   return rrclient_receiver_is_connected_any(url) ||
+          rrclient_local_bridge_ui_connected(url) || rrclient_local_bridge_ui_connecting(url);
+}
+static void sdr_connect_entry(const receiver_directory_entry_t *e) {
+   if(!e || !e->url)return;
+   bool ok=false;
+   if(rrclient_local_bridge_connected(e->url)) {
+      rrclient_local_bridge_disconnect_url(e->url);
+      g_strlcpy(sdr_notice,"Local disconnect requested.",sizeof(sdr_notice));
+      return;
+   }
+   if(rrclient_receiver_is_connected(e->url)) {
+      ok=rrclient_receiver_disconnect(e->url);
+   } else if(sdr_receiver_connected(e->url)) {
+      g_strlcpy(sdr_notice,"Receiver already connected or connecting; select its owning server.",sizeof(sdr_notice));
+      return;
+   } else if(!receiver_directory_entry_accessible(e)) {
+      g_strlcpy(sdr_notice,"No native access; see Info or Mark for receiver status.",sizeof(sdr_notice));
+      return;
+   } else if(sdr_proxy_bridge) {
+      ok=rrclient_receiver_connect_room_ex(e->url,false,NULL,true);
+   } else {
+      ok=rrclient_local_bridge_connect_driver(e->url,e->driver && *e->driver?e->driver:"kiwi");
+   }
+   g_strlcpy(sdr_notice,ok?"Receiver request submitted.":"Receiver request failed; check Client Log.",sizeof(sdr_notice));
+}
+static void sdr_random_connect(void) {
+   GHashTable *hidden=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   rrclient_database_setting_foreach_prefix("receiver-directory.hidden.",sdr_hidden_row,hidden);
+   const rr_receiver_visibility_t filter={
+      .sources=sdr_sources_mask,.show_unavailable=!sdr_available,
+      .show_web_only=sdr_web_only,.show_hidden=sdr_show_hidden,
+      .show_unreachable=sdr_show_unreachable,.favorites_only=sdr_favorites,
+      .connected_only=sdr_connected
+   };
+   const receiver_directory_entry_t *pick=NULL;
+   unsigned eligible=0;
+   for(size_t i=0;i<receiver_directory_count();i++) {
+      const receiver_directory_entry_t *e=receiver_directory_receiver(i);
+      if(!e || !e->url || !*e->url || !receiver_directory_entry_accessible(e) ||
+         sdr_receiver_connected(e->url))continue;
+      rr_receiver_view_branch_t branch=e->manual?RR_RECEIVER_MANUAL:
+                         e->favorite?RR_RECEIVER_FAVORITE:RR_RECEIVER_BROWSE;
+      if(!receiver_directory_visible(e,&filter,branch,false,
+          g_hash_table_contains(hidden,e->url),rrclient_local_bridge_ui_failed(e->url),sdr_search))continue;
+      if(g_random_double()<1./++eligible)pick=e;
+   }
+   g_hash_table_unref(hidden);
+   if(pick)sdr_connect_entry(pick);
+   else g_strlcpy(sdr_notice,"No accessible, disconnected SDR matches the filters.",sizeof(sdr_notice));
+}
 static void sdr_sources_close(void) {
    if (sdr_sources_form) {
       rrui_tui_close(sdr_sources_form);
@@ -5392,7 +5482,7 @@ static void sdr_add_open(void) {
    rrui_form_set_value(sdr_add_form, "driver", "kiwi");
    rrui_form_list_append(sdr_add_form, "bridge", "local", "Local rrbridge");
    rrui_form_list_append(sdr_add_form, "bridge", "remote", "Proxy through connected rrserver");
-   rrui_form_set_value(sdr_add_form, "bridge", "local");
+   rrui_form_set_value(sdr_add_form, "bridge", sdr_proxy_bridge?"remote":"local");
    const char *selected = rrclient_selected_server();
    for (unsigned i = 0;; i++) {
       const char *profile = rrclient_connection_iter(i);
@@ -5634,6 +5724,7 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
       sdr_available ? "Available " : "All health ", sdr_connected ? "Connected " : "",
       sdr_web_only ? "Web-only " : "", sdr_show_hidden ? "Hidden " : "",
       sdr_show_unreachable ? "Unreachable" : "");
+   g_strlcat(heading,sdr_proxy_bridge?" | Proxy":" | Local",sizeof(heading));
    rrui_canvas_text(c, 0, 0, width, heading, 0xbad8e8);
    size_t count = rrui_tree_count(sdr_tree);
    const char *selected = rrui_tree_selected(sdr_tree);
@@ -5686,7 +5777,7 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
    rrui_canvas_text(c, 0, height - 4, width, receiver_directory_status(), 0x92a6b3);
    rrui_canvas_text(c, 0, height - 3, width, sdr_notice, 0xc2d1da);
    rrui_canvas_text(c, 0, height - 2, width, "Enter connect | / search | F favorites | A available | W web | H hidden | U unreachable", 0xbad8e8);
-   rrui_canvas_text(c, 0, height - 1, width, "N Add SDR | D Directories | C connected | * favorite | I info | R refresh", 0xbad8e8);
+   rrui_canvas_text(c, 0, height - 1, width, "N Add | D Directories | C connected | * favorite | I info | M mark | P proxy | X random | R refresh", 0xbad8e8);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
 }
@@ -5758,7 +5849,13 @@ static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) 
       sdr_add_open();
    } else if (key == 'd' || key == 'D') {
       sdr_sources_open();
-   } else if (key == TERMKEY_SYM_ENTER || key == '*' || key == 'i' || key == 'I') {
+   } else if (key == 'p' || key == 'P') {
+      sdr_proxy_bridge=!sdr_proxy_bridge;
+      g_strlcpy(sdr_notice,sdr_proxy_bridge?"Connect through selected native server.":"Connect via local rrbridge.",sizeof(sdr_notice));
+   } else if (key == 'x' || key == 'X') {
+      sdr_random_connect();
+      sdr_project();
+   } else if (key == TERMKEY_SYM_ENTER || key == '*' || key == 'i' || key == 'I' || key == 'm' || key == 'M') {
       if (sdr_cluster_action(key)) {
          sdr_project();
          return true;
@@ -5775,9 +5872,10 @@ static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) 
             receiver_directory_set_favorite(url, !e->favorite);
          } else if ((key == 'i' || key == 'I') && e) {
             sdr_info_open(e);
-         } else if (key == TERMKEY_SYM_ENTER) {
-            bool ok = rrclient_receiver_is_connected(url) ? rrclient_receiver_disconnect(url) : rrclient_receiver_connect_room_ex(url, false, NULL, true);
-            g_strlcpy(sdr_notice, ok ? "Receiver request submitted" : "Receiver request failed", sizeof(sdr_notice));
+         } else if ((key=='m' || key=='M') && e) {
+            sdr_mark_open(e);
+         } else if (key == TERMKEY_SYM_ENTER && e) {
+            sdr_connect_entry(e);
          }
          g_free(url);
          sdr_project();
@@ -5872,6 +5970,7 @@ static void sdr_init(void) {
 }
 static void sdr_shutdown(void) {
    sdr_info_close();
+   sdr_mark_close();
    sdr_sources_close();
    sdr_add_close();
    if (sdr_show_token) {
