@@ -93,7 +93,11 @@ void rrclient_irc_whois_forget(rrconn_t *connection) {
 
 /* Frontends report window creation; IRC policy and reply routing stay common. */
 void rrclient_irc_query_opened(rrconn_t *connection, const char *nick) {
-   if (connection && !connection->is_ws && nick && *nick && nick[0] != '#' && nick[0] != '&') {
+   /* Server notices may create a tab named after the IRC server.
+    * A hostname is not an IRC nickname and must not trigger auto-WHOIS. */
+   if (connection && !connection->is_ws && nick && *nick &&
+       nick[0] != '#' && nick[0] != '&' && !strchr(nick, '.') &&
+       !strpbrk(nick, " \t\r\n,*?!@:")) {
       rrclient_whois_send(connection, nick, nick);
    }
 }
@@ -109,9 +113,17 @@ bool cmd_whois(int argc, char **args) {
 }
 
 bool rrclient_whois_send(rrconn_t *connection, const char *window, const char *nick) {
-   struct irc_whois_request *request = NULL;
+   if (!connection || !nick || !*nick) {
+      ui_print(window, "WHOIS requires a connected server and a target");
+      return true;
+   }
 
-   if (connection && !connection->is_ws) {
+   if (!connection->is_ws) {
+      struct irc_whois_request *request = NULL;
+      if (strpbrk(nick, " \t\r\n,") || nick[0] == ':') {
+         ui_print(window, "Invalid IRC WHOIS target");
+         return true;
+      }
       if (strlen(nick) > NICKLEN || irc_whois_find(connection, nick)) {
          ui_print(window, "WHOIS nickname is too long or already has a pending request");
 
@@ -134,24 +146,21 @@ bool rrclient_whois_send(rrconn_t *connection, const char *window, const char *n
       strlcpy(request->nick, nick, sizeof(request->nick));
       strlcpy(request->window, window && *window ? window : "status", sizeof(request->window));
       request->started = mono_ms();
+      /* IRC is a line protocol; never serialize native RustyRig JSON
+       * onto the socket. Keep the existing reply-routing bookkeeping. */
+      bool sent = irc_send(connection, "WHOIS %s", nick);
+      if (!sent)
+         memset(request, 0, sizeof(*request));
+      return !sent;
    }
    dict *d = dict_new();
 
-   if (!d) {
-      if (request) {
-         memset(request, 0, sizeof(*request));
-      }
-
+   if (!d)
       return true;
-   }
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "whois");
    dict_add(d, "talk.target", nick);
    bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
-
-   if (!sent && request) {
-      memset(request, 0, sizeof(*request));
-   }
    dict_free(d);
 
    return !sent;
