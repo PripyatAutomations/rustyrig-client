@@ -1838,6 +1838,22 @@ void rr_roomtx_graph_metadata(rr_ag_view_node_t *node) {
       node->channels=2;
       node->sample_format=RR_PCM_S16LE;
       node->pcm_output=FALSE;
+      /* Independent LQ/HQ engine observations represent accepted input
+       * frames, not network packets or a synthetic PCM output socket. */
+      rr_audio_engine_t *engine = !strcmp(node->id,r->hq_id) ? r->hq : r->lq;
+      rr_audio_mixer_observation_t st = {0};
+      if (engine && rr_audio_engine_mixer_observation(engine, &st)) {
+         node->pcm_input_frames_known = TRUE;
+         node->pcm_input_frames = st.input_frames;
+         node->pcm_telemetry_valid = st.queue_known;
+         node->queue_range_valid = st.queue_range_valid;
+         node->queued_ms = st.rate_hz ? (guint32)(st.queued_frames * 1000ull / st.rate_hz) : 0;
+         node->queue_min_ms = st.rate_hz ? (guint32)(st.queue_min_frames * 1000ull / st.rate_hz) : 0;
+         node->queue_max_ms = st.rate_hz ? (guint32)(st.queue_max_frames * 1000ull / st.rate_hz) : 0;
+         node->dropped_frames = st.dropped_frames;
+         node->starvation_events = st.starvation_events;
+      }
+      node->pcm_output_frames_known = FALSE;
       break;
    }
 }
