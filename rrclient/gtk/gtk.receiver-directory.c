@@ -538,6 +538,7 @@ static const receiver_directory_entry_t *snapshot_receiver(size_t index) {
    return index < snapshot_count ? &snapshot_entries[index] : NULL;
 }
 
+static void snapshot_request(void);
 static gboolean snapshot_timeout(gpointer unused) {
    (void)unused;
    snapshot_timeout_source = 0;
@@ -545,6 +546,12 @@ static gboolean snapshot_timeout(gpointer unused) {
    if (snapshot_pending) {
       snapshot_pending = FALSE;
       directory_initial_ready();
+      if(snapshot_busy) {
+         /* A slow snapshot reply is not the end of a network refresh.
+          * Retry the snapshot without exposing a partially updated model. */
+         snapshot_request();
+         return G_SOURCE_REMOVE;
+      }
 
       if (download_status) {
          gtk_spinner_stop(GTK_SPINNER(download_spinner));
@@ -593,6 +600,28 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
        !memchr(header.source, 0, sizeof(header.source)) || header.busy > 1) {
       return;
    }
+   /* Keep the displayed model and its backing rows intact for the whole
+    * upstream refresh. Intermediate provider results are not UI snapshots. */
+   if(header.busy) {
+      snapshot_busy=TRUE;
+      refresh_request_pending=FALSE;
+      snapshot_pending=FALSE;
+      if(snapshot_timeout_source) {
+         g_source_remove(snapshot_timeout_source);
+         snapshot_timeout_source=0;
+      }
+      g_strlcpy(snapshot_status,header.status,sizeof(snapshot_status));
+      if(directory_tree)gtk_widget_set_sensitive(directory_tree,FALSE);
+      if(refresh_button)gtk_widget_set_sensitive(refresh_button,FALSE);
+      directory_initial_ready();
+      directory_download_wait();
+      if(snapshot_dirty) {
+         snapshot_dirty=FALSE;
+         snapshot_request();
+      }
+      return;
+   }
+   gboolean was_busy=snapshot_busy;
    rr_receiver_directory_snapshot_row_t *rows = g_memdup2((const char *)message->payload + sizeof(header), (size_t)header.count * sizeof(*rows));
    receiver_directory_entry_t *entries = g_new0(receiver_directory_entry_t, header.count);
 
@@ -640,7 +669,7 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
    gboolean needs_refilter = FALSE;
    gboolean selected_changed = FALSE;
    gboolean same_layout =
-      directory_store && directory_page && directory_connection_layout_count == header.count && snapshot_count == header.count && directory_connection_layout;
+      !was_busy && directory_store && directory_page && directory_connection_layout_count == header.count && snapshot_count == header.count && directory_connection_layout;
    for (size_t i = 0; same_layout && i < header.count; ++i) {
       if (g_strcmp0(snapshot_rows[i].url, rows[i].url) || g_strcmp0(snapshot_rows[i].country, rows[i].country)) {
          same_layout = FALSE;
@@ -701,7 +730,8 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
    g_strlcpy(snapshot_info, header.info, sizeof(snapshot_info));
    g_strlcpy(snapshot_error, header.error, sizeof(snapshot_error));
    g_strlcpy(snapshot_source, header.source, sizeof(snapshot_source));
-   snapshot_busy = header.busy != 0;
+   snapshot_busy = FALSE;
+   if(directory_tree)gtk_widget_set_sensitive(directory_tree,TRUE);
    refresh_request_pending = FALSE; /* Core processed the refresh event before this snapshot. */
    snapshot_pending = FALSE;
 
@@ -1787,6 +1817,10 @@ static void filter_changed(GtkWidget *widget, gpointer unused) {
       rrclient_database_setting_set("receiver-directory.show-unavailable",
          gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ? "1" : "0");
    }
+   if(snapshot_busy) {
+      directory_populate_pending=TRUE;
+      return;
+   }
    gtk_tree_model_filter_refilter(directory_filter);
 }
 
@@ -1987,6 +2021,10 @@ static void directory_tree_mapped(GtkWidget *widget, gpointer unused) {
    if (directory_populate_pending) populate();
 }
 static void populate(void) {
+   if(snapshot_busy) {
+      directory_populate_pending=TRUE;
+      return;
+   }
    if (!directory_page) {
       return;
    }
@@ -2310,7 +2348,7 @@ static void directory_download_wait(void) {
    if (!busy) {
       return;
    }
-   char *message = g_strdup(snapshot_status[0] ? snapshot_status : "Fetching SDR directory…");
+   char *message = g_strdup("Please wait, updating directories!");
    GtkWidget *label = g_object_get_data(G_OBJECT(download_status), "download-label");
    gtk_label_set_text(GTK_LABEL(label), message);
    gtk_spinner_start(GTK_SPINNER(download_spinner));
