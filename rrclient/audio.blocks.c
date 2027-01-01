@@ -800,6 +800,7 @@ static const char *pb_gen_type(char kind) {
    return rr_audio_utility_testgen(kind) ? types[(unsigned)(kind-'1')] : NULL;
 }
 const char *rr_audio_utility_module_type(char kind) {
+   if (!kind) return NULL;
    const pb_utility_module_desc_t *desc=pb_utility_module(kind);
    return desc ? desc->type_id : pb_gen_type(kind);
 }
@@ -1375,6 +1376,9 @@ static gboolean pb_manual_reload_on_core(gpointer unused) {
    if(pb_registry) {
       unsigned rejected=0;
       unsigned loaded=rrpb_registry_scan(pb_registry,RRPB_MODULE_DIR,&rejected);
+      Log(rejected ? LOG_WARN : LOG_INFO,"module.patchbay",
+          "Manual module scan: added=%u rejected=%u; checking saved instances",
+          loaded,rejected);
       pb_on_modules(loaded,rejected,NULL);
    }
    return G_SOURCE_REMOVE;
@@ -3791,7 +3795,7 @@ static void util_request_core(const rr_event_message_t *msg, void *unused) {
          utility_restoring=false;
          Log(utilities[req->slot-1].info.active ? LOG_INFO : LOG_WARN,
              "module.patchbay","Restore Block slot %u: %s",req->slot,
-             utilities[req->slot-1].info.active ? "saved configuration restored" :
+             utilities[req->slot-1].info.active ? "saved configuration replayed; inspect graph health and bindings" :
              "no usable saved configuration; block retained");
          event_emit("client.audio.route.changed",NULL,NULL);
       }
