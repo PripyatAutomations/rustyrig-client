@@ -435,20 +435,23 @@ bool cmd_qrz(int argc, char **args) {
    g_free(user);g_free(pass);free(program);
    /* A connected rrserver can have its own /etc/rustyrig credentials.
     * Never send the client's QRZ credentials across the network. */
-   if(!rrclient_connection_context()) {
+   rrconn_t *connection=rrclient_connection_context();
+   if(!connection || !connection->is_ws) {
       ui_print(ui_active_window_name(),
                "QRZ lookup unavailable: configure API Keys or connect to an rrserver");
       return true;
    }
    dict *request=dict_new();
+   if(!request)return true;
    dict_add(request,"msg.type","talk");
    dict_add(request,"talk.cmd","qrz");
    char request_data[256];
    snprintf(request_data,sizeof(request_data),"%s%s",args[1],
             no_cache?" NOCACHE":"");
    dict_add(request,"talk.data",request_data);
-   ws_send_dict(NULL,rrclient_connection_context(),request,WEBSOCKET_OP_TEXT);
+   bool sent=ws_send_dict(NULL,connection,request,WEBSOCKET_OP_TEXT);
    dict_free(request);
+   if(!sent)return true;
    ui_print(ui_active_window_name(),"Asking the server to look up %s",args[1]);
    return false;
 }
