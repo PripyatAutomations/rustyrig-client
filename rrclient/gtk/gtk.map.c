@@ -6056,7 +6056,7 @@ static const rr_ag_view_node_t *map_listening_origin(
       }
       if(sscanf(current,"proc.utility.%u%c",&slot,&tail)==1 &&
          slot && rr_audio_utility_get(slot,&info) &&
-         !strchr("MTEP",info.kind) && info.source_a[0]) {
+         info.kind && !strchr("MTEPWJ",info.kind) && !info.source_b[0] && info.source_a[0]) {
          if(!strcmp(current,info.source_a))return NULL;
          g_strlcpy(current,info.source_a,sizeof(current));
          continue;
@@ -6282,21 +6282,17 @@ static gint map_listening_match(const rr_audio_graph_snapshot_t *graph,
          if(!strcmp(items[k].id,origin->id) ||
             (origin->receiver_url[0] &&
              !strcmp(items[k].id,origin->receiver_url)) ||
-            (origin->stream_room[0] && items[k].room[0] &&
+            (origin->stream_profile[0] && origin->stream_room[0] && items[k].room[0] &&
              !strcmp(items[k].profile,origin->stream_profile) &&
-             !strcmp(items[k].room,origin->stream_room)) ||
-            (origin->rig[0] && items[k].room[0] &&
-             !strcmp(origin->rig,items[k].room)))
+             !strcmp(items[k].room,origin->stream_room)))
             return (gint)k;
    }
-   /* A single live receiver is unambiguous when an older modem worker
-    * emits only its worker name, not its graph source UUID. Multiple
-    * receivers require explicit origin identity: never draw fake paths. */
-   return count==1?0:-1;
+   /* Even one located receiver is not proof that this decode originated
+    * there: another source may be unlocated, disconnected or ambiguous. */
+   return -1;
 }
 /* Same physical receiving origins and geodesic as the map path overlay.
- * If multiple receivers are active and provenance is unknown, list the
- * candidates explicitly rather than attributing a spot to the wrong rig. */
+ * If provenance is unknown, do not present a guessed receiver distance. */
 static gchar *map_marker_receiver_distance(MapView *v,double lat,double lon,
                                            const char *source) {
    if(!isfinite(lat)||!isfinite(lon)||fabs(lat)>90.||fabs(lon)>180.)
@@ -6307,9 +6303,10 @@ static gchar *map_marker_receiver_distance(MapView *v,double lat,double lon,
    if(!count)return g_strdup("Receiver distance: unavailable (no located receiver)");
    gint matched=source && *source?
       map_listening_match(graph,sources,count,source):-1;
+   if(matched<0)return g_strdup("Receiver distance: unknown (source not resolved)");
    GString *result=g_string_new(NULL);
    for(guint i=0;i<count;i++) {
-      if(matched>=0 && i!=(guint)matched)continue;
+      if(i!=(guint)matched)continue;
       double km=0.,bearing=0.;
       map_path_distance_bearing(sources[i].lat,sources[i].lon,lat,lon,
                                 &km,&bearing);
