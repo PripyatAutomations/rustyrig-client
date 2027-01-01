@@ -519,6 +519,9 @@ static void group_rename_clicked(GtkButton *button, gpointer user) {
    gchar *new_name = group_prompt(ui, "Rename Channel Memory Group", old_name);
    if (new_name) {
       if (rr_channel_group_rename(old_name, new_name)) {
+         if(g_hash_table_remove(ui->collapsed_groups,old_name))
+            g_hash_table_add(ui->collapsed_groups,g_strdup(new_name));
+         memory_collapsed_save(ui);
          refresh(ui);
          gtk_entry_set_text(GTK_ENTRY(ui->group), new_name);
          preset_status(ui, "Group renamed, including its memories.");
@@ -547,6 +550,8 @@ static void group_delete_clicked(GtkButton *button, gpointer user) {
    gtk_widget_destroy(dialog);
    if (confirmed) {
       if (rr_channel_group_delete(name)) {
+         if(g_hash_table_remove(ui->collapsed_groups,name))
+            memory_collapsed_save(ui);
          refresh(ui);
          gtk_entry_set_text(GTK_ENTRY(ui->group), "");
          preset_status(ui, "Group deleted; its memories were moved to Ungrouped.");

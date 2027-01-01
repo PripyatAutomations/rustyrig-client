@@ -146,3 +146,15 @@ The standalone C regression test imports the exact server reference JSON,
 checks WWV and Wasteland entries, exports and reimports, and verifies an
 explicit receiver/VFO tuning request. Full builds and GUI tests still need
 to be run on a system with RustyRig's development dependencies installed.
+
+## Saved group visibility
+
+The GTK Channel Memories panel has **Collapse All** and **Expand All**
+above its list. Expanding or collapsing any individual group is also saved
+in the client database under `ui.channel-memories.collapsed-groups`, using
+a string-array value. All groups default to expanded until explicitly
+collapsed; after using Collapse All, reopen only the groups wanted and
+those selections persist across panel reopening and client restarts.
+Renaming a group preserves its collapsed state; deleting it removes its
+view-state entry. This setting changes only presentation and is not part
+of exported channel-memory data or radio tuning.
