@@ -11961,7 +11961,8 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
       G_CALLBACK(map_layers_window_scroll),v);
    GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
    gtk_container_set_border_width(GTK_CONTAINER(panel),8);
-   gtk_container_add(GTK_CONTAINER(window),panel);
+   gtk_widget_set_vexpand(panel,TRUE);
+   gtk_box_pack_start(GTK_BOX(window),panel,TRUE,TRUE,0);
    GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
    GtkWidget *title=gtk_label_new(NULL);
    gtk_label_set_markup(GTK_LABEL(title),"<b>Layers &amp; overlays</b>");
@@ -11981,9 +11982,15 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
    gtk_widget_set_tooltip_text(find,"Find layers in both sections; checkboxes toggle in place, drag across the divider to hide or restore");
    g_signal_connect(find,"changed",G_CALLBACK(map_layer_find_changed),v);
    gtk_box_pack_start(GTK_BOX(panel),find,FALSE,FALSE,0);
+   /* Reserve vertical space for browsing layers, not always-visible
+    * global sliders. Their values and callbacks are unchanged. */
+   GtkWidget *display=gtk_expander_new("Display options");
+   GtkWidget *display_options=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+   gtk_container_add(GTK_CONTAINER(display),display_options);
+   gtk_box_pack_start(GTK_BOX(panel),display,FALSE,FALSE,0);
    GtkWidget *line_label=gtk_label_new("Spot / trail line thickness");
    gtk_label_set_xalign(GTK_LABEL(line_label),0.);
-   gtk_box_pack_start(GTK_BOX(panel),line_label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),line_label,FALSE,FALSE,0);
    GtkWidget *line_slider=gtk_scale_new_with_range(
       GTK_ORIENTATION_HORIZONTAL,.25,16.,.25);
    gtk_scale_set_digits(GTK_SCALE(line_slider),2);
@@ -11995,10 +12002,10 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
       "Line width in logical map units for locally heard paths and APRS trails.");
    g_signal_connect(line_slider,"value-changed",
       G_CALLBACK(map_spot_line_width_changed),v);
-   gtk_box_pack_start(GTK_BOX(panel),line_slider,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),line_slider,FALSE,FALSE,0);
    GtkWidget *marker_label=gtk_label_new("Marker scale");
    gtk_label_set_xalign(GTK_LABEL(marker_label),0.);
-   gtk_box_pack_start(GTK_BOX(panel),marker_label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),marker_label,FALSE,FALSE,0);
    GtkWidget *marker_slider=gtk_scale_new_with_range(
       GTK_ORIENTATION_HORIZONTAL,15,200,5);
    gtk_scale_set_digits(GTK_SCALE(marker_slider),0);
@@ -12010,11 +12017,14 @@ static GtkWidget *map_layers_sidebar_new(MapView *v) {
       "Scale decoder, APRS, saved-marker and SDR receiver symbols (15–200%).");
    g_signal_connect(marker_slider,"value-changed",
       G_CALLBACK(map_marker_scale_changed),v);
-   gtk_box_pack_start(GTK_BOX(panel),marker_slider,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(display_options),marker_slider,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(panel),
       gtk_separator_new(GTK_ORIENTATION_HORIZONTAL),FALSE,FALSE,4);
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
    v->layers_scroll=scroll;
+   gtk_widget_set_vexpand(scroll,TRUE);
+   gtk_widget_set_valign(scroll,GTK_ALIGN_FILL);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll),120);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
       GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll),TRUE);
