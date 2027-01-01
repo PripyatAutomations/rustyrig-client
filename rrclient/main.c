@@ -1973,13 +1973,8 @@ static bool rrclient_sdr_hotkey(tui_window_t *win, unsigned key, unsigned mods, 
    (void)mods;
    (void)user_data;
 
-   if (tui_window_find("SDR Directory")) {
-      event_emit("client.receiver-directory.show", NULL, NULL);
-
-      return true;
-   }
-
-   return false;
+   event_emit("client.receiver-directory.show", NULL, NULL);
+   return true;
 }
 
 static bool rrclient_server_hotkey(tui_window_t *win, unsigned key, unsigned modifiers, void *user_data) {
