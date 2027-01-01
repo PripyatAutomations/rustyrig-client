@@ -10418,6 +10418,21 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             char extra = 0;
             rr_audio_utility_info_t state;
             if (sscanf(node->id, "proc.utility.%u%c", &slot, &extra) == 1 && rr_audio_utility_get(slot, &state)) {
+               rr_audio_mixer_observation_t mix = {0};
+               if (rr_audio_utility_mixer_observation(slot, &mix)) {
+                  /* The actual graph output count is already recorded at
+                   * PCM publication. Mixer-produced frames can be discarded
+                   * by the utility handoff; do not substitute that count. */
+                  node->pcm_input_frames_known = TRUE;
+                  node->pcm_input_frames = mix.input_frames;
+                  node->pcm_telemetry_valid = mix.queue_known;
+                  node->queue_range_valid = mix.queue_range_valid;
+                  node->queued_ms = mix.rate_hz ? (guint32)(mix.queued_frames * 1000ull / mix.rate_hz) : 0;
+                  node->queue_min_ms = mix.rate_hz ? (guint32)(mix.queue_min_frames * 1000ull / mix.rate_hz) : 0;
+                  node->queue_max_ms = mix.rate_hz ? (guint32)(mix.queue_max_frames * 1000ull / mix.rate_hz) : 0;
+                  node->dropped_frames = mix.dropped_frames;
+                  node->starvation_events = mix.starvation_events;
+               }
                const char *name = rr_audio_utility_testgen(state.kind) ?
                                   rr_testgen_kind_label(rr_audio_utility_testgen_kind(state.kind))
                                   : state.kind == RR_UTILITY_AF_VIEW ? "AF Waterfall"
