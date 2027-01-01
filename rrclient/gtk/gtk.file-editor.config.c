@@ -575,12 +575,15 @@ static void api_keys_edit(GtkButton *button,gpointer user) {
    (void)button;
    ApiKeysRow *row=user;
    ApiKeysDialog *manager=row->manager;
+   /* The asynchronous server refresh may rebuild the row while the
+    * nested key editor runs. Own the provider identifier independently. */
+   gchar *provider=g_strdup(row->id);
    GtkWidget *dlg=gtk_dialog_new_with_buttons("Set API key",
          GTK_WINDOW(manager->dialog),
          GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
          "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
-   gchar *title=g_strdup_printf("Provider: %s",row->id);
+   gchar *title=g_strdup_printf("Provider: %s",provider);
    GtkWidget *label=gtk_label_new(title);
    g_free(title);
    gtk_label_set_xalign(GTK_LABEL(label),0.);
@@ -600,10 +603,10 @@ static void api_keys_edit(GtkButton *button,gpointer user) {
       if(value && *value) {
          GError *error=NULL;
          if(api_keys_remote(manager)) {
-            if(api_keys_remote_send(manager,"server-api-key-set",row->id,value))
+            if(api_keys_remote_send(manager,"server-api-key-set",provider,value))
                api_keys_message(manager,"Key update sent to selected server.");
             else api_keys_message(manager,"Could not send key to selected server.");
-         } else if(rrclient_api_key_set(row->id,value,&error)) {
+         } else if(rrclient_api_key_set(provider,value,&error)) {
             api_keys_message(manager,"API credential saved in private local store.");
          } else api_keys_message(manager,error?error->message:"Unable to save API key.");
          g_clear_error(&error);
@@ -613,6 +616,7 @@ static void api_keys_edit(GtkButton *button,gpointer user) {
    }
    gtk_entry_set_text(GTK_ENTRY(entry),"");
    gtk_widget_destroy(dlg);
+   g_free(provider);
    api_keys_refresh(manager);
 }
 static void api_keys_remove(GtkButton *button,gpointer user) {
@@ -651,14 +655,15 @@ static void api_keys_append_row(ApiKeysDialog *manager,const char *id,
    gtk_widget_set_tooltip_text(label,id);
    gtk_box_pack_start(GTK_BOX(row),label,TRUE,TRUE,3);
    gboolean present=g_hash_table_contains(saved,id);
-   GtkWidget *state=gtk_label_new(present?"Saved":"Not set");
+   gboolean known=!api_keys_remote(manager) || manager->remote_ready;
+   GtkWidget *state=gtk_label_new(!known?"Unknown":present?"Saved":"Not set");
    gtk_widget_set_size_request(state,70,-1);
    gtk_box_pack_start(GTK_BOX(row),state,FALSE,FALSE,2);
    GtkWidget *edit=gtk_button_new_with_label(present?"Replace…":"Set…");
    g_signal_connect(edit,"clicked",G_CALLBACK(api_keys_edit),info);
    gtk_box_pack_start(GTK_BOX(row),edit,FALSE,FALSE,2);
    GtkWidget *remove=gtk_button_new_with_label("Remove");
-   gtk_widget_set_sensitive(remove,present);
+   gtk_widget_set_sensitive(remove,present && known);
    g_signal_connect(remove,"clicked",G_CALLBACK(api_keys_remove),info);
    gtk_box_pack_start(GTK_BOX(row),remove,FALSE,FALSE,2);
    gtk_box_pack_start(GTK_BOX(manager->rows),row,FALSE,FALSE,2);
@@ -730,6 +735,16 @@ static void api_keys_change(GtkComboBox *combo,gpointer user) {
       "Select Refresh to read provider-key status from the chosen server.":
       "Editing local client credentials.");
 }
+static void api_keys_owner_changed(GtkEditable *entry,gpointer user) {
+   (void)entry;
+   ApiKeysDialog *m=user;
+   m->remote_ready=FALSE;
+   m->profile[0]=0;
+   m->node[0]=0;
+   g_hash_table_remove_all(m->remote_ids);
+   api_keys_refresh(m);
+   api_keys_message(m,"Refresh to load the selected mesh node's key status.");
+}
 static void api_keys_fetch(GtkButton *button,gpointer user) {
    (void)button;
    ApiKeysDialog *m=user;
@@ -752,6 +767,10 @@ gboolean rrclient_cfg_api_keys_result(const char *table,const char *action,
    if(!m || !GTK_IS_WIDGET(m->dialog) || !*m->profile ||
       g_strcmp0(profile,m->profile))return TRUE;
    const char *owner=row?dict_get(row,"mesh.reply.owner",""):"";
+   const char *target=gtk_entry_get_text(GTK_ENTRY(m->owner));
+   if(g_ascii_strcasecmp(target,m->node))return TRUE;
+   const char *active=gtk_combo_box_get_active_id(GTK_COMBO_BOX(m->server));
+   if(!active || strcmp(active,m->profile))return TRUE;
    if(*m->node ? (!*owner || g_ascii_strcasecmp(owner,m->node)) : *owner)
       return TRUE;
    if(!strcmp(action,"begin")) {
@@ -817,6 +836,7 @@ void rrclient_cfg_api_keys_show(GtkWidget *parent) {
    gtk_box_pack_start(GTK_BOX(mesh),manager.owner,TRUE,TRUE,0);
    gtk_box_pack_start(GTK_BOX(area),mesh,FALSE,FALSE,2);
    g_signal_connect(manager.server,"changed",G_CALLBACK(api_keys_change),&manager);
+   g_signal_connect(manager.owner,"changed",G_CALLBACK(api_keys_owner_changed),&manager);
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
                                   GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
