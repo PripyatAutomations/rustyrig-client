@@ -3772,6 +3772,11 @@ void rr_audio_utility_request(const rr_audio_utility_request_t *r) {
    }
    event_emit_message(&(rr_event_message_t){.name = RR_AUDIO_UTILITY_EVENT, .payload = r, .length = sizeof(*r)});
 }
+bool rr_audio_utility_mixer_observation(unsigned slot, rr_audio_mixer_observation_t *out) {
+   if (!slot || slot > RR_AUDIO_UTILITY_MAX || !out) return false;
+   utility_t *u = &utilities[slot - 1];
+   return u->info.active && u->mixer && rr_audio_engine_mixer_observation(u->mixer, out);
+}
 bool rr_audio_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    if (!slot || slot > RR_AUDIO_UTILITY_MAX || !out || !utilities[slot - 1].info.active) {
       return false;
