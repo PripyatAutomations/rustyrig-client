@@ -5635,6 +5635,14 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
       }
       g_free(valid);
    }
+   if(!count) {
+      const char *error=receiver_directory_last_error();
+      const char *empty=receiver_directory_busy()?"Loading receiver directory…":
+         error && *error?"Directory refresh failed; R to retry.":
+         receiver_directory_count()?"No receivers match the current filters.":
+         "No receivers available yet; R to refresh.";
+      rrui_canvas_text(c,0,1,width,empty,0xffff70);
+   }
    rrui_canvas_text(c, 0, height - 4, width, receiver_directory_status(), 0x92a6b3);
    rrui_canvas_text(c, 0, height - 3, width, sdr_notice, 0xc2d1da);
    rrui_canvas_text(c, 0, height - 2, width, "Enter connect | / search | F favorites | A available | W web | H hidden | U unreachable", 0xbad8e8);
@@ -5789,6 +5797,8 @@ static void sdr_show(const char *event, const char *payload, rrconn_t *conn, voi
    w->view_key = sdr_key;
    w->view_mouse = sdr_mouse;
    w->view_full_height = true;
+   tui_window_focus("SDR Directory");
+   tui_redraw_request();
    sdr_sources_mask = rr_sdr_sources_load();
    sdr_available = !sdr_pref("receiver-directory.show-unavailable");
    sdr_web_only = sdr_pref("receiver-directory.show-web-only");
@@ -5798,7 +5808,6 @@ static void sdr_show(const char *event, const char *payload, rrconn_t *conn, voi
       explorer_refresh(true);
    }
    sdr_project();
-   tui_window_focus("SDR Directory");
    char force = 0;
    rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
    event_emit_message(&request);
