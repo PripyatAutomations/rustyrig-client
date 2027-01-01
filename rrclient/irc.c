@@ -174,7 +174,7 @@ static void irc_try_send(rrconn_t *cptr) {
 }
 
 bool irc_send(rrconn_t *cptr, const char *fmt, ...) {
-   if (!cptr || !fmt) {
+   if (!cptr || cptr->is_ws || !fmt) {
       return false;
    }
    char msg[IRC_MSGLEN + 1];
