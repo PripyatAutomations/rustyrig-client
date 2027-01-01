@@ -161,3 +161,16 @@ GIRO's documented DIDBase portal for ionogram images and sounding history.
 KC2G station snapshots do not supply DIDBase image/session keys, so direct
 in-app image rendering and automatic station selection remain outstanding.
 Do not claim that clicking the portal opens a specific ionogram automatically.
+
+### Embedded 24-hour ionogram movies
+
+For stations matching GIRO's published URSI-code list, the native station
+window fetches the actual animated `24HOUR_<URSI>.GIF` image from
+`https://giro.uml.edu/IonogramMovies/`. The image is shown in a GTK
+scroll pane using GdkPixbufAnimation. Bounded HTTPS transport, strict
+GIF signature and payload-size validation, per-station on-demand disk cache
+and stale-cache labeling protect client resources. No polling occurs until
+opening station details. The DIDBase portal button remains for individual
+historic soundings and stations without a matching movie. URSI station names
+must match the allowlist; unmatched sites are never assigned a guessed code.
+Full per-sounding image retrieval/navigation is still pending.

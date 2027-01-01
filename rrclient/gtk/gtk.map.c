@@ -4216,13 +4216,165 @@ static void map_iono_open_portal(GtkButton *button,gpointer user) {
       g_clear_error(&error);
    }
 }
+/* Verified GIRO publication: /IonogramMovies/24HOUR_<URSI>.GIF.
+ * This is an actual animated 24h ionogram collection, not a synthesized
+ * image or a computed numerical plot. Only a fixed allowlist is accepted:
+ * never send arbitrary station names as URL path components. */
+typedef struct { const char *name,*ursi; } MapIonoMovieStation;
+static const MapIonoMovieStation map_iono_movie_stations[]={
+   {"Almaty","AA343"},{"Alpena","AL945"},{"Ascension Is.","AS00Q"},
+   {"Athens","AT138"},{"Austin","AU930"},{"Awase","AW426"},
+   {"Boa Vista","BVJ03"},{"Campo Grande","CGK21"},
+   {"Cachoeria Paulista","CAJ2M"},{"Chilton","RL052"},
+   {"Dourbes","DB049"},{"Eareckson","EA653"},
+   {"Ebro/Roquetes","EB040"},{"Eglin AFB","EG931"},
+   {"Eielson","EI764"},{"El Arenosillo","EA036"},
+   {"Fairford","FF051"},{"Fortaleza","FZA0M"},
+   {"Gakona","GA762"},{"Gibilmanna","GM037"},
+   {"Grahamstown","GR13L"},{"Guam","GU513"},
+   {"Hermanus","HE13N"},{"I-Cheon","IC437"},
+   {"Idaho National Lab","IF843"},{"Jeju Is.","JJ433"},
+   {"Jicamarca","JI91J"},{"Juliusruh","JR055"},
+   {"Kwajalein Is.","KJ609"},{"Lajes Terceira","LAA38"},
+   {"Learmonth","LM42B"},{"Louisvale","LV12P"},
+   {"Lualualei","LL721"},{"Millstone Hill","MHJ45"},
+   {"Misawa","MI540"},{"Nicosia","NI135"},
+   {"Pruhonice","PQ052"},{"Pt.Arguello","PA836"},
+   {"Poker Flat","PF765"},{"Rome","RO041"},
+   {"Santa Maria","SMK29"},{"San Vito","VT139"},
+   {"Sao Luis","SAA0K"},{"Sopron","SO148"},
+   {"Thule","THJ76"},{"Trivandrum","TM308"},
+   {"Troll Station","TR0P2"},{"Tromso","TR169"},
+   {"Wake Island","WA619"}
+};
+static const char *map_iono_movie_code(const char *name) {
+   if(!name)return NULL;
+   for(guint i=0;i<G_N_ELEMENTS(map_iono_movie_stations);i++) {
+      const MapIonoMovieStation *s=&map_iono_movie_stations[i];
+      if(!g_ascii_strcasecmp(name,s->name) ||
+         !g_ascii_strcasecmp(name,s->ursi))
+         return s->ursi;
+   }
+   return NULL;
+}
+typedef struct {
+   GWeakRef image,status;
+   char ursi[6];
+   gchar *filename;
+   gboolean loaded,from_cache;
+} MapIonoMovieJob;
+static void map_iono_movie_job_free(gpointer ptr) {
+   MapIonoMovieJob *job=ptr;
+   if(!job)return;
+   g_weak_ref_clear(&job->image);
+   g_weak_ref_clear(&job->status);
+   g_free(job->filename);
+   g_free(job);
+}
+static gboolean map_iono_gif_valid(const char *data,gsize len) {
+   return data && len>=13 && len<=12u*1024u*1024u &&
+      (!memcmp(data,"GIF89a",6) || !memcmp(data,"GIF87a",6));
+}
+static void map_iono_movie_worker(GTask *task,gpointer object,gpointer data,
+                                   GCancellable *cancel) {
+   (void)object;(void)cancel;
+   MapIonoMovieJob *job=data;
+   job->filename=g_strdup_printf("%s/rustyrig/ionograms/%s-24h.gif",
+                                  g_get_user_cache_dir(),job->ursi);
+   GStatBuf statbuf={0};
+   gboolean fresh=g_stat(job->filename,&statbuf)==0 &&
+                    time(NULL)>=statbuf.st_mtime &&
+                    time(NULL)-statbuf.st_mtime<30*60;
+   if(fresh) {
+      gchar *cached=NULL;gsize bytes=0;
+      if(g_file_get_contents(job->filename,&cached,&bytes,NULL) &&
+         map_iono_gif_valid(cached,bytes)) {
+         job->loaded=TRUE;job->from_cache=TRUE;
+      }
+      g_free(cached);
+   }
+   if(!job->loaded) {
+      gchar *url=g_strdup_printf(
+         "https://giro.uml.edu/IonogramMovies/24HOUR_%s.GIF",job->ursi);
+      rr_http_request_t req={.url=url,.timeout_ms=25000,
+         .connect_timeout_ms=8000,.max_body=12u*1024u*1024u,
+         .user_agent="RustyRig/1.2.1 (GIRO ionogram movie viewer)"};
+      rr_http_response_t response={0};
+      if(rr_http_perform_redirects(&req,&response,3,NULL,NULL) &&
+         response.status==200 &&
+         map_iono_gif_valid(response.body,response.length)) {
+         gchar *dir=g_path_get_dirname(job->filename);
+         if(g_mkdir_with_parents(dir,0700)==0 &&
+            g_file_set_contents_full(job->filename,response.body,
+                (gssize)response.length,G_FILE_SET_CONTENTS_CONSISTENT,
+                0600,NULL))
+            job->loaded=TRUE;
+         g_free(dir);
+      }
+      rr_http_response_clear(&response);
+      g_free(url);
+   }
+   if(!job->loaded) {
+      /* A failed refresh may display old imagery, but label it stale. */
+      gchar *cached=NULL;gsize bytes=0;
+      if(g_file_get_contents(job->filename,&cached,&bytes,NULL) &&
+         map_iono_gif_valid(cached,bytes)) {
+         job->loaded=TRUE;job->from_cache=TRUE;
+      }
+      g_free(cached);
+   }
+   g_task_return_boolean(task,job->loaded);
+}
+static void map_iono_movie_done(GObject *object,GAsyncResult *result,
+                                 gpointer unused) {
+   (void)object;(void)unused;
+   MapIonoMovieJob *job=g_task_get_task_data(G_TASK(result));
+   (void)g_task_propagate_boolean(G_TASK(result),NULL);
+   GtkWidget *image=g_weak_ref_get(&job->image);
+   GtkWidget *status=g_weak_ref_get(&job->status);
+   if(image && status) {
+      if(job->loaded) {
+         GError *error=NULL;
+         GdkPixbufAnimation *animation=
+             gdk_pixbuf_animation_new_from_file(job->filename,&error);
+         if(animation) {
+            gtk_image_set_from_animation(GTK_IMAGE(image),animation);
+            g_object_unref(animation);
+            gtk_label_set_text(GTK_LABEL(status),job->from_cache?
+               "GIRO: cached 24-hour ionogram movie (may be stale)":
+               "GIRO: latest retrieved 24-hour ionogram movie");
+         } else {
+            gtk_label_set_text(GTK_LABEL(status),
+                               "GIRO returned an unreadable ionogram image");
+            g_clear_error(&error);
+         }
+      } else gtk_label_set_text(GTK_LABEL(status),
+                     "GIRO movie unavailable; use Browse GIRO ionograms");
+   }
+   if(image)g_object_unref(image);
+   if(status)g_object_unref(status);
+}
+static void map_iono_movie_start(GtkWidget *image,GtkWidget *status,
+                                  const char *ursi) {
+   if(!ursi || !map_iono_movie_code(ursi))return;
+   MapIonoMovieJob *job=g_new0(MapIonoMovieJob,1);
+   g_strlcpy(job->ursi,ursi,sizeof(job->ursi));
+   g_weak_ref_init(&job->image,G_OBJECT(image));
+   g_weak_ref_init(&job->status,G_OBJECT(status));
+   gtk_label_set_text(GTK_LABEL(status),"Loading GIRO 24-hour ionogram movie…");
+   GTask *task=g_task_new(NULL,NULL,map_iono_movie_done,NULL);
+   g_task_set_task_data(task,job,map_iono_movie_job_free);
+   g_task_run_in_thread(task,map_iono_movie_worker);
+   g_object_unref(task);
+}
+
 static void map_iono_station_details(const rr_iono_station *station) {
    if(!station)return;
    GtkWidget *window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
    gchar *title=g_strdup_printf("Ionosonde — %s",station->name);
    gtk_window_set_title(GTK_WINDOW(window),title);
    g_free(title);
-   gtk_window_set_default_size(GTK_WINDOW(window),430,340);
+   gtk_window_set_default_size(GTK_WINDOW(window),520,610);
    gtk_window_set_position(GTK_WINDOW(window),GTK_WIN_POS_CENTER);
    GtkWidget *layout=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
    gtk_container_set_border_width(GTK_CONTAINER(layout),12);
@@ -4274,12 +4426,28 @@ static void map_iono_station_details(const rr_iono_station *station) {
    gtk_label_set_xalign(GTK_LABEL(score),0.);
    gtk_box_pack_start(GTK_BOX(layout),score,FALSE,FALSE,0);
    g_free(confidence);
-   GtkWidget *hint=gtk_label_new(
-      "Ionogram images and sounding history are available in GIRO's "
-      "DIDBase browser. Select the station there to view its ionograms.");
+   const char *ursi=map_iono_movie_code(station->name);
+   GtkWidget *hint=gtk_label_new(ursi?
+      "GIRO's animated 24-hour ionogram movie for this station. "
+      "For individual historical soundings, use the DIDBase portal.":
+      "No verified GIRO movie code matched this station. "
+      "Use DIDBase to select it and browse historical soundings.");
    gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
    gtk_label_set_xalign(GTK_LABEL(hint),0.);
    gtk_box_pack_start(GTK_BOX(layout),hint,FALSE,FALSE,5);
+   if(ursi) {
+      GtkWidget *movie_status=gtk_label_new("Loading ionogram movie…");
+      gtk_label_set_xalign(GTK_LABEL(movie_status),0.);
+      gtk_box_pack_start(GTK_BOX(layout),movie_status,FALSE,FALSE,0);
+      GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                     GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+      gtk_widget_set_size_request(scroll,420,280);
+      GtkWidget *movie=gtk_image_new();
+      gtk_container_add(GTK_CONTAINER(scroll),movie);
+      gtk_box_pack_start(GTK_BOX(layout),scroll,TRUE,TRUE,2);
+      map_iono_movie_start(movie,movie_status,ursi);
+   }
    GtkWidget *open=gtk_button_new_with_label("Browse GIRO ionograms…");
    g_signal_connect(open,"clicked",G_CALLBACK(map_iono_open_portal),NULL);
    gtk_box_pack_start(GTK_BOX(layout),open,FALSE,FALSE,0);
