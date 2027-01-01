@@ -1067,9 +1067,16 @@ static void patch_pcm_summary(const rr_ag_view_node_t *n, char *out, size_t size
       g_snprintf(in, sizeof(in), "%" G_GUINT64_FORMAT, (guint64)n->pcm_input_frames);
    if (n->pcm_output_frames_known)
       g_snprintf(output, sizeof(output), "%" G_GUINT64_FORMAT, (guint64)n->pcm_output_frames);
-   g_snprintf(out, size, "PCM frames IN %s OUT %s | %u Hz | queue %u ms | drops %" G_GUINT64_FORMAT " | starve %" G_GUINT64_FORMAT,
-              in, output, n->rate_hz, n->queued_ms, (guint64)n->dropped_frames,
-              (guint64)n->starvation_events);
+   char rate[32] = "-", queue[32] = "-", drops[32] = "-", starve[32] = "-";
+   if (n->rate_hz)
+      g_snprintf(rate, sizeof(rate), "%u Hz", n->rate_hz);
+   if (n->pcm_telemetry_valid) {
+      g_snprintf(queue, sizeof(queue), "%u ms", n->queued_ms);
+      g_snprintf(drops, sizeof(drops), "%" G_GUINT64_FORMAT, (guint64)n->dropped_frames);
+      g_snprintf(starve, sizeof(starve), "%" G_GUINT64_FORMAT, (guint64)n->starvation_events);
+   }
+   g_snprintf(out, size, "PCM frames IN %s OUT %s | %s | queue %s | drops %s | starve %s",
+              in, output, rate, queue, drops, starve);
 }
 
 static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
