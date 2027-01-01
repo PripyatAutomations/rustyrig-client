@@ -2148,7 +2148,7 @@ static gpointer fetch(gpointer user) {
       .allow_http = true
    };
    rr_http_response_t response = {0};
-   bool received = rr_http_perform_extended(&req, &response, directory_http_header, j);
+   bool received = rr_http_perform_redirects(&req, &response, 5, directory_http_header, j);
    j->result = received ? 0 : (response.transport_code ? response.transport_code : 2);
    j->status = response.status;
    if (!received)
