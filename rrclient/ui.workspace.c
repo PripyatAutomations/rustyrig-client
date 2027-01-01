@@ -1055,14 +1055,31 @@ static uint32_t patch_boolean_light(const char *id, int pin) {
    return !valid ? 0x777777 : high ? 0x55ee66 : 0xff5555;
 }
 static unsigned patch_slot(const char *id, const char *pattern, unsigned max);
+/* Read the same immutable graph snapshot as GTK. Unknown counters are
+ * distinct from a known zero, and frame counts are not sample counts. */
+static void patch_pcm_summary(const rr_ag_view_node_t *n, char *out, size_t size) {
+   char in[32] = "-", output[32] = "-";
+   if (!n) {
+      g_strlcpy(out, "No block selected", size);
+      return;
+   }
+   if (n->pcm_input_frames_known)
+      g_snprintf(in, sizeof(in), "%" G_GUINT64_FORMAT, (guint64)n->pcm_input_frames);
+   if (n->pcm_output_frames_known)
+      g_snprintf(output, sizeof(output), "%" G_GUINT64_FORMAT, (guint64)n->pcm_output_frames);
+   g_snprintf(out, size, "PCM frames IN %s OUT %s | %u Hz | queue %u ms | drops %" G_GUINT64_FORMAT " | starve %" G_GUINT64_FORMAT,
+              in, output, n->rate_hz, n->queued_ms, (guint64)n->dropped_frames,
+              (guint64)n->starvation_events);
+}
+
 static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
    (void)w;
    (void)unused;
-   if (rows < 8 || cols < 24) {
+   if (rows < 9 || cols < 24) {
       return;
    }
    patch_cols = cols - 1;
-   patch_rows = rows - 5;
+   patch_rows = rows - 6;
    rrui_canvas_t *c = rrui_canvas_new(patch_cols, rows - 1);
    if (!c) {
       return;
@@ -1419,10 +1436,13 @@ static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
    }
    rrui_canvas_text(c, 0, patch_rows + 1, patch_cols,
                     route_count ? route_line : "No graph connections for selected block.", 0xc2d1da);
-   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols,
+   char telemetry[240];
+   patch_pcm_summary(inspected, telemetry, sizeof(telemetry));
+   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, telemetry, 0xc2d1da);
+   rrui_canvas_text(c, 0, patch_rows + 3, patch_cols,
                     *patch_message ? patch_message : "Arrows block | Tab pin | Enter wire | / find block | Esc cancel | a auto | t list",
                     *patch_message ? 0xc2d1da : UINT32_MAX);
-   rrui_canvas_text(c, 0, patch_rows + 3, patch_cols, "N Add | P Properties | Ctrl+A all | Shift add / Ctrl toggle | Drag group | Shift+wheel pan", UINT32_MAX);
+   rrui_canvas_text(c, 0, patch_rows + 4, patch_cols, "N Add | P Properties | Ctrl+A all | Shift add / Ctrl toggle | Drag group | Shift+wheel pan", UINT32_MAX);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
 }
@@ -3376,8 +3396,10 @@ static void routing_result(const rr_event_message_t *m, void *unused) {
       const rr_ag_view_node_t *n = &q->nodes[i];
       const char *types[] = {"Source", "Processor", "Mixer", "Sink"};
       const char *health[] = {"Stopped", "Starting", "Healthy", "Failed"};
-      char *label = g_strdup_printf("%s [%s] %u Hz %s%s", n->id, n->type <= RR_AG_SINK ? types[n->type] : "?", n->rate_hz,
-                                    n->health <= RR_AG_FAILED ? health[n->health] : "?", n->read_only ? " (RO)" : "");
+      char telemetry[240];
+      patch_pcm_summary(n, telemetry, sizeof(telemetry));
+      char *label = g_strdup_printf("%s [%s] %s%s | %s", n->id, n->type <= RR_AG_SINK ? types[n->type] : "?",
+                                    n->health <= RR_AG_FAILED ? health[n->health] : "?", n->read_only ? " (RO)" : "", telemetry);
       rrui_form_list_append(routing_view, "nodes", n->id, label);
       g_free(label);
    }
