@@ -6,6 +6,8 @@
 #include <rrclient/audio.h>
 #include <rrclient/config.layers.h>
 #include <rrclient/api.keys.h>
+#include <rrclient/connman.h>
+#include "gtk.admin.command.h"
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/config.h>
@@ -515,8 +517,45 @@ void rrclient_cfg_editor_bind_search(GtkWidget *panel, GtkWidget *search) {
 /* Central provider credentials manager. The store is deliberately separate
  * from client.db, config overrides, and portable JSON exports. */
 typedef struct {
-   GtkWidget *dialog,*rows,*custom,*status;
+   GtkWidget *dialog,*rows,*custom,*status,*server,*owner;
+   GHashTable *remote_ids;
+   char profile[128],node[37];
+   gboolean remote_ready;
 } ApiKeysDialog;
+static ApiKeysDialog *active_api_keys;
+static void api_keys_message(ApiKeysDialog *,const char *);
+static gboolean api_keys_remote(ApiKeysDialog *manager) {
+   return gtk_combo_box_get_active_id(GTK_COMBO_BOX(manager->server)) &&
+      strcmp(gtk_combo_box_get_active_id(GTK_COMBO_BOX(manager->server)),"local");
+}
+static gboolean api_keys_target(ApiKeysDialog *manager) {
+   const char *profile=gtk_combo_box_get_active_id(GTK_COMBO_BOX(manager->server));
+   if(!profile || !*profile || !strcmp(profile,"local"))return FALSE;
+   const char *node=gtk_entry_get_text(GTK_ENTRY(manager->owner));
+   if(*node && !g_uuid_string_is_valid(node)) {
+      api_keys_message(manager,"Target mesh node must be a server UUID.");
+      return FALSE;
+   }
+   g_strlcpy(manager->profile,profile,sizeof(manager->profile));
+   g_strlcpy(manager->node,node,sizeof(manager->node));
+   return TRUE;
+}
+static gboolean api_keys_remote_send(ApiKeysDialog *manager,const char *action,
+                                      const char *id,const char *value) {
+   if(!api_keys_target(manager))return FALSE;
+   dict *route=dict_new(),*fields=dict_new();
+   if(!route || !fields) {
+      dict_free(route);dict_free(fields);return FALSE;
+   }
+   if(*manager->node)dict_add(route,"mesh.owner",manager->node);
+   if(id)dict_add(fields,"id",id);
+   if(value)dict_add(fields,"value",value);
+   char *payload=dict2json(fields);
+   gboolean ok=payload && gtk_admin_command_event(manager->status,
+       manager->profile,action,payload,NULL,route);
+   free(payload);dict_free(fields);dict_free(route);
+   return ok;
+}
 typedef struct {
    ApiKeysDialog *manager;
    gchar *id;
@@ -560,11 +599,13 @@ static void api_keys_edit(GtkButton *button,gpointer user) {
       const char *value=gtk_entry_get_text(GTK_ENTRY(entry));
       if(value && *value) {
          GError *error=NULL;
-         if(rrclient_api_key_set(row->id,value,&error)) {
+         if(api_keys_remote(manager)) {
+            if(api_keys_remote_send(manager,"server-api-key-set",row->id,value))
+               api_keys_message(manager,"Key update sent to selected server.");
+            else api_keys_message(manager,"Could not send key to selected server.");
+         } else if(rrclient_api_key_set(row->id,value,&error)) {
             api_keys_message(manager,"API credential saved in private local store.");
-         } else {
-            api_keys_message(manager,error?error->message:"Unable to save API key.");
-         }
+         } else api_keys_message(manager,error?error->message:"Unable to save API key.");
          g_clear_error(&error);
       } else {
          api_keys_message(manager,"Empty key ignored; use Remove to clear a key.");
@@ -585,10 +626,13 @@ static void api_keys_remove(GtkButton *button,gpointer user) {
    gtk_widget_destroy(question);
    if(answer!=GTK_RESPONSE_YES)return;
    GError *error=NULL;
-   if(rrclient_api_key_remove(row->id,&error))
+   if(api_keys_remote(row->manager)) {
+      if(api_keys_remote_send(row->manager,"server-api-key-remove",row->id,NULL))
+         api_keys_message(row->manager,"Removal sent to selected server.");
+      else api_keys_message(row->manager,"Unable to request remote removal.");
+   } else if(rrclient_api_key_remove(row->id,&error))
       api_keys_message(row->manager,"Credential removed.");
-   else
-      api_keys_message(row->manager,error?error->message:"Unable to remove key.");
+   else api_keys_message(row->manager,error?error->message:"Unable to remove key.");
    g_clear_error(&error);
    api_keys_refresh(row->manager);
 }
@@ -623,13 +667,22 @@ static void api_keys_refresh(ApiKeysDialog *manager) {
    GList *children=gtk_container_get_children(GTK_CONTAINER(manager->rows));
    for(GList *p=children;p;p=p->next)gtk_widget_destroy(GTK_WIDGET(p->data));
    g_list_free(children);
-   gchar **ids=rrclient_api_key_list();
+   gboolean remote=api_keys_remote(manager);
+   gchar **ids=remote?g_new0(gchar*,1):rrclient_api_key_list();
    GHashTable *saved=g_hash_table_new(g_str_hash,g_str_equal);
-   for(guint i=0;ids[i];i++)g_hash_table_add(saved,ids[i]);
+   if(remote) {
+      if(manager->remote_ready && manager->remote_ids) {
+         GHashTableIter iter;gpointer key;
+         g_hash_table_iter_init(&iter,manager->remote_ids);
+         while(g_hash_table_iter_next(&iter,&key,NULL))g_hash_table_add(saved,key);
+      }
+   } else {
+      for(guint i=0;ids[i];i++)g_hash_table_add(saved,ids[i]);
+   }
    /* These IDs are suggestions, not a claim that every provider already
     * has a working client integration or that it necessarily requires a key. */
    static const char *const builtins[]={
-      "nasa.donki","openweathermap","weatherapi",
+      "nasa.donki","openweathermap","weatherapi","weatherwise",
       "weatherunderground","openrepeater","lightning.provider",
       "qrz.xml.username","qrz.xml.password",
       "giro.username","giro.password",NULL
@@ -665,6 +718,62 @@ static void api_keys_custom_add(GtkButton *button,gpointer user) {
    g_free(temporary.id);
    gtk_entry_set_text(GTK_ENTRY(manager->custom),"");
 }
+static void api_keys_change(GtkComboBox *combo,gpointer user) {
+   (void)combo;
+   ApiKeysDialog *m=user;
+   m->remote_ready=FALSE;
+   m->profile[0]=0;
+   m->node[0]=0;
+   g_hash_table_remove_all(m->remote_ids);
+   api_keys_refresh(m);
+   api_keys_message(m,api_keys_remote(m)?
+      "Select Refresh to read provider-key status from the chosen server.":
+      "Editing local client credentials.");
+}
+static void api_keys_fetch(GtkButton *button,gpointer user) {
+   (void)button;
+   ApiKeysDialog *m=user;
+   if(!api_keys_remote(m)) {
+      api_keys_refresh(m);
+      api_keys_message(m,"Local keys refreshed.");
+      return;
+   }
+   m->remote_ready=FALSE;
+   g_hash_table_remove_all(m->remote_ids);
+   api_keys_refresh(m);
+   if(api_keys_remote_send(m,"server-api-keys-list",NULL,NULL))
+      api_keys_message(m,"Requesting provider key status from server...");
+   else api_keys_message(m,"Unable to request server API keys.");
+}
+gboolean rrclient_cfg_api_keys_result(const char *table,const char *action,
+                                       dict *row,const char *profile) {
+   if(g_strcmp0(table,"server-api-keys"))return FALSE;
+   ApiKeysDialog *m=active_api_keys;
+   if(!m || !GTK_IS_WIDGET(m->dialog) || !*m->profile ||
+      g_strcmp0(profile,m->profile))return TRUE;
+   const char *owner=row?dict_get(row,"mesh.reply.owner",""):"";
+   if(*m->node ? (!*owner || g_ascii_strcasecmp(owner,m->node)) : *owner)
+      return TRUE;
+   if(!strcmp(action,"begin")) {
+      g_hash_table_remove_all(m->remote_ids);
+      m->remote_ready=FALSE;
+   } else if(!strcmp(action,"key")) {
+      const char *id=row?dict_get(row,"id",""):"";
+      if(rrclient_api_key_valid_id(id) && row &&
+         dict_get_bool(row,"present",FALSE))
+         g_hash_table_add(m->remote_ids,g_strdup(id));
+   } else if(!strcmp(action,"end")) {
+      m->remote_ready=TRUE;
+      api_keys_refresh(m);
+      api_keys_message(m,"Server key status loaded. Stored values remain hidden.");
+   } else if(!strcmp(action,"result")) {
+      const char *id=row?dict_get(row,"id",""):"";
+      gboolean ok=row && dict_get_bool(row,"ok",FALSE);
+      api_keys_message(m,row?dict_get(row,"message",""):"No server response.");
+      if(ok && rrclient_api_key_valid_id(id))api_keys_fetch(NULL,m);
+   }
+   return TRUE;
+}
 void rrclient_cfg_api_keys_show(GtkWidget *parent) {
    GtkWindow *window=GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL;
    GtkWidget *dlg=gtk_dialog_new_with_buttons("API Keys",
@@ -674,12 +783,40 @@ void rrclient_cfg_api_keys_show(GtkWidget *parent) {
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
    gtk_container_set_border_width(GTK_CONTAINER(area),10);
    GtkWidget *intro=gtk_label_new(
-      "Manage credentials for all local data providers. Values are masked; "
+      "Manage API keys on this client or a selected server. Values are masked; "
       "saving a key does not enable a provider that is not implemented.");
    gtk_label_set_line_wrap(GTK_LABEL(intro),TRUE);
    gtk_label_set_xalign(GTK_LABEL(intro),0.);
    gtk_box_pack_start(GTK_BOX(area),intro,FALSE,FALSE,5);
    ApiKeysDialog manager={.dialog=dlg};
+   manager.remote_ids=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   GtkWidget *target=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+   gtk_box_pack_start(GTK_BOX(target),gtk_label_new("Store keys on:"),FALSE,FALSE,0);
+   manager.server=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(manager.server),"local","This client");
+   for(unsigned i=0;;i++) {
+      const char *profile=rrclient_connection_iter(i);
+      if(!profile)break;
+      rrconn_t *conn=rrclient_connection_find(profile);
+      if(conn && conn->is_ws && conn->authenticated)
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(manager.server),profile,profile);
+   }
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(manager.server),"local");
+   gtk_widget_set_hexpand(manager.server,TRUE);
+   gtk_box_pack_start(GTK_BOX(target),manager.server,TRUE,TRUE,0);
+   GtkWidget *refresh=gtk_button_new_with_label("Refresh");
+   g_signal_connect(refresh,"clicked",G_CALLBACK(api_keys_fetch),&manager);
+   gtk_box_pack_start(GTK_BOX(target),refresh,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(area),target,FALSE,FALSE,4);
+   GtkWidget *mesh=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+   gtk_box_pack_start(GTK_BOX(mesh),gtk_label_new("Mesh node UUID (optional):"),FALSE,FALSE,0);
+   manager.owner=gtk_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(manager.owner),"Blank = directly connected server");
+   gtk_entry_set_max_length(GTK_ENTRY(manager.owner),36);
+   gtk_widget_set_hexpand(manager.owner,TRUE);
+   gtk_box_pack_start(GTK_BOX(mesh),manager.owner,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(area),mesh,FALSE,FALSE,2);
+   g_signal_connect(manager.server,"changed",G_CALLBACK(api_keys_change),&manager);
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
                                   GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
@@ -702,13 +839,16 @@ void rrclient_cfg_api_keys_show(GtkWidget *parent) {
    gtk_label_set_line_wrap(GTK_LABEL(manager.status),TRUE);
    gtk_box_pack_start(GTK_BOX(area),manager.status,FALSE,FALSE,4);
    GtkWidget *notice=gtk_label_new(
-      "Stored in a per-user 0600 file, outside client.db and regular exports. "
-      "This local file is not encrypted at rest; protect your user account.");
+      "Local keys live in the client 0600 file; server keys live in each selected "
+      "server\x27s private 0600 file. Credentials are not exported or shown.");
    gtk_label_set_line_wrap(GTK_LABEL(notice),TRUE);
    gtk_label_set_xalign(GTK_LABEL(notice),0.);
    gtk_box_pack_start(GTK_BOX(area),notice,FALSE,FALSE,4);
    api_keys_refresh(&manager);
+   active_api_keys=&manager;
    gtk_widget_show_all(dlg);
    gtk_dialog_run(GTK_DIALOG(dlg));
+   active_api_keys=NULL;
    gtk_widget_destroy(dlg);
+   g_hash_table_destroy(manager.remote_ids);
 }
