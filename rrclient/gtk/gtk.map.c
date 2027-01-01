@@ -4325,6 +4325,134 @@ static void map_iono_movie_worker(GTask *task,gpointer object,gpointer data,
    }
    g_task_return_boolean(task,job->loaded);
 }
+/* Explicit playback clock: GTK's stock animated GtkImage always plays and
+ * cannot seek. Retain an independent iterator for stepping through the real
+ * GIF frames. The frame numbers are NOT claimed to be DIDBase record times. */
+typedef struct {
+   GdkPixbufAnimation *animation;
+   GdkPixbufAnimationIter *iter;
+   GtkWidget *image, *label, *play;
+   guint timer, frame;
+   gint64 virtual_us;
+   gboolean playing;
+} MapIonoPlayback;
+static GTimeVal map_iono_virtual_time(gint64 micros) {
+   GTimeVal t={(glong)(micros/G_USEC_PER_SEC),
+               (glong)(micros%G_USEC_PER_SEC)};
+   return t;
+}
+static void map_iono_playback_present(MapIonoPlayback *p) {
+   if(!p || !p->iter)return;
+   GdkPixbuf *pixbuf=gdk_pixbuf_animation_iter_get_pixbuf(p->iter);
+   if(pixbuf)gtk_image_set_from_pixbuf(GTK_IMAGE(p->image),pixbuf);
+   gchar *label=g_strdup_printf("GIRO movie frame %u · sequence index, not observation time",
+                                p->frame+1);
+   gtk_label_set_text(GTK_LABEL(p->label),label);
+   g_free(label);
+}
+static void map_iono_playback_step(MapIonoPlayback *p) {
+   if(!p || !p->iter)return;
+   int delay=gdk_pixbuf_animation_iter_get_delay_time(p->iter);
+   if(delay<0) {p->playing=FALSE;gtk_button_set_label(GTK_BUTTON(p->play),"Play");return;}
+   p->virtual_us+=(gint64)MAX(20,delay)*1000;
+   GTimeVal now=map_iono_virtual_time(p->virtual_us);
+   (void)gdk_pixbuf_animation_iter_advance(p->iter,&now);
+   p->frame++;
+   map_iono_playback_present(p);
+}
+static gboolean map_iono_playback_tick(gpointer user) {
+   MapIonoPlayback *p=user;
+   p->timer=0;
+   if(!p->playing)return G_SOURCE_REMOVE;
+   map_iono_playback_step(p);
+   if(p->playing) {
+      int ms=gdk_pixbuf_animation_iter_get_delay_time(p->iter);
+      if(ms<0) {
+         p->playing=FALSE;
+         gtk_button_set_label(GTK_BUTTON(p->play),"Play");
+      } else p->timer=g_timeout_add(MAX(40,ms),map_iono_playback_tick,p);
+   }
+   return G_SOURCE_REMOVE;
+}
+static void map_iono_playback_pause(MapIonoPlayback *p) {
+   if(!p)return;
+   p->playing=FALSE;
+   if(p->timer){g_source_remove(p->timer);p->timer=0;}
+   gtk_button_set_label(GTK_BUTTON(p->play),"Play");
+}
+static void map_iono_playback_restart(MapIonoPlayback *p) {
+   if(!p || !p->animation)return;
+   map_iono_playback_pause(p);
+   if(p->iter)g_object_unref(p->iter);
+   p->virtual_us=g_get_real_time();
+   GTimeVal start=map_iono_virtual_time(p->virtual_us);
+   p->iter=gdk_pixbuf_animation_get_iter(p->animation,&start);
+   p->frame=0;
+   map_iono_playback_present(p);
+}
+static void map_iono_playback_free(gpointer data) {
+   MapIonoPlayback *p=data;
+   if(!p)return;
+   if(p->timer)g_source_remove(p->timer);
+   if(p->iter)g_object_unref(p->iter);
+   if(p->animation)g_object_unref(p->animation);
+   g_free(p);
+}
+static void map_iono_playback_click(GtkButton *button,gpointer user) {
+   MapIonoPlayback *p=user;
+   const char *action=g_object_get_data(G_OBJECT(button),"iono-action");
+   if(!p || !p->animation || !action)return;
+   if(!strcmp(action,"play")) {
+      if(p->playing)map_iono_playback_pause(p);
+      else {
+         p->playing=TRUE;
+         gtk_button_set_label(GTK_BUTTON(p->play),"Pause");
+         p->timer=g_timeout_add(1,map_iono_playback_tick,p);
+      }
+   } else if(!strcmp(action,"next")) {
+      map_iono_playback_pause(p);
+      map_iono_playback_step(p);
+   } else if(!strcmp(action,"restart")) {
+      map_iono_playback_restart(p);
+   } else if(!strcmp(action,"previous")) {
+      guint target=p->frame?p->frame-1:0;
+      map_iono_playback_restart(p);
+      /* Bounded rewind; no network IO, and no unbounded GTK blocking.
+       * GIFs that exceed 512 frames are navigable forward only from reset. */
+      for(guint i=0;i<target && i<512;i++)map_iono_playback_step(p);
+   }
+}
+static void map_iono_playback_install(GtkWidget *image,
+   GdkPixbufAnimation *animation) {
+   MapIonoPlayback *p=g_object_get_data(G_OBJECT(image),"iono-playback");
+   if(!p)return;
+   map_iono_playback_pause(p);
+   if(p->iter){g_object_unref(p->iter);p->iter=NULL;}
+   if(p->animation)g_object_unref(p->animation);
+   p->animation=g_object_ref(animation);
+   map_iono_playback_restart(p);
+}
+static void map_iono_playback_controls(GtkWidget *image,GtkWidget *layout) {
+   MapIonoPlayback *p=g_new0(MapIonoPlayback,1);
+   p->image=image;
+   GtkWidget *buttons=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,5);
+   p->label=gtk_label_new("GIRO movie not loaded");
+   gtk_label_set_xalign(GTK_LABEL(p->label),0.);
+   gtk_box_pack_start(GTK_BOX(layout),p->label,FALSE,FALSE,0);
+   const char *names[]={"Previous","Play","Next","Restart"};
+   const char *actions[]={"previous","play","next","restart"};
+   for(guint i=0;i<G_N_ELEMENTS(names);i++) {
+      GtkWidget *button=gtk_button_new_with_label(names[i]);
+      if(i==1)p->play=button;
+      g_object_set_data(G_OBJECT(button),"iono-action",(gpointer)actions[i]);
+      g_signal_connect(button,"clicked",G_CALLBACK(map_iono_playback_click),p);
+      gtk_box_pack_start(GTK_BOX(buttons),button,FALSE,FALSE,0);
+   }
+   gtk_box_pack_start(GTK_BOX(layout),buttons,FALSE,FALSE,0);
+   g_object_set_data_full(G_OBJECT(image),"iono-playback",p,
+                          map_iono_playback_free);
+}
+
 static void map_iono_movie_done(GObject *object,GAsyncResult *result,
                                  gpointer unused) {
    (void)object;(void)unused;
@@ -4338,7 +4466,7 @@ static void map_iono_movie_done(GObject *object,GAsyncResult *result,
          GdkPixbufAnimation *animation=
              gdk_pixbuf_animation_new_from_file(job->filename,&error);
          if(animation) {
-            gtk_image_set_from_animation(GTK_IMAGE(image),animation);
+            map_iono_playback_install(image,animation);
             g_object_unref(animation);
             gtk_label_set_text(GTK_LABEL(status),job->from_cache?
                "GIRO: cached 24-hour ionogram movie (may be stale)":
@@ -4462,6 +4590,7 @@ static void map_iono_station_details(const rr_iono_station *station) {
    GtkWidget *movie=gtk_image_new();
    gtk_container_add(GTK_CONTAINER(scroll),movie);
    gtk_box_pack_start(GTK_BOX(layout),scroll,TRUE,TRUE,2);
+   map_iono_playback_controls(movie,layout);
    g_object_set_data(G_OBJECT(movie),"iono-movie-status",movie_status);
    g_signal_connect(station_picker,"changed",
                     G_CALLBACK(map_iono_movie_select),movie);

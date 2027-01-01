@@ -179,3 +179,9 @@ A GIRO station picker now accompanies the movie viewer, so stations not
 matched by KC2G's naming convention can still be selected explicitly.
 The picker identifies each station by both name and authoritative URSI code.
 Changing station loads its own cached 24h movie on demand.
+
+The GIRO movie viewer now has native Play/Pause, Previous, Next and Restart
+controls. These step through real animated GIF frames; frames do NOT carry
+individually verified DIDBase record timestamps or full-resolution raw image
+references. We deliberately label them sequence indices and retain the DIDBase
+portal for date/time-specific source records.
