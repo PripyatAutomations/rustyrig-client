@@ -3610,14 +3610,16 @@ static void map_sgp4_track_phase(MapView *v,cairo_t *cr,
    const double dashes[]={8.,6.};
    if(upcoming)cairo_set_dash(cr,dashes,G_N_ELEMENTS(dashes),0.);
    /* Fine enough near polar turns; dynamically bounded for slow orbits. */
-   const double step=CLAMP((end_min-start_min)/240.,1.,3.);
+   const guint steps=(guint)ceil((end_min-start_min)/
+                                  CLAMP((end_min-start_min)/240.,1.,3.));
    for(int copy=-2;copy<=2;copy++) {
       gboolean started=FALSE;
       double last_x=0.;
       cairo_new_path(cr);
-      for(double minutes=start_min;minutes<end_min+step*.5;minutes+=step) {
+      for(guint i=0;i<=steps;i++) {
+         const double minutes=start_min+(end_min-start_min)*i/steps;
          double track_lat,track_lon,x,y;
-         if(!map_sgp4_position(sat,now+MIN(minutes,end_min)*60.,
+         if(!map_sgp4_position(sat,now+minutes*60.,
                               &track_lat,&track_lon,NULL)) {
             if(started){cairo_stroke(cr);cairo_new_path(cr);started=FALSE;}
             continue;
@@ -3655,10 +3657,12 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
    const double orbit_min=selected->mean_motion>0. ?
                           1440./selected->mean_motion : 0.;
    if(orbit_min>0. && orbit_min<360.) {
+      /* One orbit centered on the current position, then one next orbit.
+       * A ground track is not an observer-specific AOS/LOS pass. */
       map_sgp4_track_phase(v,cr,selected,now,w,h,
-                           -2.5*orbit_min,.5*orbit_min,FALSE);
+                           -.5*orbit_min,.5*orbit_min,FALSE);
       map_sgp4_track_phase(v,cr,selected,now,w,h,
-                           .5*orbit_min,3.5*orbit_min,TRUE);
+                           .5*orbit_min,1.5*orbit_min,TRUE);
    } else {
       map_sgp4_track_phase(v,cr,selected,now,w,h,-90.,90.,FALSE);
    }
@@ -3666,25 +3670,28 @@ static void map_sgp4_draw(MapView *v,cairo_t *cr,int w,int h) {
     * This is NOT a satellite RF coverage model or link budget. */
    const double r=acos(6371.0088/(6371.0088+alt));
    const double lat0=lat*M_PI/180.,lon0=lon*M_PI/180.;
-   gboolean started=FALSE;
-   double last_x=0.;
    cairo_set_source_rgba(cr,.99,.72,.28,.78);
    cairo_set_line_width(cr,MAX(1.,v->spot_line_width));
-   for(int i=0;i<=180;i++) {
-      double theta=2.*M_PI*i/180.;
-      double plat=asin(sin(lat0)*cos(r)+cos(lat0)*sin(r)*cos(theta));
-      double plon=lon0+atan2(sin(theta)*sin(r)*cos(lat0),
-                              cos(r)-sin(lat0)*sin(plat));
-      double x,y;
-      project(v,remainder(plon*180./M_PI,360.),plat*180./M_PI,w,h,&x,&y);
-      if(period>0.)x+=round((w*.5-x)/period)*period;
-      if(!started || fabs(x-last_x)>period*.5) {
-         if(started)cairo_stroke(cr);
-         cairo_new_path(cr);cairo_move_to(cr,x,y);started=TRUE;
-      } else cairo_line_to(cr,x,y);
-      last_x=x;
+   /* The horizon ring also owns its world wrapping. Unwrap consecutive
+    * points before painting copies so the seam does not split the ring. */
+   if(period>0.)for(int copy=-2;copy<=2;copy++) {
+      double last_x=0.;
+      cairo_new_path(cr);
+      for(int i=0;i<=180;i++) {
+         double theta=2.*M_PI*i/180.;
+         double plat=asin(sin(lat0)*cos(r)+cos(lat0)*sin(r)*cos(theta));
+         double plon=lon0+atan2(sin(theta)*sin(r)*cos(lat0),
+                                 cos(r)-sin(lat0)*sin(plat));
+         double x,y;
+         project(v,remainder(plon*180./M_PI,360.),plat*180./M_PI,w,h,&x,&y);
+         x+=round(((i?last_x:w*.5)-x)/period)*period;
+         last_x=x;
+         x+=copy*period;
+         if(!i)cairo_move_to(cr,x,y);
+         else cairo_line_to(cr,x,y);
+      }
+      cairo_stroke(cr);
    }
-   if(started)cairo_stroke(cr);
    /* User-selected catalog subset; never arbitrate by catalog order. */
    double observer_lat=0.,observer_lon=0.;
    const gboolean have_observer=!v->satellite_above_horizon ||
@@ -5765,7 +5772,6 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       }
    }
    if (v->active_layer == MAP_SDR) map_draw_receivers(v, cr, w, h);
-   if (v->active_layer == MAP_SATELLITES)map_sgp4_draw(v,cr,w,h);
    if (v->active_layer == MAP_AURORA) map_aurora_draw(v, cr, w, h);
    if (v->active_layer == MAP_DRAP) map_drap_draw(v, cr, w, h);
    if (v->active_layer == MAP_NWS_ALERTS) map_alerts_draw(v, cr, w, h);
@@ -7794,6 +7800,11 @@ static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
       cairo_push_group(cr);
       if (id == MAP_SAVED) {
          map_user_markers_draw(v, cr, w, h);
+      } else if (id == MAP_SATELLITES) {
+         /* Satellite tracks and horizon geometry wrap internally. Drawing
+          * them in every base-world tile duplicates paths and markers. */
+         v->render_offset_x=0.;
+         map_sgp4_draw(v,cr,w,h);
       } else {
          for (int offset = -1; offset <= 1; offset++) {
             double origin = (1. - v->zoom) * w / 2. + v->pan_x + offset * period;
