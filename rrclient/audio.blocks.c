@@ -4312,10 +4312,10 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
           * viewer can recover from a lower-rate-only connection. */
          for(unsigned lane=0;lane<2;lane++) {
             if(!(lane ? right : left))continue;
-            /* Multiple PCM producer threads can publish the native and
-             * compatibility clocks concurrently. A read-then-set could
-             * demote a newly promoted clock and repeatedly reset FFT history.
-             * Use CAS for transitions; only selected-rate packets reach FFT. */
+            /* PCM producers enter this function under the shared source
+             * epoch; separate producer threads cannot interleave here.
+             * Retain atomic selection alongside owner-side reset events;
+             * only selected-rate packets reach FFT. */
             gboolean eligible=FALSE;
             for(unsigned attempt=0;attempt<4;attempt++) {
                const gint selected=g_atomic_int_get(&u->af_auto_packet_rate[lane]);
