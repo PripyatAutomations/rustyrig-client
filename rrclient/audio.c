@@ -1412,6 +1412,8 @@ static volatile gint audio_primary_speaker_muted;
 static char *audio_graph_capture_inventory;
 static char *audio_graph_playback_inventory;
 static bool audio_graph_devices_loaded;
+static bool audio_graph_capture_selected;
+static bool audio_graph_playback_selected;
 static void audio_graph_devices_reload(void) {
    g_free(audio_graph_capture_inventory);
    g_free(audio_graph_playback_inventory);
@@ -1441,6 +1443,10 @@ static void audio_graph_devices_reload(void) {
    }
    audio_graph_capture_inventory = rr_audio_graph_devices_list(document, TRUE);
    audio_graph_playback_inventory = rr_audio_graph_devices_list(document, FALSE);
+   audio_graph_capture_selected = audio_graph_capture_inventory &&
+                                  *audio_graph_capture_inventory;
+   audio_graph_playback_selected = audio_graph_playback_inventory &&
+                                   *audio_graph_playback_inventory;
    g_free(document);
    audio_graph_devices_loaded = true;
 }
@@ -1450,12 +1456,9 @@ static const char *audio_graph_devices_list(bool capture) {
    return capture ? audio_graph_capture_inventory : audio_graph_playback_inventory;
 }
 static bool audio_graph_devices_selected(bool capture) {
-   GPtrArray *items = rr_audio_route_devices_collect(
-      capture ? audio_graph_devices_list(true) : NULL,
-      capture ? NULL : audio_graph_devices_list(false), NULL, NULL);
-   const bool selected = items && items->len;
-   if (items) g_ptr_array_unref(items);
-   return selected;
+   if (!audio_graph_devices_loaded)
+      audio_graph_devices_reload();
+   return capture ? audio_graph_capture_selected : audio_graph_playback_selected;
 }
 static const char *audio_graph_default_capture(void) {
    return audio_graph_devices_selected(true) ? NULL : "pulse:default";
