@@ -1436,11 +1436,8 @@ static bool audio_primary_playback_restore(void) {
       if (enabled && rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY, "1")) {
          rrclient_database_setting_set(HQ_PRIMARY_AUTO_KEY, "true");
          saved = g_strdup("1");
-         Log(LOG_INFO, "audio.routing", "Auto-plumb: HQ RX bus -> %s playback",
-             cfg_get("audio.playback-device") &&
-             *cfg_get("audio.playback-device") &&
-             strcmp(cfg_get("audio.playback-device"), "none") ?
-             "selected primary" : "Pulse/PipeWire default");
+         Log(LOG_INFO, "audio.routing",
+             "Auto-plumb: HQ RX bus -> Pulse/PipeWire default playback");
       }
       g_free(auto_plumb);
    }
@@ -3626,8 +3623,7 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    }
 
    if (failed && g_atomic_int_get(&hq_primary_connected) &&
-       cfg_get("audio.playback-device") &&
-       strcmp(cfg_get("audio.playback-device"), "none")) {
+       audio_primary_playback_enabled()) {
       fwdsp_processor_stop("local.dsp0.speaker.hq");
       if (audio_client_playback_start()) {
          if (!primary_playback_device.native_endpoint) {
@@ -11536,7 +11532,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       }
       result.applied = true;
       GPtrArray *choices = rr_audio_route_devices_collect(cfg_get("audio.capture-devices"), cfg_get("audio.playback-devices"), cfg_get("audio.capture-device"),
-                                                          cfg_get("audio.playback-device"));
+                                                          NULL);
       guint selected_total = choices ? choices->len : 0;
       guint primary_total = 0;
       if (choices) {
@@ -11552,16 +11548,17 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
                  "Audio choices applied: %u selected (%u primary, %u secondary); "
                  "speaker=%s (%s), microphone=%s (%s)",
                  selected_total, primary_total, extra_audio_count,
-                 cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
+                 audio_primary_playback_enabled() ? "Pulse/PipeWire default" :
+                    "explicit device blocks",
+                 !audio_primary_playback_enabled() ? "graph-owned endpoints" :
                  !speaker_wired ? "not connected in Routing" :
                  playback_ok ? "opened" : "FAILED to open",
                  cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)",
                  capture_ok ? "ready" : "idle/unavailable");
-      if (speaker_wired && !playback_ok)
+      if (audio_primary_playback_enabled() && speaker_wired && !playback_ok)
          Log(LOG_WARN, "audio.playback",
-             "Config audio Apply could not open selected speaker '%s' "
-             "with a live HQ cable. Inspect ALSA permissions and device status.",
-             cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)");
+             "Config audio Apply could not open Pulse/PipeWire default speaker "
+             "with a live HQ cable; inspect audio service and permissions");
       if (failed) {
          gsize length = strlen(result.status);
          g_snprintf(result.status + length, sizeof(result.status) - length, "; WARNING: %u saved card profile(s) could not be applied", failed);
@@ -12880,11 +12877,11 @@ bool audio_init(void) {
    }
    /* These are mixing buses, not an unconditional hardware route. Device
     * endpoints come from the complete selected capture/playback lists. */
-   Log(LOG_INFO, "audio", "Client PCM mixing buses ready: RX 16 kHz -> HQ %u Hz; TX 16 kHz. Primary playback uses the legacy HQ sink; additional devices use their saved graph routes.",
+   Log(LOG_INFO, "audio", "Client PCM mixing buses ready: RX 16 kHz -> HQ %u Hz; TX 16 kHz. Empty playback list uses Pulse/PipeWire default; each selected speaker uses its independent graph block.",
        rr_audio_engine_sample_rate(hq_engine));
    {
       GPtrArray *choices = rr_audio_route_devices_collect(cfg_get("audio.capture-devices"), cfg_get("audio.playback-devices"),
-                                                           cfg_get("audio.capture-device"), cfg_get("audio.playback-device"));
+                                                           cfg_get("audio.capture-device"), NULL);
       unsigned cap = 0, play = 0, primary = 0;
       if (choices) {
          for (guint i = 0; i < choices->len; ++i) {
