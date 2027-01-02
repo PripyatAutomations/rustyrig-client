@@ -30,6 +30,7 @@
 #include <rrclient/audio.route.model.h>
 #include <rrclient/audio.pulse-profiles.h>
 #include <rrclient/database.h>
+#include <rrclient/audio.graph-devices.h>
 #include <rrclient/rrclient.h>
 #include <glib.h>
 #include <stdint.h>
@@ -1404,7 +1405,6 @@ static unsigned rx_sink_channels = 2, rx_sink_left_channel = 0, rx_sink_right_ch
 static volatile gint audio_primary_speaker_muted;
 /* Independent HQ speaker fan-out: primary dsp0 and each secondary sink
  * have separate connection and gain state. */
-#include <rrclient/audio.graph-devices.h>
 #define HQ_PRIMARY_ROUTE_KEY "audio.graph.hq.primary-connected"
 #define HQ_PRIMARY_AUTO_KEY "audio.graph.auto-wire.primary-hq"
 /* Selected host endpoints are persisted with the graph, not duplicated in
