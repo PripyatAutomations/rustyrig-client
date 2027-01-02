@@ -445,7 +445,7 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
               !strcmp(device->backend, "wasapi") ? g_strdup_printf("wasapi:%s", device->name) : g_strdup(device->name);
    GtkWidget *list = capture ? scan->capture : scan->playback;
    const char *saved = capture ? scan->saved_capture : scan->saved_playback;
-   const char *selected = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
+   const char *selected = capture ? cfg_get("audio.capture-device") : NULL;
    char *label = rr_audio_device_short_label(device->description, device->name);
    /* Retain full descriptive text and device identity on hover. */
    client_audio_add(list, id, label, device->backend, saved, client_audio_same_device(id, selected));
@@ -521,15 +521,9 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
       client_audio_set_checked(ui->capture, "none");
    }
    if (!saved_play || !*saved_play) {
-      const char *previous = cfg_get("audio.playback-device");
-      if (previous && *previous && strcmp(previous, "default") && strcmp(previous, "none")) {
-         client_audio_set_checked(ui->playback, previous);
-      } else {
-         /* A discovered first ALSA output is not a saved selection.
-          * Otherwise the UI shows a checked device while the engine
-          * still uses its unavailable legacy "default" speaker. */
-         client_audio_set_checked(ui->playback, "none");
-      }
+      /* Empty playback selection means Pulse/PipeWire default, not
+       * disabled output and not a legacy singular device. */
+      client_audio_set_checked(ui->playback, "none");
    }
    const bool coreaudio = rr_audio_host_available("coreaudio");
    if (!pulse && !alsa && !wasapi && !coreaudio && !scan.has_input && !scan.has_output) {
@@ -620,14 +614,14 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    gchar *captures = client_audio_collect(ui->capture);
    gchar *playbacks = client_audio_collect(ui->playback);
    gchar **cap = g_strsplit(captures, ";", -1);
-   gchar **play = g_strsplit(playbacks, ";", -1);
    const char *primary_capture = cap[0] && *cap[0] ? cap[0] : "none";
-   /* An empty selection is a deliberate disconnected device choice, not
-    * permission to resurrect the legacy default Pulse/ALSA speaker. */
-   const char *primary_playback = play[0] && *play[0] ? play[0] : "none";
+   /* An empty playback list uses the Pulse/PipeWire default speaker.
+    * A nonempty list creates an independent block for every device. */
+   const char *primary_playback = "none";
    cfg_set_value("audio.capture-devices", captures);
    cfg_set_value("audio.playback-devices", playbacks);
    cfg_set_value("audio.capture-device", primary_capture);
+   /* Retire the singular playback setting: the list is authoritative. */
    cfg_set_value("audio.playback-device", primary_playback);
    /* Selecting host devices must not silently replace an explicitly
     * configured GStreamer/fwdsp pipeline. Explicit native URIs work
@@ -646,7 +640,6 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    gtk_label_set_text(GTK_LABEL(ui->status), "Applying selected audio endpoints…");
    audio_request_devices_apply();
    g_strfreev(cap);
-   g_strfreev(play);
    g_free(captures);
    g_free(playbacks);
 }
