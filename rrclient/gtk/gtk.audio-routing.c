@@ -13338,7 +13338,34 @@ static void routing_script_destinations(GtkWidget *menu, const char *id) {
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(entry), sub);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
 }
+static void routing_capture_enable(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *source = g_object_get_data(G_OBJECT(item),
+                                          "routing-capture-id");
+   if (source) {
+      audio_request_capture_enable(source);
+   }
+}
+
 static void routing_block_menu_items(GtkWidget *menu, const char *id) {
+   /* Failed capture blocks stay disabled until the operator chooses
+    * Enable. Never retry because a wire, inventory or window changed. */
+   if (g_str_has_prefix(id, "local.dsp") && strstr(id, ".mic.") &&
+       graph_snapshot) {
+      for (guint n = 0; n < graph_snapshot->node_count; n++) {
+         const rr_ag_view_node_t *node = &graph_snapshot->nodes[n];
+         if (strcmp(node->id, id) || node->health != RR_AG_FAILED) {
+            continue;
+         }
+         GtkWidget *enable = gtk_menu_item_new_with_label("Enable");
+         g_object_set_data_full(G_OBJECT(enable), "routing-capture-id",
+                                g_strdup(id), g_free);
+         g_signal_connect(enable, "activate",
+                          G_CALLBACK(routing_capture_enable), NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu), enable);
+         break;
+      }
+   }
    static const char *labels[] = {"Properties", "Auto Place", "Reset Saved Position"};
    for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
       if (i == 0 && g_str_has_prefix(id, "modem")) {
