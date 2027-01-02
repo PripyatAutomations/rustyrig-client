@@ -10818,6 +10818,7 @@ typedef struct {
    const rr_gtk_graph_edge_t *edges;
    const guint *indices;
    const routing_wire_owner_t *owners;
+   gboolean primary_hq_auto;
 } routing_wire_capture_t;
 static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) {
    const routing_wire_capture_t *capture = user;
@@ -10848,6 +10849,19 @@ static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) 
       return;
    }
    routing_painted_wire_add(wire, cr);
+   /* Only provenance-marked, automatically managed routes glow. A manual
+    * wire between the same blocks has no halo. Preserve the Cairo path
+    * for the shared renderer's normal cable stroke. */
+   if (capture->primary_hq_auto &&
+       wire->owner == ROUTING_WIRE_LINK &&
+       !strcmp(wire->source, "local.mix.rx.hq") &&
+       !strcmp(wire->destination, "local.dsp0.speaker.hq")) {
+      cairo_save(cr);
+      cairo_set_source_rgba(cr, .98, .25, .69, .24);
+      cairo_set_line_width(cr, 7.5);
+      cairo_stroke_preserve(cr);
+      cairo_restore(cr);
+   }
 }
 static void routing_capture_trunk_wire(guint index, cairo_t *cr, gpointer user) {
    const guint *indices = user;
@@ -11820,9 +11834,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       rr_gtk_graph_draw_shadow_layer(cr, all + g->node_count, shown, NULL, 0);
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
-   const routing_wire_capture_t capture = {g, edges, edge_indices, edge_owners};
+   char *primary_auto = rrclient_database_setting_get("audio.graph.auto-wire.primary-hq");
+   const routing_wire_capture_t capture = {
+      .graph = g, .edges = edges, .indices = edge_indices,
+      .owners = edge_owners,
+      .primary_hq_auto = primary_auto && !g_ascii_strcasecmp(primary_auto, "true")
+   };
    rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
                                        routing_capture_graph_wire, (gpointer)&capture);
+   g_free(primary_auto);
    routing_multiway_face_draw(cr);
    cairo_new_path(cr);
    /* Low-cost, view-only affordance. Exact socket/routing validation still
@@ -30455,7 +30475,8 @@ void gtk_audio_graph_present(void) {
       GtkWidget *autoplumb = gtk_check_button_new_with_label("Auto-plumb");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplumb), routing_auto_plumb());
       gtk_widget_set_tooltip_text(autoplumb,
-         "On first discovery, connect each room RX transport to the playback mixer for the devices in Config > Audio Devices. The cable is saved and never recreated after manual removal.");
+         "Automatically connect supported sources and selected playback devices. "
+         "Managed connections have a subtle pink glow. Explicitly removed cables stay disconnected.");
       g_signal_connect(autoplumb, "toggled", G_CALLBACK(routing_auto_plumb_changed), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), autoplumb, FALSE, FALSE, 0);
       GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
