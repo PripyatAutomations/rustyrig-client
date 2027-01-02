@@ -14976,15 +14976,19 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
           * block instead of displaying a misleading MISSING speaker. The
           * saved primary cable preference survives for a future return
           * to system-default mode. */
-         gboolean hidden_default_speaker = FALSE;
-         if (!strcmp(old_id, "local.dsp0.speaker.hq")) {
-            GPtrArray *playbacks = rr_audio_route_devices_collect(
-               NULL, cfg_get("audio.playback-devices"), NULL, NULL);
-            hidden_default_speaker = playbacks && playbacks->len > 0;
-            if (playbacks)
-               g_ptr_array_unref(playbacks);
+         gboolean retired_default_device = FALSE;
+         if (!strcmp(old_id, "local.dsp0.speaker.hq") ||
+             g_str_has_prefix(old_id, "local.dsp0.mic.")) {
+            const gboolean capture = g_str_has_prefix(old_id, "local.dsp0.mic.");
+            char *selection = rrclient_database_setting_get(capture ?
+               "audio.graph.devices.capture" : "audio.graph.devices.playback");
+            GPtrArray *devices = rr_audio_route_devices_collect(
+               capture ? selection : NULL, capture ? NULL : selection, NULL, NULL);
+            retired_default_device = devices && devices->len > 0;
+            if (devices) g_ptr_array_unref(devices);
+            g_free(selection);
          }
-         if (force_prune || retired_room_ptt || hidden_default_speaker ||
+         if (force_prune || retired_room_ptt || retired_default_device ||
              !strcmp(old_id, RRCLIENT_ROUTING_PTT_LOCAL) ||
              merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
             topology_changed = TRUE;
