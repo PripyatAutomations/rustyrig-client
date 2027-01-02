@@ -33,6 +33,7 @@
 #include <rrclient/audio.graph-devices.h>
 #include <rrclient/rrclient.h>
 #include <glib.h>
+#include <gio/gio.h>
 #include <stdint.h>
 #include <math.h>
 #include <stdbool.h>
@@ -9240,6 +9241,66 @@ static gboolean recording_graph_changed(const rr_audio_graph_snapshot_t *before,
    g_hash_table_destroy(b);
    return changed;
 }
+/* Query Pulse asynchronously: a graph snapshot must never wait for the
+ * desktop audio server or spawn a blocking CLI. The default's physical name
+ * is UI metadata, never a new DSP node or an extra audio connection. */
+static char pulse_default_sink[128];
+static char pulse_default_source[128];
+static gboolean pulse_defaults_pending;
+static gint64 pulse_defaults_next_us;
+static void audio_pulse_defaults_done(GObject *object, GAsyncResult *result,
+                                      gpointer userdata) {
+   (void)userdata;
+   char *stdout_text = NULL, *stderr_text = NULL;
+   GError *error = NULL;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &stdout_text, &stderr_text, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && stdout_text) {
+      gchar **lines = g_strsplit(stdout_text, "\n", -1);
+      for (guint i = 0; lines[i]; i++) {
+         const char *line = lines[i];
+         const char *name = NULL;
+         char *dest = NULL;
+         if (g_str_has_prefix(line, "Default Sink:")) {
+            name = line + strlen("Default Sink:");
+            dest = pulse_default_sink;
+         } else if (g_str_has_prefix(line, "Default Source:")) {
+            name = line + strlen("Default Source:");
+            dest = pulse_default_source;
+         }
+         if (dest && name) {
+            char *trimmed = g_strstrip(g_strdup(name));
+            g_strlcpy(dest, trimmed, 128);
+            g_free(trimmed);
+         }
+      }
+      g_strfreev(lines);
+   }
+   g_clear_error(&error);
+   g_free(stdout_text);
+   g_free(stderr_text);
+   pulse_defaults_pending = FALSE;
+}
+static void audio_pulse_defaults_refresh(void) {
+   if (pulse_defaults_pending ||
+       (audio_graph_devices_selected(true) && audio_graph_devices_selected(false)))
+      return;
+   const gint64 now = g_get_monotonic_time();
+   if (now < pulse_defaults_next_us)
+      return;
+   pulse_defaults_next_us = now + 3 * G_USEC_PER_SEC;
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                        G_SUBPROCESS_FLAGS_STDERR_PIPE,
+                                        &error, "pactl", "info", NULL);
+   if (child) {
+      pulse_defaults_pending = TRUE;
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+                                          audio_pulse_defaults_done, NULL);
+      g_object_unref(child);
+   }
+   g_clear_error(&error);
+}
 static void audio_graph_mark_incompatible_sdr_edges(rr_audio_graph_snapshot_t *graph);
 static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t count) {
    rr_audio_graph_t *graph = rr_audio_graph_new();
@@ -9247,6 +9308,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (!graph) {
       return;
    }
+   audio_pulse_defaults_refresh();
    rr_audio_graph_add_node(graph, "local.mix.tx.lq", RR_AG_MIXER);
    /* The common TX mixers remain useful, but encode/transport state now
     * lives under each room-owned room.audio.<UUID>.transport.{lq,hq}.
@@ -10757,7 +10819,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->read_only = FALSE; /* HQ output is a patch source for speaker destinations. */
          } else if (node->type == RR_AG_SINK) {
             if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
-               g_strlcpy(node->rig, "Pulse/PipeWire system-default speaker", sizeof(node->rig));
+               g_snprintf(node->rig, sizeof(node->rig),
+                  "Pulse/PipeWire default speaker%s%.80s",
+                  pulse_default_sink[0] ? ": " : "",
+                  pulse_default_sink);
             }
             for (unsigned device_slot = 0; device_slot < extra_audio_count; device_slot++) {
                const rr_client_audio_device_t *ep = &extra_audio[device_slot];
@@ -10915,8 +10980,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->downstream_rate_hz = node->rate_hz;
             node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
-            g_snprintf(node->rig, sizeof(node->rig), "Primary microphone HQ capture (%.48s, %u Hz)",
-                       audio_graph_default_capture() ? audio_graph_default_capture() : "", node->rate_hz);
+            g_snprintf(node->rig, sizeof(node->rig),
+               "Pulse default microphone%s%.65s (%u Hz)",
+               pulse_default_source[0] ? ": " : "",
+               pulse_default_source, node->rate_hz);
             continue;
          }
          if (g_str_has_prefix(node->id, "local.src.") && strcmp(node->id, "local.dsp0.mic.lq")) {
@@ -10932,8 +10999,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
             const char *rate = cfg_get("audio.capture-rate");
-            const char *primary = audio_graph_default_capture();
-            g_snprintf(node->rig, sizeof(node->rig), "Microphone 16 kHz output: %.48s (%s capture)", primary && *primary ? primary : "none",
+            g_snprintf(node->rig, sizeof(node->rig), "Pulse default mic 16 kHz: %.48s (%s capture)",
+                       pulse_default_source[0] ? pulse_default_source : "system default",
                        !rate || !strcmp(rate, "auto") ? "48 kHz"
                        : !strcmp(rate, "44100")       ? "44.1 kHz"
                        : !strcmp(rate, "48000")       ? "48 kHz"
