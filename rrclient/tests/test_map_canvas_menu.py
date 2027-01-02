@@ -39,4 +39,9 @@ assert "map_great_circle_stroke(" in s
 assert 'rr_gtk_graph_photo_button_new_named(' in s
 assert 'GTK_ORIENTATION_HORIZONTAL,15,200,5' in s
 assert 'GTK_ORIENTATION_HORIZONTAL,.25,16.,.25' in s
+assert 'gtk_menu_item_new_with_label("Spatial Query…")' in actions
+assert 'gtk_button_new_with_label("Spatial Query")' in s
+assert 'rr_map_query_spots(&v->store' in actions
+assert 'if(clicked)*query_location=*clicked;' in actions
+assert 'v->manual_pan=TRUE;' in actions
 print("PASS: map context menu priority, actions, photo and controls")

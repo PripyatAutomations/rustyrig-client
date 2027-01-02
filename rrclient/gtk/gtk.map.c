@@ -9961,6 +9961,145 @@ static void map_canvas_menu_add_item(GtkWidget *menu,const char *label,
       g_signal_connect(item,"activate",G_CALLBACK(map_canvas_menu_toolbar_action),button);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
 }
+/* The first GIS tool reads the durable history, independently of which
+ * observation layers are visible. No query changes database records. */
+static GtkWidget *map_query_spin(GtkGrid *grid,int row,const char *label,
+                                 double min,double max,double step,double value,
+                                 unsigned digits) {
+   GtkWidget *caption=gtk_label_new(label);
+   gtk_widget_set_halign(caption,GTK_ALIGN_START);
+   gtk_grid_attach(grid,caption,0,row,1,1);
+   GtkWidget *spin=gtk_spin_button_new_with_range(min,max,step);
+   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(spin),digits);
+   gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin),value);
+   gtk_grid_attach(grid,spin,1,row,1,1);
+   return spin;
+}
+static gboolean map_query_idle(gpointer user) {
+   const MapPlaceMarkerLocation *where=user;
+   MapView *v=&map_view;
+   if(!v->page || !v->canvas)return G_SOURCE_REMOVE;
+   double lat=0.,lon=0.;
+   if(where && where->has_location) {lat=where->lat;lon=where->lon;}
+   else if(v->center_pending) {lat=v->center_lat;lon=v->center_lon;}
+   else {
+      const int w=gtk_widget_get_allocated_width(v->canvas);
+      const int h=gtk_widget_get_allocated_height(v->canvas);
+      if(w>0 && h>0)map_measure_pixel_to_geo(v,w/2.,h/2.,w,h,&lat,&lon);
+   }
+   GtkWidget *top=gtk_widget_get_toplevel(v->page);
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Spatial Query — Reception History",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close",GTK_RESPONSE_CLOSE,"_Query",GTK_RESPONSE_APPLY,
+      "_Center on result",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog),800,480);
+   GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *fields=gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(fields),4);
+   gtk_grid_set_column_spacing(GTK_GRID(fields),10);
+   gtk_container_set_border_width(GTK_CONTAINER(fields),8);
+   GtkWidget *latitude=map_query_spin(GTK_GRID(fields),0,"Latitude",-90.,90.,.1,lat,5);
+   GtkWidget *longitude=map_query_spin(GTK_GRID(fields),1,"Longitude",-180.,180.,.1,lon,5);
+   GtkWidget *radius=map_query_spin(GTK_GRID(fields),2,"Radius (km)",0.1,20020.,10.,500.,1);
+   GtkWidget *minutes=map_query_spin(GTK_GRID(fields),3,"Last (minutes)",1.,129600.,1.,60.,0);
+   GtkWidget *mode=gtk_entry_new(),*call=gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(mode),32);
+   gtk_entry_set_max_length(GTK_ENTRY(call),32);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(mode),"All modes");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(call),"All callsigns");
+   gtk_grid_attach(GTK_GRID(fields),gtk_label_new("Mode"),2,0,1,1);
+   gtk_grid_attach(GTK_GRID(fields),mode,3,0,1,1);
+   gtk_grid_attach(GTK_GRID(fields),gtk_label_new("Callsign prefix"),2,1,1,1);
+   gtk_grid_attach(GTK_GRID(fields),call,3,1,1,1);
+   GtkWidget *cq=gtk_check_button_new_with_label("CQ only");
+   gtk_grid_attach(GTK_GRID(fields),cq,2,2,2,1);
+   gtk_box_pack_start(GTK_BOX(body),fields,FALSE,FALSE,0);
+   GtkWidget *status=gtk_label_new("Query stored locations; Maidenhead locations are cell-center estimates.");
+   gtk_label_set_xalign(GTK_LABEL(status),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(status),TRUE);
+   gtk_box_pack_start(GTK_BOX(body),status,FALSE,FALSE,4);
+   GtkListStore *list=gtk_list_store_new(8,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,
+      G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_DOUBLE,G_TYPE_DOUBLE);
+   GtkWidget *view=gtk_tree_view_new_with_model(GTK_TREE_MODEL(list));
+   const char *titles[]={"UTC time","Callsign","Mode","Grid","Distance (km)","SNR (dB)"};
+   for(unsigned col=0;col<G_N_ELEMENTS(titles);col++) {
+      GtkCellRenderer *cell=gtk_cell_renderer_text_new();
+      GtkTreeViewColumn *column=gtk_tree_view_column_new_with_attributes(titles[col],cell,"text",col,NULL);
+      gtk_tree_view_column_set_resizable(column,TRUE);
+      gtk_tree_view_append_column(GTK_TREE_VIEW(view),column);
+   }
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_container_add(GTK_CONTAINER(scroll),view);
+   gtk_box_pack_start(GTK_BOX(body),scroll,TRUE,TRUE,4);
+   gtk_widget_show_all(dialog);
+   for(;;) {
+      const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
+      if(response==GTK_RESPONSE_ACCEPT) {
+         GtkTreeIter selected;
+         if(gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(view)),NULL,&selected)) {
+            gtk_tree_model_get(GTK_TREE_MODEL(list),&selected,6,&v->center_lat,7,&v->center_lon,-1);
+            v->center_pending=TRUE;
+            v->manual_pan=TRUE;
+            if(v->follow_rig && v->follow_button)
+               gtk_button_set_label(GTK_BUTTON(v->follow_button),"Resume");
+            gtk_widget_queue_draw(v->canvas);
+            break;
+         }
+         gtk_label_set_text(GTK_LABEL(status),"Select a result first.");
+         continue;
+      }
+      if(response!=GTK_RESPONSE_APPLY)break;
+      const int64_t now=(int64_t)time(NULL);
+      rr_map_spot_query_t query={
+         .lat=gtk_spin_button_get_value(GTK_SPIN_BUTTON(latitude)),
+         .lon=gtk_spin_button_get_value(GTK_SPIN_BUTTON(longitude)),
+         .radius_km=gtk_spin_button_get_value(GTK_SPIN_BUTTON(radius)),
+         .since=MAX((int64_t)0,now-60*(int64_t)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(minutes))),
+         .until=now,.mode=gtk_entry_get_text(GTK_ENTRY(mode)),
+         .callsign_prefix=gtk_entry_get_text(GTK_ENTRY(call)),
+         .cq_only=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cq))};
+      rr_map_spot_result_t *rows=g_new0(rr_map_spot_result_t,RR_MAP_QUERY_MAX_RESULTS);
+      size_t count=0;
+      rr_map_query_status_t result=rr_map_query_spots(&v->store,&query,rows,RR_MAP_QUERY_MAX_RESULTS,&count);
+      gtk_list_store_clear(list);
+      for(size_t i=0;i<count;i++) {
+         rr_map_spot_result_t *r=&rows[i];
+         GDateTime *when=g_date_time_new_from_unix_utc(r->received_at);
+         gchar *stamp=when?g_date_time_format(when,"%Y-%m-%d %H:%M:%S"):g_strdup("Unknown");
+         if(when)g_date_time_unref(when);
+         char distance[32],snr[32];
+         g_snprintf(distance,sizeof(distance),"%.1f",r->distance_km);
+         if(r->snr_known)g_snprintf(snr,sizeof(snr),"%.1f",r->snr);
+         else g_strlcpy(snr,"—",sizeof(snr));
+         GtkTreeIter iter;
+         gtk_list_store_append(list,&iter);
+         gtk_list_store_set(list,&iter,0,stamp,1,r->callsign,2,r->mode,
+            3,r->grid,4,distance,5,snr,6,r->lat,7,r->lon,-1);
+         g_free(stamp);
+      }
+      g_free(rows);
+      gchar *summary=result==RR_MAP_QUERY_ERROR?g_strdup("Query failed: reception history unavailable or invalid filter."):
+         g_strdup_printf("%zu observations%s. Grid positions are estimates.",
+            count,result==RR_MAP_QUERY_TRUNCATED?" (limited; narrow the search)":"");
+      gtk_label_set_text(GTK_LABEL(status),summary);
+      g_free(summary);
+   }
+   gtk_widget_destroy(dialog);
+   g_object_unref(list);
+   return G_SOURCE_REMOVE;
+}
+static void map_query_activate(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   MapPlaceMarkerLocation *snapshot=g_new0(MapPlaceMarkerLocation,1);
+   const MapPlaceMarkerLocation *clicked=g_object_get_data(G_OBJECT(item),"map-query-location");
+   if(clicked)*snapshot=*clicked;
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,map_query_idle,snapshot,g_free);
+}
+static void map_query_button_clicked(GtkButton *button,gpointer unused) {
+   (void)button;(void)unused;
+   g_idle_add(map_query_idle,NULL);
+}
 static void map_canvas_menu_add_actions(GtkWidget *menu,GtkWidget *canvas) {
    GtkWidget *place=gtk_menu_item_new_with_label("Place Marker…");
    MapPlaceMarkerLocation *location=g_new0(MapPlaceMarkerLocation,1);
@@ -9974,6 +10113,12 @@ static void map_canvas_menu_add_actions(GtkWidget *menu,GtkWidget *canvas) {
    g_signal_connect(place,"activate",
                     G_CALLBACK(map_place_marker_activate),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),place);
+   GtkWidget *query=gtk_menu_item_new_with_label("Spatial Query…");
+   MapPlaceMarkerLocation *query_location=g_new0(MapPlaceMarkerLocation,1);
+   if(clicked)*query_location=*clicked;
+   g_object_set_data_full(G_OBJECT(query),"map-query-location",query_location,g_free);
+   g_signal_connect(query,"activate",G_CALLBACK(map_query_activate),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),query);
    GtkWidget *layers=g_object_get_data(G_OBJECT(canvas),"map-layers-button");
    GtkWidget *settings=g_object_get_data(G_OBJECT(canvas),"map-settings-button");
    GtkWidget *sidebar=g_object_get_data(G_OBJECT(canvas),"map-decodes-button");
@@ -13419,6 +13564,10 @@ void rr_gtk_map_show(void) {
    g_signal_connect(lookup,"clicked",
                     G_CALLBACK(map_place_marker_button_clicked),NULL);
    gtk_box_pack_start(GTK_BOX(options), lookup, FALSE, FALSE, 1);
+   GtkWidget *query=gtk_button_new_with_label("Spatial Query");
+   gtk_widget_set_tooltip_text(query,"Search reception history by geographic radius, time and attributes");
+   g_signal_connect(query,"clicked",G_CALLBACK(map_query_button_clicked),NULL);
+   gtk_box_pack_start(GTK_BOX(options),query,FALSE,FALSE,1);
    GtkWidget *history = gtk_button_new_with_label("Spots DB");
    gtk_widget_set_tooltip_text(history, "Configure persistent spots.sqlite3 retention, size, and recent decode history");
    g_signal_connect(history, "clicked", G_CALLBACK(map_history_clicked), NULL);
