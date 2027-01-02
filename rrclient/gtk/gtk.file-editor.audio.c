@@ -495,7 +495,7 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_add(ui->capture, "src.pink", "Pink noise (src.pink)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", "synthetic", saved_cap, FALSE);
-   client_audio_add(ui->playback, "none", "None (no speaker opened)", "none", saved_play, FALSE);
+   client_audio_add(ui->playback, "none", "System default (PulseAudio/PipeWire; pavucontrol)", "none", saved_play, FALSE);
    const bool pulse = rr_audio_host_available("pulse");
    const bool alsa = rr_audio_host_available("alsa");
    const bool wasapi = rr_audio_host_available("wasapi");
