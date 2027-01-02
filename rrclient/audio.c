@@ -9579,6 +9579,7 @@ static void audio_pulse_defaults_refresh(void) {
    g_clear_error(&error);
 }
 static void audio_graph_mark_incompatible_sdr_edges(rr_audio_graph_snapshot_t *graph);
+static void audio_graph_mark_waiting(rr_audio_graph_snapshot_t *graph);
 static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t count) {
    rr_audio_graph_t *graph = rr_audio_graph_new();
 
@@ -11047,6 +11048,19 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   node->channels = 1;
                   node->sample_format = RR_PCM_S16LE;
                   node->read_only = TRUE;
+                  /* The RX face also owns the modem's TX sockets visually.
+                   * Publish the exact worker-delivery counters even at zero. */
+                  node->pcm_direct = TRUE;
+                  node->pcm_telemetry_valid = TRUE;
+                  node->pcm_input_frames_known = !tx;
+                  node->pcm_input_frames = modems[m].pcm_rx_frames;
+                  node->pcm_output_frames_known = tx || modems[m].tx_enabled;
+                  node->pcm_output_frames = modems[m].pcm_tx_frames;
+                  node->dropped_frames = tx ? modems[m].pcm_tx_dropped :
+                     modems[m].pcm_rx_dropped + modems[m].pcm_tx_dropped;
+                  node->pcm_waiting = !tx && !modems[m].tx_running &&
+                     (!modems[m].pcm_last_rx_us ||
+                      g_get_monotonic_time() - modems[m].pcm_last_rx_us >= 2 * G_USEC_PER_SEC);
                   break;
                }
             }
@@ -11533,6 +11547,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
       *recording_last_graph = *snapshot;
       audio_graph_mark_incompatible_sdr_edges(snapshot);
+      audio_graph_mark_waiting(snapshot);
       rr_event_message_t event = {.name = RRCLIENT_AUDIO_GRAPH_RESULT, .payload = snapshot, .length = sizeof(*snapshot)};
       event_emit_message(&event);
    }
@@ -11584,6 +11599,63 @@ static void audio_graph_mark_incompatible_sdr_edges(rr_audio_graph_snapshot_t *g
          }
       }
       if(!changed) break;
+   }
+}
+
+/* Waiting is a presentation-only observation. A healthy switch branch
+ * remains wired and ready, but only the selected outlet receives PCM.
+ * Propagate through ordinary pass-through DSP/sinks, not clocked mixers
+ * or independent generators. A live alternative input prevents waiting. */
+static void audio_graph_mark_waiting(rr_audio_graph_snapshot_t *graph) {
+   if (!graph) return;
+   for (guint i = 0; i < graph->node_count; i++) {
+      rr_ag_view_node_t *node = &graph->nodes[i];
+      unsigned slot = 0, outlet = 0;
+      char extra;
+      if (node->health != RR_AG_HEALTHY) continue;
+      const bool lane = sscanf(node->id, "proc.utility.%u.N%u%c",
+                               &slot, &outlet, &extra) == 2;
+      if (!lane && sscanf(node->id, "proc.utility.%u%c", &slot, &extra) != 1)
+         continue;
+      rr_audio_utility_info_t state = {0};
+      if (!rr_audio_utility_get(slot, &state) ||
+          (lane ? state.kind != 'Z' : state.kind != 'J')) continue;
+      const unsigned max = lane ? RR_AUDIO_SWITCH_OUTPUT_MAX : RR_AUDIO_SWITCH_INPUT_MAX;
+      double value = state.value;
+      if (state.control[0]) {
+         double cv = 0.;
+         value = audio_numeric_source_value(state.control, &cv) && isfinite(cv) ?
+            CLAMP(cv, 0., 10.) * max / 10. : 0.;
+      }
+      const unsigned selected = isfinite(value) ? (unsigned)round(CLAMP(value, 0., (double)max)) : 0;
+      node->pcm_waiting = state.muted_pcm || (lane ? selected != outlet : selected == 0);
+   }
+   /* Fixed point over snapshot edges. Only actual PCM cables participate;
+    * a numeric selector/control link is not an alternate audio input. */
+   for (guint pass = 0; pass < graph->node_count; pass++) {
+      gboolean changed = FALSE;
+      gboolean gated[RR_AUDIO_GRAPH_MAX_NODES] = {FALSE};
+      gboolean live[RR_AUDIO_GRAPH_MAX_NODES] = {FALSE};
+      for (guint e = 0; e < graph->link_count; e++) {
+         const rr_ag_view_link_t *wire = &graph->links[e];
+         if (wire->src >= graph->node_count || wire->dst >= graph->node_count ||
+             wire->inactive || (wire->kind != RR_AG_NORMAL && wire->kind != RR_AG_BYPASS))
+            continue;
+         const rr_ag_view_node_t *src = &graph->nodes[wire->src];
+         if (src->health != RR_AG_HEALTHY) continue;
+         if (src->pcm_waiting) gated[wire->dst] = TRUE;
+         else live[wire->dst] = TRUE;
+      }
+      for (guint i = 0; i < graph->node_count; i++) {
+         rr_ag_view_node_t *node = &graph->nodes[i];
+         if (!node->pcm_waiting && node->health == RR_AG_HEALTHY &&
+             (node->type == RR_AG_PROCESSOR || node->type == RR_AG_SINK) &&
+             gated[i] && !live[i]) {
+            node->pcm_waiting = TRUE;
+            changed = TRUE;
+         }
+      }
+      if (!changed) break;
    }
 }
 

@@ -11410,6 +11410,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             nodes[i].pcm_stats=TRUE;
       nodes[i].pcm_stats_known=n->pcm_telemetry_valid && !ui_sound_source;
+      nodes[i].pcm_direct=n->pcm_direct;
+      if (n->pcm_waiting && n->health == RR_AG_HEALTHY && !nodes[i].stale &&
+          !nodes[i].failed && !nodes[i].deleted && nodes[i].health_icon != 4)
+         nodes[i].health_icon=5;
       nodes[i].pcm_input_frames_known=n->pcm_input_frames_known && !ui_sound_source;
       nodes[i].pcm_output_frames_known=n->pcm_output_frames_known && !ui_sound_source;
       nodes[i].pcm_input_frames=n->pcm_input_frames;
@@ -21490,13 +21494,17 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       routing_rate_label(n->rate_hz, from, sizeof(from));
       routing_rate_label(n->downstream_rate_hz, to, sizeof(to));
       const char *format = n->sample_format == RR_PCM_F32LE ? "F32LE" : n->sample_format == RR_PCM_S16LE ? "S16LE" : "unknown";
-      const char *type = g_str_has_prefix(n->id, "modem") ? "Modem port (TX/PTT authorization not implemented)"
+      const char *type = g_str_has_prefix(n->id, "modem") ? "Modem worker PCM port"
                          : n->type == RR_AG_SOURCE        ? "Source"
                          : n->type == RR_AG_SINK          ? "Playback sink"
                          : n->type == RR_AG_MIXER         ? "Mix bus"
                                                           : "Processor";
       gchar *pcm_status;
-      if (!n->pcm_telemetry_valid)
+      if (n->pcm_direct)
+         pcm_status = g_strdup_printf("%s\nDirect worker PCM (no mixer queue)\nWorker drops: %" G_GUINT64_FORMAT " frames",
+                                      n->pcm_waiting ? "WAITING — worker ready, no active PCM input" : "Worker PCM delivery",
+                                      n->dropped_frames);
+      else if (!n->pcm_telemetry_valid)
          pcm_status = g_strdup("Mixer queue: not measured\nQueue low/high: not measured\nDropped: --\nStarvation/rebuffers: --");
       else if (!n->queue_range_valid)
          pcm_status = g_strdup_printf("Mixer queue: %u ms\nQueue low/high: not measured yet\nDropped: %"
@@ -29843,7 +29851,7 @@ static const char *routing_splice_state(guint i) {
    const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
    if (graph_missing_since[i]) return "missing runtime";
    switch (n->health) {
-      case RR_AG_HEALTHY: return "healthy";
+      case RR_AG_HEALTHY: return n->pcm_waiting ? "waiting" : "healthy";
       case RR_AG_STOPPED: return "inactive";
       case RR_AG_STARTING: return "starting";
       case RR_AG_FAILED: return "failed";
@@ -29898,7 +29906,11 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
                n->sample_format == RR_PCM_S16LE ? "S16LE" : "unknown",
                n->rate_requested ? "; requested rate" : "",
                n->resampling ? "; resampling" : "");
-            if (n->pcm_telemetry_valid) {
+            if (n->pcm_direct) {
+               g_string_append_printf(out, "  direct worker PCM: input=%" G_GUINT64_FORMAT
+                  "; output=%" G_GUINT64_FORMAT "; dropped=%" G_GUINT64_FORMAT "\n",
+                  n->pcm_input_frames, n->pcm_output_frames, n->dropped_frames);
+            } else if (n->pcm_telemetry_valid) {
                g_string_append_printf(out, "  queue: %u ms; dropped=%" G_GUINT64_FORMAT
                   "; starvation=%" G_GUINT64_FORMAT "\n",
                   n->queued_ms, n->dropped_frames, n->starvation_events);

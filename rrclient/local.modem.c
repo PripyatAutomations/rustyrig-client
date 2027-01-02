@@ -106,6 +106,8 @@ typedef struct {
    rr_pcm_resampler_t *rx_resampler;
    unsigned rx_resampler_source_rate;
    guint64 drops, received, pcm_frames_delivered;
+   guint64 pcm_rx_dropped, pcm_tx_frames, pcm_tx_dropped;
+   gint64 pcm_last_rx_us;
    char text[RR_LOCAL_MODEM_TEXT];
    size_t text_len;
    char line[RR_LOCAL_MODEM_TEXT];
@@ -1350,8 +1352,16 @@ static gboolean poll_decoders(gpointer unused) {
                           audio_modem_tx_allowed(ptt);
             rr_modem_link_authority_t auth=modem_tx_authority(d,radio_ok,radio_ok);
             if (live && n % (ssize_t)sizeof(int16_t)==0 &&
-                rr_modem_link_pcm_tx_ok(&auth))
-               audio_modem_tx_pcm(i + 1, ptt, samples, (size_t)n / sizeof(int16_t));
+                rr_modem_link_pcm_tx_ok(&auth)) {
+               const size_t frames = (size_t)n / sizeof(int16_t);
+               const bool sent = audio_modem_tx_pcm(i + 1, ptt, samples, frames);
+               g_mutex_lock(&decoder_lock);
+               if (sent)
+                  d->pcm_tx_frames += frames;
+               else
+                  d->pcm_tx_dropped += frames;
+               g_mutex_unlock(&decoder_lock);
+            }
          }
       }
       gint64 slot_us = g_get_monotonic_time() - slot_started;
@@ -1409,6 +1419,12 @@ size_t rr_local_modem_routes(rr_local_modem_route_t *routes, size_t capacity) {
       routes[count].slot = i + 1;
       routes[count].input_rate_hz = d->input_rate_hz;
       routes[count].tx_enabled = d->tx_enabled;
+      routes[count].tx_running = d->ptt_owned && d->tx_running;
+      routes[count].pcm_rx_frames = d->pcm_frames_delivered;
+      routes[count].pcm_rx_dropped = d->pcm_rx_dropped;
+      routes[count].pcm_tx_frames = d->pcm_tx_frames;
+      routes[count].pcm_tx_dropped = d->pcm_tx_dropped;
+      routes[count].pcm_last_rx_us = d->pcm_last_rx_us;
       g_strlcpy(routes[count].source, d->source, sizeof(routes[count].source));
       g_strlcpy(routes[count].engine, d->engine, sizeof(routes[count].engine));
       g_strlcpy(routes[count].tx_target, d->tx_target, sizeof(routes[count].tx_target));
@@ -1419,6 +1435,24 @@ size_t rr_local_modem_routes(rr_local_modem_route_t *routes, size_t capacity) {
    g_mutex_unlock(&decoder_lock);
 
    return count;
+}
+
+/* Count complete PCM frames accepted at the nonblocking worker boundary.
+ * Deliberately gated input never reaches this function and is not a drop.
+ * Socket/pipe acceptance does not imply that the decoder consumed a frame. */
+static void modem_pcm_deliver(decoder_t *d, unsigned slot,
+                              const int16_t *pcm, size_t frames) {
+   const size_t bytes = frames * sizeof(*pcm);
+   const ssize_t written = modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes);
+   const size_t accepted = written > 0 ? MIN(frames, (size_t)written / sizeof(*pcm)) : 0;
+   d->pcm_frames_delivered += accepted;
+   d->pcm_rx_dropped += frames - accepted;
+   if (written != (ssize_t)bytes) d->drops++;
+   if (accepted) {
+      char id[64];
+      g_snprintf(id, sizeof(id), "modem%u.rx", slot);
+      rr_audio_graph_pcm_account(id, FALSE, accepted);
+   }
 }
 
 /* The modem worker contract is mono S16. Convert at its input boundary
@@ -1433,16 +1467,9 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
       decoder_t *d = &decoders[i];
       if (!d->active || d->worker.rx_pcm_fd < 0 || strcmp(d->source, source))
          continue;
+      d->pcm_last_rx_us = g_get_monotonic_time();
       if (d->input_rate_hz == rate_hz) {
-         const size_t bytes = frames * sizeof(*pcm);
-         if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes) != (ssize_t)bytes) {
-            d->drops++;
-         } else {
-            char id[64];
-            g_snprintf(id, sizeof(id), "modem%u.rx", i + 1);
-            rr_audio_graph_pcm_account(id, FALSE, frames);
-            d->pcm_frames_delivered += frames;
-         }
+         modem_pcm_deliver(d, i + 1, pcm, frames);
          continue;
       }
       /* Capture adaptation is owned by the modem, regardless of whether
@@ -1478,17 +1505,8 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
       int16_t mono[2048];
       for (size_t k = 0; k < converted; k++)
          mono[k] = output[2 * k];
-      const size_t bytes = converted * sizeof(int16_t);
-      if (bytes) {
-         if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, mono, bytes) != (ssize_t)bytes) {
-            d->drops++;
-         } else {
-            char id[64];
-            g_snprintf(id, sizeof(id), "modem%u.rx", i + 1);
-            rr_audio_graph_pcm_account(id, FALSE, converted);
-            d->pcm_frames_delivered += converted;
-         }
-      }
+      if (converted)
+         modem_pcm_deliver(d, i + 1, mono, converted);
    }
    g_mutex_unlock(&decoder_lock);
 }
@@ -2010,6 +2028,9 @@ static bool start_one(const rr_local_modem_request_t *req) {
    d->pending_text[0] = 0;
    d->ptt_deadline_us = d->release_at_us = d->tx_started_us = 0;
    d->drops = d->received = 0;
+   d->pcm_frames_delivered = d->pcm_rx_dropped = 0;
+   d->pcm_tx_frames = d->pcm_tx_dropped = 0;
+   d->pcm_last_rx_us = 0;
    apply_ft8_offset(d);
    g_mutex_unlock(&decoder_lock);
    g_snprintf(last_status, sizeof(last_status), "Decoder %u started: %s / %s (%s)", index + 1, engine, req->source,
@@ -2560,6 +2581,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
              * active worker. */
             if (d->engine[0]) {
                if (d->active && strcmp(d->source, req->source)) {
+                  d->pcm_last_rx_us = 0;
                   rr_pcm_resampler_free(d->rx_resampler);
                   d->rx_resampler = NULL;
                   d->rx_resampler_source_rate = 0;

@@ -110,7 +110,9 @@ typedef struct {
 typedef struct {
    unsigned slot;
    unsigned input_rate_hz; /* Actual worker PCM clock, not the speaker mix rate. */
-   bool tx_enabled;
+   bool tx_enabled, tx_running;
+   guint64 pcm_rx_frames, pcm_rx_dropped, pcm_tx_frames, pcm_tx_dropped;
+   gint64 pcm_last_rx_us;
    char source[64], engine[16];
    char tx_target[64], ptt_target[64]; /* Planned rig routes, not TX grants. */
 } rr_local_modem_route_t;
