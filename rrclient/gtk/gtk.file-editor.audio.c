@@ -6,6 +6,7 @@
 #include "gtk.floating-panel.h"
 #include <rrclient/gtk.status-log.h>
 #include <rrclient/audio.h>
+#include <rrclient/audio.graph-devices.h>
 #include <rrclient/database.h>
 #include <rrclient/config.layers.h>
 #include <librustyrig/audio.route.model.h>
@@ -487,9 +488,10 @@ static void client_audio_keep_missing(GtkWidget *list, const char *saved) {
 /* Config edits the same persistent graph device inventory used by
  * routing; the old singular/plural config keys are no longer written. */
 static char *client_audio_graph_inventory(gboolean capture) {
-   char *selection = rrclient_database_setting_get(
-      capture ? "audio.graph.devices.capture" : "audio.graph.devices.playback");
-   return selection ? selection : g_strdup("");
+   char *document = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+   char *selection = rr_audio_graph_devices_list(document, capture);
+   g_free(document);
+   return selection;
 }
 static void client_audio_setup_render(client_audio_setup_t *ui) {
    ui->rendering = TRUE;
@@ -632,14 +634,17 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
       captures[0] = 0;
    if (!strcmp(playbacks, "none"))
       playbacks[0] = 0;
-   if (!rrclient_database_setting_set("audio.graph.devices.capture", captures) ||
-       !rrclient_database_setting_set("audio.graph.devices.playback", playbacks)) {
+   char *document = rr_audio_graph_devices_document(captures, playbacks);
+   if (!document || !rrclient_database_setting_set(
+          RR_AUDIO_GRAPH_DEVICES_KEY, document)) {
       gtk_label_set_text(GTK_LABEL(ui->status),
                          "Could not save the graph audio-device inventory.");
+      g_free(document);
       g_free(captures);
       g_free(playbacks);
       return;
    }
+   g_free(document);
    /* Selecting host devices must not silently replace an explicitly
     * configured GStreamer/fwdsp pipeline. Explicit native URIs work
     * independently of the global legacy pipeline preference. */
