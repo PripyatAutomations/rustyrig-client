@@ -170,10 +170,28 @@ static void client_audio_choice_changed(GtkToggleButton *button, gpointer userda
       }
    }
    g_list_free(mode_rows);
+   const char *selected = g_object_get_data(G_OBJECT(button), "pa-name");
    if (!gtk_toggle_button_get_active(button)) {
+      /* System Managed is the fallback, never a user-disable toggle.
+       * Unchecking the last explicit device also restores that mode. */
+      gboolean any = FALSE;
+      GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
+      GtkWidget *system = NULL;
+      for (GList *it = rows; it; it = it->next) {
+         GtkWidget *other = client_audio_row_check(GTK_WIDGET(it->data));
+         const char *name = g_object_get_data(G_OBJECT(other), "pa-name");
+         if (!g_strcmp0(name, "none")) {
+            system = other;
+         } else if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(other))) {
+            any = TRUE;
+         }
+      }
+      g_list_free(rows);
+      if (!any && system) {
+         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(system), TRUE);
+      }
       return;
    }
-   const char *selected = g_object_get_data(G_OBJECT(button), "pa-name");
    gboolean none = !g_strcmp0(selected, "none");
    GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
    for (GList *it = rows; it; it = it->next) {
@@ -506,13 +524,13 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_clear(ui->capture);
    client_audio_clear(ui->playback);
    client_audio_add(ui->capture, "none",
-      "System default microphone (PulseAudio/PipeWire; opens only when wired)",
+      "System Managed (default microphone)",
       "none", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.pink", "Pink noise (src.pink)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->playback, "none",
-      "System default (dsp0; choose output in pavucontrol)", "none", saved_play, FALSE);
+      "System Managed (default speaker via PulseAudio/PipeWire)", "none", saved_play, FALSE);
    const bool pulse = rr_audio_host_available("pulse");
    const bool alsa = rr_audio_host_available("alsa");
    const bool wasapi = rr_audio_host_available("wasapi");
@@ -682,14 +700,9 @@ GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
    gtk_container_set_border_width(GTK_CONTAINER(page), 12);
    GtkWidget *intro = gtk_label_new(
-      "Device checkboxes are staged choices, NOT active hardware until Apply selections. "
-      "Apply also saves them to client.db; Save Config alone does not open audio devices. "
-      "After Apply, chosen devices become DSP blocks in Local Routing. "
-      "No checked physical devices means the PulseAudio/PipeWire default: "
-      "one dsp0 speaker/mic, with the actual destination selected in pavucontrol. "
-      "Moving a Pulse stream does not add graph blocks or change its wires. "
-      "Explicitly checked devices each get their own graph block. "
-      "Auto-plumb affects eligible RX connections only; never TX/PTT.");
+       "System Managed uses the PulseAudio/PipeWire default input or output; "
+       "select specific devices below to override it. "
+       "Click Apply selections to save and update Local Routing.");
    gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
    gtk_label_set_xalign(GTK_LABEL(intro), 0);
    gtk_box_pack_start(GTK_BOX(page), intro, FALSE, FALSE, 0);
