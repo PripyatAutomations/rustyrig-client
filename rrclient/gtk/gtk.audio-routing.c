@@ -30262,7 +30262,16 @@ static gboolean routing_auto_plumb(void) {
 }
 static void routing_auto_plumb_changed(GtkToggleButton *button, gpointer unused) {
    (void)unused;
-   rrclient_database_setting_set("audio.graph.auto-plumb", gtk_toggle_button_get_active(button) ? "true" : "false");
+   const gboolean enabled = gtk_toggle_button_get_active(button);
+   rrclient_database_setting_set("audio.graph.auto-plumb", enabled ? "true" : "false");
+   if (enabled && graph_snapshot) {
+      /* Enabling the checkbox should work immediately for newly discovered
+       * untouched SDR sources, not only after reconnect/restart. */
+      routing_auto_plumb_sdr(graph_snapshot);
+      routing_blueprint_save(graph_snapshot);
+      routing_intents_activate(graph_snapshot);
+      graph_canvas_update_size();
+   }
 }
 static void routing_clear_collect_logic(const char *id, double x, double y, double w, double h, gpointer user) {
    (void)x;
