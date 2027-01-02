@@ -11777,7 +11777,8 @@ static void audio_capture_enable_core(const rr_event_message_t *message,
       return;
    }
    const rr_audio_capture_enable_request_t *req = message->payload;
-   if (!memchr(req->source, 0, sizeof(req->source))) {
+   if (!audio_enabled ||
+       !memchr(req->source, 0, sizeof(req->source))) {
       return;
    }
    if (!strcmp(req->source, "local.dsp0.mic.lq") ||
@@ -11792,6 +11793,7 @@ static void audio_capture_enable_core(const rr_event_message_t *message,
       primary_capture_device.modem_hq_shared = false;
       audio_primary_native_capture_stop();
       fwdsp_processor_stop("local.dsp0.mic.lq");
+      fwdsp_processor_stop("local.dsp0.mic.hq");
       primary_capture_device.started = false;
       primary_capture_device.capture_failed = false;
       audio_mic_src16_release();
