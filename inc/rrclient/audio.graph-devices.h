@@ -17,7 +17,8 @@ static inline char *rr_audio_graph_devices_list(const char *document,
    GString *list = g_string_new(NULL);
    GKeyFile *file = g_key_file_new();
    if (!document || !*document ||
-       !g_key_file_load_from_data(file, document, -1, G_KEY_FILE_NONE, NULL)) {
+       !g_key_file_load_from_data(file, document, strlen(document),
+                                  G_KEY_FILE_NONE, NULL)) {
       g_key_file_unref(file);
       return g_string_free(list, FALSE);
    }
