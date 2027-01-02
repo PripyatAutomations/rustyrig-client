@@ -4528,15 +4528,10 @@ static bool audio_client_playback_start(void) {
     * an unwired route, including at startup or during retry/reconfigure. */
    if (!g_atomic_int_get(&hq_primary_connected) ||
        !audio_primary_playback_enabled()) return false;
-   const char *device = cfg_get("audio.playback-device");
-   /* The primary speaker path is now exclusively the system default;
-    * selected hardware always belongs to its own device block. */
+   /* The dsp0 path is exclusively the system-default Pulse/PipeWire
+    * stream. Explicit selections have independent physical device blocks. */
+   const char *device = "pulse:default";
    const bool system_default = true;
-   if (system_default) {
-      /* No explicit card: leave the Pulse/PipeWire sink unspecified so
-       * pavucontrol can move the stream without touching graph topology. */
-      device = "pulse:default";
-   }
    if (strlen(device) >= sizeof(primary_playback_device.device)) return false;
    g_strlcpy(primary_playback_device.device, device, sizeof(primary_playback_device.device));
    char *generated = system_default ? rr_pipeline_recipe_compile(
@@ -11832,6 +11827,11 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          }
          if (req->output == 'H') {
             if (!strcmp(sink,"local.dsp0.speaker.hq")) {
+               if (!audio_primary_playback_enabled()) {
+                  Log(LOG_WARN, "audio.routing",
+                      "Default speaker graph route unavailable while explicit playback devices are selected");
+                  break;
+               }
                g_atomic_int_set(&hq_primary_connected, TRUE);
                rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"1");
                rrclient_database_setting_delete(HQ_PRIMARY_AUTO_KEY);
