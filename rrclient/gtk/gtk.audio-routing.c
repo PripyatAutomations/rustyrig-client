@@ -49,6 +49,7 @@ static char routing_typed_selected[RR_COMPOUND_NAME_MAX];
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/config.h>
 #include <rrclient/audio.h>
+#include <rrclient/audio.graph-devices.h>
 #include <rrclient/logic.model.h>
 #include <rrclient/audio.logic.h>
 #include <librustyrig/audio.graph.h>
@@ -1464,6 +1465,7 @@ typedef struct {
    rrui_patch_wire_state_t state;
    gint64 last_attempt;
    gboolean pending; /* Not yet acknowledged by a runtime snapshot. */
+   gboolean auto_managed; /* Saved provenance, not a signal-type heuristic. */
 } routing_wire_intent_t;
 static GPtrArray *routing_wire_intents;
 /* Deleted wires are not ghost wires. Keep a per-lane suppression record
@@ -1683,6 +1685,7 @@ static void routing_intents_restore(GKeyFile *file, const rr_audio_graph_snapsho
          intent->kind == RR_AG_CONTROL ? RR_SIGNAL_BOOL : RR_SIGNAL_PCM;
       intent->state = RRUI_PATCH_WIRE_PENDING;
       intent->pending = TRUE;
+      intent->auto_managed = g_key_file_get_boolean(file, section, "auto_managed", NULL);
       /* An old source -> converter intent is the actual authored RX
        * cable. The converter -> modem leg was never a separate edit. */
       char target[64];
@@ -1736,6 +1739,7 @@ static void routing_intents_save(GKeyFile *file) {
       g_key_file_set_integer(file, section, "source_port", (gint)intent->source_port);
       g_key_file_set_integer(file, section, "destination_port", (gint)intent->destination_port);
       g_key_file_set_integer(file, section, "signal_type", (gint)intent->signal_type);
+      g_key_file_set_boolean(file, section, "auto_managed", intent->auto_managed);
    }
 }
 static gboolean routing_intent_present(const routing_wire_intent_t *intent,
@@ -1978,6 +1982,88 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
       return TRUE;
    }
    return FALSE;
+}
+/* Seed only previously untouched local SDR sources. Once a user changes any
+ * RX cable, the source becomes manually owned and stays that way across
+ * restarts. DCC/private voice and TX/PTT paths are deliberately excluded. */
+static void routing_auto_plumb_sdr(rr_audio_graph_snapshot_t *graph) {
+   if (!graph || !routing_auto_plumb()) return;
+   for (guint src = 0; src < graph->node_count; src++) {
+      const rr_ag_view_node_t *node = &graph->nodes[src];
+      if (!audio_local_sdr_source_id(node->id)) continue;
+      char *key = g_strdup_printf("audio.graph.auto-wire.sdr.%s", node->id);
+      char *state = rrclient_database_setting_get(key);
+      if (state) {
+         g_free(state);
+         g_free(key);
+         continue;
+      }
+      gboolean authored = FALSE;
+      for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+         const routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+         if (!strcmp(intent->from, node->id)) {
+            authored = TRUE;
+            break;
+         }
+      }
+      for (guint i = 0; !authored && i < graph->link_count; i++)
+         if (graph->links[i].src == src && graph->links[i].kind == RR_AG_NORMAL)
+            authored = TRUE;
+      if (authored) {
+         rrclient_database_setting_set(key, "manual");
+         g_free(key);
+         continue;
+      }
+      const guint rate = node->downstream_rate_hz ?
+                         node->downstream_rate_hz : node->rate_hz;
+      if (!rate) {
+         g_free(key);
+         continue;
+      }
+      const char *bus = rate > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
+      guint dst = graph->node_count;
+      for (guint i = 0; i < graph->node_count; i++)
+         if (!strcmp(graph->nodes[i].id, bus)) {
+            dst = i;
+            break;
+         }
+      if (dst == graph->node_count || graph->nodes[dst].rate_hz != rate ||
+          graph->link_count >= RR_AUDIO_GRAPH_MAX_LINKS) {
+         g_free(key);
+         continue;
+      }
+      rr_ag_view_link_t *edge = &graph->links[graph->link_count++];
+      /* Mono SDR has one source pin feeding two listening ears.
+       * Never pretend it has a second (R) source channel. */
+      const guint8 source_mask = node->channels == 2 ?
+         RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
+      *edge = (rr_ag_view_link_t){
+         .src = src, .dst = dst, .kind = RR_AG_NORMAL,
+         .channels = source_mask,
+         .src_channels = source_mask,
+         .dst_channels = RR_AG_CHANNEL_STEREO
+      };
+      routing_intent_add(graph, edge);
+      for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+         routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+         if (routing_intent_matches(intent, graph, edge))
+            intent->auto_managed = TRUE;
+      }
+      rrclient_database_setting_set(key, "auto");
+      Log(LOG_INFO, "gtk.routing", "Auto-plumb SDR %s -> %s", node->id, bus);
+      g_free(key);
+   }
+}
+static void routing_auto_sdr_manual(const char *source) {
+   if (!source || !audio_local_sdr_source_id(source)) return;
+   char *key = g_strdup_printf("audio.graph.auto-wire.sdr.%s", source);
+   rrclient_database_setting_set(key, "manual");
+   g_free(key);
+   for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+      routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+      if (!strcmp(intent->from, source))
+         intent->auto_managed = FALSE;
+   }
 }
 static void routing_intents_activate(const rr_audio_graph_snapshot_t *graph) {
    gint64 now = g_get_monotonic_time();
@@ -2373,6 +2459,25 @@ static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
    if (spare) *spare = !used[output];
    return TRUE;
 }
+static gboolean routing_explicit_audio_devices(gboolean capture) {
+   /* Cache the graph-device document across paints, never query SQLite for
+    * each node in the routing projection. */
+   static gint64 refresh_us;
+   static gboolean cap_selected, play_selected;
+   const gint64 now = g_get_monotonic_time();
+   if (!refresh_us || now >= refresh_us) {
+      char *document = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+      char *cap = rr_audio_graph_devices_list(document, TRUE);
+      char *play = rr_audio_graph_devices_list(document, FALSE);
+      cap_selected = cap && *cap;
+      play_selected = play && *play;
+      g_free(cap);
+      g_free(play);
+      g_free(document);
+      refresh_us = now + 250 * 1000;
+   }
+   return capture ? cap_selected : play_selected;
+}
 static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    if (!node || routing_retired_modem_converter(node->id, NULL)) {
       return FALSE;
@@ -2390,12 +2495,10 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    /* The whole disabled dsp0 family is absent from the drawing, including
     * its HQ output and converter. Preserve saved wires for future re-enable. */
    if (g_str_has_prefix(node->id, "local.dsp0.mic.") &&
-       (!g_strcmp0(cfg_get("audio.capture-device"), "none") ||
-        (!g_strcmp0(cfg_get("audio.capture-device"), "default") &&
-         (!cfg_get("audio.capture-devices") || !*cfg_get("audio.capture-devices")))))
+       routing_explicit_audio_devices(TRUE))
       return FALSE;
    if (g_str_has_prefix(node->id, "local.dsp0.speaker.") &&
-       !g_strcmp0(cfg_get("audio.playback-device"), "none"))
+       routing_explicit_audio_devices(FALSE))
       return FALSE;
    return TRUE;
 }
@@ -10818,6 +10921,9 @@ typedef struct {
    const rr_gtk_graph_edge_t *edges;
    const guint *indices;
    const routing_wire_owner_t *owners;
+   gboolean primary_hq_auto;
+   GHashTable *secondary_auto; /* Auto-owned mixer destination IDs. */
+   GHashTable *auto_intent_pairs; /* Saved graph-intent provenance. */
 } routing_wire_capture_t;
 static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) {
    const routing_wire_capture_t *capture = user;
@@ -10846,6 +10952,26 @@ static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) 
    } else {
       g_free(wire);
       return;
+   }
+   /* Only provenance-marked, automatically managed routes glow. A manual
+    * wire between the same blocks has no halo. Preserve the Cairo path
+    * for the shared renderer's normal cable stroke. */
+   char pair[sizeof(wire->source) + sizeof(wire->destination) + 2];
+   g_snprintf(pair, sizeof(pair), "%s\037%s", wire->source, wire->destination);
+   if (wire->owner == ROUTING_WIRE_LINK &&
+       ((capture->primary_hq_auto &&
+         !strcmp(wire->source, "local.mix.rx.hq") &&
+         !strcmp(wire->destination, "local.dsp0.speaker.hq")) ||
+        (capture->auto_intent_pairs &&
+         g_hash_table_contains(capture->auto_intent_pairs, pair)) ||
+        (!strcmp(wire->source, "local.mix.rx.hq") &&
+         capture->secondary_auto &&
+         g_hash_table_contains(capture->secondary_auto, wire->destination)))) {
+      cairo_save(cr);
+      cairo_set_source_rgba(cr, .98, .25, .69, .24);
+      cairo_set_line_width(cr, 7.5);
+      cairo_stroke_preserve(cr);
+      cairo_restore(cr);
    }
    routing_painted_wire_add(wire, cr);
 }
@@ -11820,7 +11946,58 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       rr_gtk_graph_draw_shadow_layer(cr, all + g->node_count, shown, NULL, 0);
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
-   const routing_wire_capture_t capture = {g, edges, edge_indices, edge_owners};
+   /* The renderer may run many times per second. Cache DB-backed cable
+    * provenance briefly rather than scanning persistent settings for each
+    * frame. Manual edits become visible at the next refresh (<= 250 ms). */
+   static GHashTable *secondary_auto_cache;
+   static GHashTable *auto_intent_cache;
+   static gboolean primary_auto_cache;
+   static gint64 provenance_refresh_us;
+   const gint64 provenance_now = g_get_monotonic_time();
+   if (!secondary_auto_cache || provenance_now >= provenance_refresh_us) {
+      if (!secondary_auto_cache)
+         secondary_auto_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                       g_free, NULL);
+      else
+         g_hash_table_remove_all(secondary_auto_cache);
+      if (!auto_intent_cache)
+         auto_intent_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                   g_free, NULL);
+      else
+         g_hash_table_remove_all(auto_intent_cache);
+      for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+         const routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+         if (intent->auto_managed && intent->kind == RR_AG_NORMAL)
+            g_hash_table_add(auto_intent_cache,
+               g_strdup_printf("%s\037%s", intent->from, intent->to));
+      }
+      char *primary_auto = rrclient_database_setting_get(
+         "audio.graph.auto-wire.primary-hq");
+      primary_auto_cache = primary_auto &&
+         !g_ascii_strcasecmp(primary_auto, "true");
+      g_free(primary_auto);
+      for (guint i = 0; i < g->node_count; i++) {
+         const char *mixer = g->nodes[i].id;
+         if (!rr_client_is_speaker_mixer(mixer)) continue;
+         gchar *speaker = rr_client_speaker_from_mixer(mixer);
+         if (!speaker) continue;
+         char *key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", speaker);
+         char *state = rrclient_database_setting_get(key);
+         if (state && !strcmp(state, "auto"))
+            g_hash_table_add(secondary_auto_cache, g_strdup(mixer));
+         g_free(state);
+         g_free(key);
+         g_free(speaker);
+      }
+      provenance_refresh_us = provenance_now + 250 * 1000;
+   }
+   const routing_wire_capture_t capture = {
+      .graph = g, .edges = edges, .indices = edge_indices,
+      .owners = edge_owners,
+      .primary_hq_auto = primary_auto_cache,
+      .secondary_auto = secondary_auto_cache,
+      .auto_intent_pairs = auto_intent_cache
+   };
    rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
                                        routing_capture_graph_wire, (gpointer)&capture);
    routing_multiway_face_draw(cr);
@@ -14812,7 +14989,50 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
             topology_changed = TRUE;
             continue;
          }
-         if (force_prune || retired_room_ptt ||
+         /* The implicit Pulse default is not a missing physical device.
+          * When explicit playback cards are selected, hide its old saved
+          * block instead of displaying a misleading MISSING speaker. The
+          * saved primary cable preference survives for a future return
+          * to system-default mode. */
+         gboolean retired_default_device = FALSE;
+         if (!strcmp(old_id, "local.dsp0.speaker.hq") ||
+             g_str_has_prefix(old_id, "local.dsp0.mic.")) {
+            const gboolean capture = g_str_has_prefix(old_id, "local.dsp0.mic.");
+            char *document = rrclient_database_setting_get(
+               RR_AUDIO_GRAPH_DEVICES_KEY);
+            char *selection = rr_audio_graph_devices_list(document, capture);
+            retired_default_device = selection && *selection;
+            g_free(selection);
+            g_free(document);
+         }
+         /* In Pulse-default-only mode, retired explicit DSP cards are
+          * not "missing devices": their inventory selection was removed.
+          * Preserve their saved connections for later re-selection but do
+          * not leave phantom dsp1/dsp2/... faces on the active canvas. */
+         gboolean retired_explicit_device = FALSE;
+         if (g_str_has_prefix(old_id, "local.dsp") &&
+             !g_str_has_prefix(old_id, "local.dsp0.")) {
+            const char *cursor = old_id + strlen("local.dsp");
+            char *end = NULL;
+            unsigned long slot = strtoul(cursor, &end, 10);
+            if (slot > 0 && end && *end == '.') {
+               const gboolean capture =
+                  g_str_has_prefix(end, ".mic.");
+               const gboolean playback =
+                  g_str_has_prefix(end, ".speaker.");
+               if (capture || playback) {
+                  char *document = rrclient_database_setting_get(
+                     RR_AUDIO_GRAPH_DEVICES_KEY);
+                  char *selection = rr_audio_graph_devices_list(
+                     document, capture);
+                  retired_explicit_device = !selection || !*selection;
+                  g_free(selection);
+                  g_free(document);
+               }
+            }
+         }
+         if (force_prune || retired_room_ptt || retired_default_device ||
+             retired_explicit_device ||
              !strcmp(old_id, RRCLIENT_ROUTING_PTT_LOCAL) ||
              merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
             topology_changed = TRUE;
@@ -14973,6 +15193,7 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    }
    g_free(graph_snapshot);
    graph_snapshot = merged;
+   routing_auto_plumb_sdr(graph_snapshot);
    /* A physical device may announce microphone/speaker faces in several
     * separate snapshots. Accumulate all of them into ONE pending selection
     * rather than auto-placing each as soon as it appears. */
@@ -21865,6 +22086,7 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
         g_str_has_suffix(node->id,".rx"))) {
       /* SDR and room RX share the same graph-owned speaker patch model.
        * Edit the typed edge; never save a second source-route preference. */
+      routing_auto_sdr_manual(node->id);
       const unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
       const unsigned rate = node->downstream_rate_hz ?
                             node->downstream_rate_hz : node->rate_hz;
@@ -21891,7 +22113,11 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
       if (dst==graph_snapshot->node_count) return;
       const unsigned old_mask=routing_source_bus_mask(node->id,bus);
       const unsigned mask=connect ? old_mask|bit : old_mask&~bit;
-      if (mask==old_mask) return;
+      if (mask==old_mask) {
+         /* Ownership may have changed even when the PCM mask did not. */
+         routing_blueprint_save(graph_snapshot);
+         return;
+      }
       /* Remove old graph edges and their saved intents, never other
        * consumers (LV2, resamplers, waterfalls, modems, etc.). */
       for (guint i=0;i<graph_snapshot->link_count;) {
@@ -21907,9 +22133,13 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
       if (mask && graph_snapshot->link_count<RR_AUDIO_GRAPH_MAX_LINKS) {
          rr_ag_view_link_t *edge=
              &graph_snapshot->links[graph_snapshot->link_count++];
+         /* A mono source retains its real L output pin even if the
+          * listener selects only the right ear or both ears. */
+         const guint8 src_mask = node->channels == 2 ?
+            mask : RR_AG_CHANNEL_LEFT;
          *edge=(rr_ag_view_link_t){.src=source,.dst=dst,
-             .kind=RR_AG_NORMAL,.channels=mask,
-             .src_channels=mask,.dst_channels=mask};
+             .kind=RR_AG_NORMAL,.channels=src_mask,
+             .src_channels=src_mask,.dst_channels=mask};
          routing_intent_add(graph_snapshot,edge);
       }
       routing_blueprint_save(graph_snapshot);
@@ -22150,6 +22380,9 @@ static gboolean routing_disconnect_link_impl(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if (link->kind == RR_AG_NORMAL &&
+       (!strcmp(dst, "local.mix.rx.hq") || !strcmp(dst, "local.mix.rx.lq")))
+      routing_auto_sdr_manual(src);
    if (link->kind == RR_AG_NORMAL && g_str_has_prefix(src, "proc.utility.")) {
       unsigned slot = 0;
       char tail = 0;
@@ -25034,7 +25267,9 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
          }
       }
    }
-   const char *selected = cfg_get("audio.playback-device");
+   char *inventory = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+   char *selected = rr_audio_graph_devices_list(inventory, FALSE);
+   g_free(inventory);
    GString *report = g_string_new(
       "Read-only inspection of Local Routing. Nothing is changed or "
       "automatically connected. Nonstandard graphs are supported.\n\n");
@@ -25047,12 +25282,12 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
    g_string_append_printf(report,
       "PLAYBACK\n  Selected device: %s\n"
       "  Speaker endpoints: %u visible, %u active\n",
-      selected && *selected ? selected : "(not explicitly selected)",
+      selected && *selected ? selected : "Pulse/PipeWire system default",
       speakers, live_speakers);
-   if (!speakers || (selected && !strcmp(selected, "none"))) {
+   if (!speakers) {
       g_string_append(report,
-         "  Check Config > Audio Devices: discovery alone does not select "
-         "a playback sink.\n");
+         "  No speaker graph endpoint is visible; check Config > Audio "
+         "Devices and the PulseAudio/PipeWire service.\n");
    } else if (!live_speakers) {
       g_string_append(report,
          "  Speaker endpoints exist but are inactive; inspect device selection, "
@@ -25111,6 +25346,7 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
    gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
    g_string_free(report, TRUE);
+   g_free(selected);
    if (response == GTK_RESPONSE_APPLY) {
       gtk_client_audio_setup_open();
    }
@@ -30114,7 +30350,16 @@ static gboolean routing_auto_plumb(void) {
 }
 static void routing_auto_plumb_changed(GtkToggleButton *button, gpointer unused) {
    (void)unused;
-   rrclient_database_setting_set("audio.graph.auto-plumb", gtk_toggle_button_get_active(button) ? "true" : "false");
+   const gboolean enabled = gtk_toggle_button_get_active(button);
+   rrclient_database_setting_set("audio.graph.auto-plumb", enabled ? "true" : "false");
+   if (enabled && graph_snapshot) {
+      /* Enabling the checkbox should work immediately for newly discovered
+       * untouched SDR sources, not only after reconnect/restart. */
+      routing_auto_plumb_sdr(graph_snapshot);
+      routing_blueprint_save(graph_snapshot);
+      routing_intents_activate(graph_snapshot);
+      graph_canvas_update_size();
+   }
 }
 static void routing_clear_collect_logic(const char *id, double x, double y, double w, double h, gpointer user) {
    (void)x;
@@ -30455,7 +30700,10 @@ void gtk_audio_graph_present(void) {
       GtkWidget *autoplumb = gtk_check_button_new_with_label("Auto-plumb");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplumb), routing_auto_plumb());
       gtk_widget_set_tooltip_text(autoplumb,
-         "On first discovery, connect each room RX transport to the playback mixer for the devices in Config > Audio Devices. The cable is saved and never recreated after manual removal.");
+         "On by default: connect untouched SDR sources to the matching RX mixer "
+         "and compatible playback devices to HQ RX. With no device selected, "
+         "PulseAudio/PipeWire chooses the output (pavucontrol can change it). "
+         "Auto-created cables glow pink; manual edits always take precedence.");
       g_signal_connect(autoplumb, "toggled", G_CALLBACK(routing_auto_plumb_changed), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), autoplumb, FALSE, FALSE, 0);
       GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");

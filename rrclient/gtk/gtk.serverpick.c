@@ -392,7 +392,9 @@ gboolean on_key(GtkWidget *w, GdkEventKey *ev, gpointer data) {
    }
 
    if (ev->keyval == GDK_KEY_Escape) {
-      /* The picker has an explicit Close button. Never let Escape close the picker, including when a child editor propagates the key. */
+      /* Dismiss only the picker. Child editor dialogs handle their own ESC
+       * before this parent receives another key event. */
+      picker_close(NULL);
       return TRUE;
    } else if (ev->keyval == GDK_KEY_Return || ev->keyval == GDK_KEY_KP_Enter) {
       GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(gtk_widget_get_toplevel(w)));

@@ -30,8 +30,10 @@
 #include <rrclient/audio.route.model.h>
 #include <rrclient/audio.pulse-profiles.h>
 #include <rrclient/database.h>
+#include <rrclient/audio.graph-devices.h>
 #include <rrclient/rrclient.h>
 #include <glib.h>
+#include <gio/gio.h>
 #include <stdint.h>
 #include <math.h>
 #include <stdbool.h>
@@ -322,15 +324,18 @@ static void audio_mic_rate_binding_restore(void) {
    g_free(output_r);
 }
 static unsigned audio_hq_capture_rate(void);
+static const char *audio_graph_default_capture(void);
+static bool audio_primary_capture_selected(void);
 /* A real native capture opens in exactly the requested width; legacy
  * fwdsp/GStreamer pipelines remain mono until their own format negotiation
  * is exposed. No implicit channel duplication or downmix is allowed. */
 static unsigned audio_primary_mic_width(void) {
    /* Custom fwdsp capture feeds mono 16 kHz PCM, not native stereo. */
    if (primary_capture_device.custom_pipeline) return 1u;
-   const char *backend = NULL, *name = NULL;
-   return audio_native_device(cfg_get("audio.capture-device"), &backend, &name) &&
-          cfg_get_int("audio.capture-channels", 1) == 2 ? 2u : 1u;
+   /* The system-default Pulse endpoint is currently a mono fwdsp
+    * capture recipe. Explicitly selected native hardware owns separate
+    * blocks with its own channel width. */
+   return 1u;
 }
 static bool audio_mic_src16_prepare(unsigned rate) {
    rr_pcm_resampler_t *fresh = rr_pcm_resampler_new(rate, 16000);
@@ -1402,13 +1407,103 @@ static volatile gint audio_primary_speaker_muted;
 /* Independent HQ speaker fan-out: primary dsp0 and each secondary sink
  * have separate connection and gain state. */
 #define HQ_PRIMARY_ROUTE_KEY "audio.graph.hq.primary-connected"
-/* No implicit primary speaker connection: only a persisted graph cable may
- * activate dsp0. Device selection alone cannot attach an RX bus. */
+#define HQ_PRIMARY_AUTO_KEY "audio.graph.auto-wire.primary-hq"
+/* Selected host endpoints are persisted with the graph, not duplicated in
+ * legacy config-file device fields. A blank inventory selects the system
+ * Pulse/PipeWire endpoint, whose physical sink/source is user-controlled. */
+static char *audio_graph_capture_inventory;
+static char *audio_graph_playback_inventory;
+static bool audio_graph_devices_loaded;
+static bool audio_graph_capture_selected;
+static bool audio_graph_playback_selected;
+static void audio_graph_devices_reload(void) {
+   g_free(audio_graph_capture_inventory);
+   g_free(audio_graph_playback_inventory);
+   char *document = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+   if (!document) {
+      /* One-time upgrade. Legacy config keys are never consulted after
+       * the graph document exists, including an intentionally empty one. */
+      const char *captures = cfg_get("audio.capture-devices");
+      const char *playbacks = cfg_get("audio.playback-devices");
+      const char *capture = cfg_get("audio.capture-device");
+      const char *playback = cfg_get("audio.playback-device");
+      if ((!captures || !*captures) && capture && *capture &&
+          strcmp(capture, "none") && strcmp(capture, "default"))
+         captures = capture;
+      if ((!playbacks || !*playbacks) && playback && *playback &&
+          strcmp(playback, "none") && strcmp(playback, "default"))
+         playbacks = playback;
+      document = rr_audio_graph_devices_document(captures, playbacks);
+      if (document && rrclient_database_setting_set(
+             RR_AUDIO_GRAPH_DEVICES_KEY, document)) {
+         Log(LOG_INFO, "audio.device",
+             "Imported legacy capture/playback choices into graph device records");
+      } else {
+         Log(LOG_WARN, "audio.device",
+             "Could not persist graph device inventory; legacy choices not applied");
+      }
+   }
+   audio_graph_capture_inventory = rr_audio_graph_devices_list(document, TRUE);
+   audio_graph_playback_inventory = rr_audio_graph_devices_list(document, FALSE);
+   audio_graph_capture_selected = audio_graph_capture_inventory &&
+                                  *audio_graph_capture_inventory;
+   audio_graph_playback_selected = audio_graph_playback_inventory &&
+                                   *audio_graph_playback_inventory;
+   g_free(document);
+   audio_graph_devices_loaded = true;
+}
+static const char *audio_graph_devices_list(bool capture) {
+   if (!audio_graph_devices_loaded)
+      audio_graph_devices_reload();
+   return capture ? audio_graph_capture_inventory : audio_graph_playback_inventory;
+}
+static bool audio_graph_devices_selected(bool capture) {
+   if (!audio_graph_devices_loaded)
+      audio_graph_devices_reload();
+   return capture ? audio_graph_capture_selected : audio_graph_playback_selected;
+}
+static const char *audio_graph_default_capture(void) {
+   return audio_graph_devices_selected(true) ? NULL : "pulse:default";
+}
+
+/* An unset route can be initialized by Auto-plumb once. A saved "0"
+ * remains a deliberate disconnect, even when Auto-plumb stays enabled. */
 static gint hq_primary_connected = FALSE;
 /* Explicit graph persistence only. A missing key is not an implicit cable. */
 static bool audio_primary_speaker_saved_wire(const char *value) {
    return value && (!strcmp(value, "1") || !g_ascii_strcasecmp(value, "true"));
 }
+/* The primary dsp0 speaker exists in exactly two cases: an explicitly
+ * selected primary playback card, or zero selected playback cards (the
+ * Pulse/PipeWire default stream). A list-only configuration uses only its
+ * selected secondary device blocks; never create a surprise default sink. */
+static bool audio_primary_playback_enabled(void) {
+   return !audio_graph_devices_selected(false);
+}
+/* Keep the persisted primary cable across device-mode transitions. Seed it
+ * only when a primary endpoint is actually in use, and only if no user
+ * preference was ever stored. Re-entering default mode needs no restart. */
+static bool audio_primary_playback_restore(void) {
+   char *saved = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
+   if (!saved && audio_primary_playback_enabled()) {
+      char *auto_plumb = rrclient_database_setting_get("audio.graph.auto-plumb");
+      const bool enabled = !auto_plumb ||
+         g_ascii_strcasecmp(auto_plumb, "false");
+      if (enabled && rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY, "1")) {
+         rrclient_database_setting_set(HQ_PRIMARY_AUTO_KEY, "true");
+         saved = g_strdup("1");
+         Log(LOG_INFO, "audio.routing",
+             "Auto-plumb: HQ RX bus -> Pulse/PipeWire default playback");
+      }
+      g_free(auto_plumb);
+   }
+   const bool wired = audio_primary_speaker_saved_wire(saved);
+   g_atomic_int_set(&hq_primary_connected, wired);
+   g_free(saved);
+   return wired;
+}
+
+
 static double hq_primary_gain_db[2] = {0., 0.};
 static double hq_primary_gain_linear[2] = {1., 1.};
 /* Counters incremented on audio threads, inspected/reset on the core timer. No logging or formatting is allowed in a real-time PCM callback. */
@@ -3570,11 +3665,11 @@ static gboolean rx_engine_maintenance(gpointer unused) {
     * "available" just because the worker thread was allocated. */
    if (primary_capture_device.native_endpoint && !rr_audio_host_endpoint_ready(primary_capture_device.native_endpoint)) {
       Log(LOG_WARN, "audio.capture", "Selected microphone %s is not open; RustyAxe will retry without changing TX/PTT",
-          cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)");
+          audio_graph_default_capture() ? audio_graph_default_capture() : "(unset)");
    }
    if (primary_playback_device.native_endpoint && !rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint)) {
       Log(LOG_WARN, "audio.playback", "Selected speaker %s is not open; RustyAxe retrying independently of RX mixer",
-          cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)");
+          "Pulse/PipeWire default");
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_audio_device_t *ep = &extra_audio[i];
@@ -3584,8 +3679,7 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    }
 
    if (failed && g_atomic_int_get(&hq_primary_connected) &&
-       cfg_get("audio.playback-device") &&
-       strcmp(cfg_get("audio.playback-device"), "none")) {
+       audio_primary_playback_enabled()) {
       fwdsp_processor_stop("local.dsp0.speaker.hq");
       if (audio_client_playback_start()) {
          if (!primary_playback_device.native_endpoint) {
@@ -4239,8 +4333,8 @@ static unsigned audio_hq_capture_rate(void) {
 /* Legacy config-file pipelines stay authoritative unless the operator explicitly enables recipe generation. Both use identical fwdsp workers. */
 static char *audio_client_pipeline_recipe(bool capture) {
    const char *mode = cfg_get("audio.pipeline-mode");
-
-   if (!mode || g_ascii_strcasecmp(mode, "generated")) {
+   const bool pulse_default = capture && audio_primary_capture_selected();
+   if (!pulse_default && (!mode || g_ascii_strcasecmp(mode, "generated"))) {
       if (!capture) {
          g_mutex_lock(&rx_sink_lock);
          rx_sink_channels = 2;
@@ -4266,7 +4360,7 @@ static char *audio_client_pipeline_recipe(bool capture) {
    /* The device picker stores ALSA sources as alsa:<id>, avoiding
     * collisions with Pulse names. Strip that UI prefix when invoking the
     * ALSA GStreamer backend rather than passing it to pulsesrc. */
-   const char *configured_device = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
+   const char *configured_device = capture ? audio_graph_default_capture() : "pulse:default";
    const char *host_device = audio_fwdsp_device(configured_device);
    rr_pipeline_recipe_t recipe = {.backend = audio_fwdsp_backend(configured_device),
                                   .endpoint = capture         ? RR_PIPELINE_CAPTURE_NATIVE_MONO
@@ -4275,7 +4369,7 @@ static char *audio_client_pipeline_recipe(bool capture) {
                                   .pcm_rate_hz = capture ? audio_hq_capture_rate() : audio_hq_output_rate(),
                                   .device_rate_hz = capture ? audio_hq_capture_rate() : audio_hq_device_rate(),
                                   .channels = channels,
-                                  .device = host_device};
+                                  .device = pulse_default ? NULL : host_device};
    char *description = rr_pipeline_recipe_compile(&recipe);
    if (!capture) {
       g_mutex_lock(&rx_sink_lock);
@@ -4367,9 +4461,9 @@ static void audio_restore_effect_parameters(const char *worker) {
 /* A pre-picker configuration with "default" did not explicitly select a
  * microphone. Respect that on upgrade even when custom pipeline mode was saved. */
 static bool audio_primary_capture_selected(void) {
-   const char *device = cfg_get("audio.capture-device");
-   const char *list = cfg_get("audio.capture-devices");
-   return device && *device && strcmp(device, "none") && (strcmp(device, "default") || (list && *list));
+   /* No explicit capture cards: expose the Pulse default capture source,
+    * but never auto-wire it to a TX mixer or PTT. */
+   return !audio_graph_devices_selected(true);
 }
 /* Soundcards advertise distinct 16 kHz compatibility and native-rate
  * RX-only capture pins; these are actual different PCM clocks. */
@@ -4484,46 +4578,29 @@ static char *audio_modem_hq_capture_recipe(const char *device) {
 static bool audio_client_playback_start(void) {
    /* This is a hardware sink, not a harmless mixer tap. Never open it for
     * an unwired route, including at startup or during retry/reconfigure. */
-   if (!g_atomic_int_get(&hq_primary_connected)) return false;
-   const char *device = cfg_get("audio.playback-device");
-   if (!device || !*device || !strcmp(device, "none")) return false;
-   if (strlen(device) >= sizeof(primary_playback_device.device)) return false;
-   g_strlcpy(primary_playback_device.device, device, sizeof(primary_playback_device.device));
-   char *generated = audio_client_pipeline_recipe(false);
+   if (!g_atomic_int_get(&hq_primary_connected) ||
+       !audio_primary_playback_enabled()) return false;
+   /* The dsp0 path is exclusively the system-default Pulse/PipeWire
+    * stream. Explicit selections have independent physical device blocks. */
+   const char *device = "pulse:default";
+   g_strlcpy(primary_playback_device.device, device,
+             sizeof(primary_playback_device.device));
+   char *generated = rr_pipeline_recipe_compile(&(rr_pipeline_recipe_t){
+      .backend = RR_PIPELINE_BACKEND_PULSE,
+      .endpoint = RR_PIPELINE_PLAYBACK_STEREO,
+      .pcm_rate_hz = audio_hq_output_rate(),
+      .device_rate_hz = audio_hq_device_rate(),
+      .channels = 2,
+      .device = NULL
+   });
    char *custom = rrclient_database_setting_get(
       "audio.graph.device.local.dsp0.speaker.hq.pipeline");
-   const char *pipeline = custom && *custom ? custom :
-                          generated ? generated : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
-   const char *backend = NULL, *name = NULL;
-   if (!(custom && *custom) &&
-       audio_native_device(cfg_get("audio.playback-device"), &backend, &name)) {
+   const char *pipeline = custom && *custom ? custom : generated;
+   if (!pipeline) {
+      Log(LOG_WARN, "audio.playback", "Cannot prepare Pulse/PipeWire default playback");
       g_free(generated);
       g_free(custom);
-      if (!rr_audio_host_available(backend)) {
-         Log(LOG_WARN, "audio.playback", "Native %s speaker backend unavailable for %s", backend, cfg_get("audio.playback-device"));
-         return false;
-      }
-      primary_playback_device.native_endpoint = audio_device_native_open(
-         &primary_playback_device, backend, name, audio_hq_output_rate(), rx_sink_channels);
-      /* A genuinely connected but unavailable device still retries; do
-       * not flood the client's log every 10 seconds while ALSA/Pulse is
-       * absent. Report first failure and at most once per minute. */
-      static gint64 next_unavailable_log_us;
-      if (primary_playback_device.native_endpoint) {
-         next_unavailable_log_us = 0;
-         Log(LOG_INFO, "audio.playback", "Native speaker %s: worker started",
-             cfg_get("audio.playback-device"));
-      } else {
-         const gint64 now = g_get_monotonic_time();
-         if (!next_unavailable_log_us || now >= next_unavailable_log_us) {
-            Log(LOG_WARN, "audio.playback",
-                "Native speaker %s: unavailable; check Config > Audio Devices "
-                "and whether the selected ALSA/Pulse endpoint can open",
-                cfg_get("audio.playback-device"));
-            next_unavailable_log_us = now + 60 * G_USEC_PER_SEC;
-         }
-      }
-      return primary_playback_device.native_endpoint != NULL;
+      return false;
    }
    bool ok = fwdsp_audio_playback_start_rate("local.dsp0.speaker.hq", pipeline, audio_hq_output_rate());
 
@@ -4896,8 +4973,8 @@ static void audio_extra_start(void) {
    /* Shared with rrserver: exactly the same parsing, deduplication,
     * stable device ordering and primary/secondary rules. Only the runtime
     * endpoint factory differs. Never move the active callback userdata. */
-   GPtrArray *selected = rr_audio_route_devices_collect(cfg_get("audio.capture-devices"), cfg_get("audio.playback-devices"), cfg_get("audio.capture-device"),
-                                                        cfg_get("audio.playback-device"));
+   GPtrArray *selected = rr_audio_route_devices_collect(audio_graph_devices_list(true), audio_graph_devices_list(false), audio_graph_default_capture(),
+                                                        NULL);
    if (!selected) {
       return;
    }
@@ -5017,6 +5094,40 @@ static void audio_extra_start(void) {
              !audio_extra_mixer_enable(ep)) {
             Log(LOG_WARN, "audio.device", "Unable to prepare disconnected speaker mixer for %s", ep->device);
          }
+         /* First-run fanout for additional selected speakers. Keep existing
+          * wiring authoritative and avoid resampling incompatible clocks. */
+         char *auto_key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", ep->id);
+         char *auto_state = rrclient_database_setting_get(auto_key);
+         char *auto_setting = rrclient_database_setting_get("audio.graph.auto-plumb");
+         bool auto_enabled = !auto_setting || g_ascii_strcasecmp(auto_setting, "false");
+         if (!auto_state && ((saved && strcmp(saved, "true")) ||
+                             (ep->sources && g_hash_table_size(ep->sources)))) {
+            /* Existing disabled mixer or user-authored sources always win. */
+            rrclient_database_setting_set(auto_key, "manual");
+         } else if (!auto_state && auto_enabled && ep->mixer &&
+                    audio_device_mixer_rate(ep) == audio_hq_output_rate()) {
+            const rr_pcm_stream_format_t format = {audio_hq_output_rate(), 2, RR_PCM_S16LE};
+            rr_pcm_stream_format_t current = {0};
+            bool registered = rr_audio_engine_stream_format(ep->mixer,
+                                                              "local.mix.rx.hq", &current);
+            if ((registered || rr_audio_engine_add_stream_format(ep->mixer,
+                                      "local.mix.rx.hq", &format)) &&
+                rr_audio_engine_route(ep->mixer, "local.mix.rx.hq", 'S')) {
+               if (!ep->sources)
+                  ep->sources = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+               g_hash_table_replace(ep->sources, g_strdup("local.mix.rx.hq"),
+                                    GINT_TO_POINTER((gint)'S'));
+               char *route_key = audio_device_route_key(ep, "local.mix.rx.hq");
+               rrclient_database_setting_set(route_key, "S:local.mix.rx.hq");
+               rrclient_database_setting_set(auto_key, "auto");
+               audio_extra_activate(ep);
+               Log(LOG_INFO, "audio.routing", "Auto-plumb HQ RX mixer -> %s", ep->id);
+               g_free(route_key);
+            }
+         }
+         g_free(auto_setting);
+         g_free(auto_state);
+         g_free(auto_key);
          g_free(saved);
          g_free(key);
       } else {
@@ -5118,8 +5229,9 @@ static bool audio_primary_capture_connected(void) {
            g_atomic_int_get(&tx_hq_mic_connected));
 }
 static bool audio_client_capture_start(void) {
-   const char *device = cfg_get("audio.capture-device");
-   if (device && strlen(device) >= sizeof(primary_capture_device.device)) return false;
+   const char *device = audio_graph_default_capture();
+   if (!device) return true; /* Explicit capture blocks replace dsp0. */
+   if (strlen(device) >= sizeof(primary_capture_device.device)) return false;
    g_strlcpy(primary_capture_device.device, device ? device : "", sizeof(primary_capture_device.device));
    /* Capture format belongs to the configured worker, even while idle. */
    char *custom = rrclient_database_setting_get(
@@ -5135,14 +5247,18 @@ static bool audio_client_capture_start(void) {
       g_free(custom);
       return true;
    }
-   const char *backend = NULL, *name = NULL;
-   const bool native_backend = audio_native_device(device, &backend, &name);
+   /* The default has no fixed physical name: use the generated Pulse
+    * pipeline so pavucontrol owns the source choice. Native host device
+    * workers require a named endpoint and would reject Pulse's NULL
+    * default identifier. */
+   const bool native_backend = false;
    const bool configured_pipeline = primary_capture_device.custom_pipeline;
    /* A device-scoped custom pipeline is an explicit 16 kHz fwdsp input,
     * not a native-rate hardware reader. Do not resample or reinterpret it
     * using the selected host-device URI's native clock. */
    const bool generated_capture = !configured_pipeline &&
-                                  (generated_mode || native_backend);
+                                  (generated_mode || native_backend ||
+                                   audio_primary_capture_selected());
    const unsigned native_rate = audio_hq_capture_rate();
    /* Custom legacy pipelines remain 16k until imported as native graph
     * resources. The generated/native device path must prepare SRC first. */
@@ -5150,22 +5266,6 @@ static bool audio_client_capture_start(void) {
       g_free(custom);
       Log(LOG_WARN, "audio.graph.rate", "Cannot prepare native microphone rate converter");
       return false;
-   }
-   if (native_backend && !configured_pipeline) {
-      g_free(custom);
-      if (!rr_audio_host_available(backend)) {
-         Log(LOG_WARN, "audio.capture", "Native %s microphone backend not loaded for %s", backend, device);
-         audio_mic_src16_release();
-         return false;
-      }
-      const unsigned width = audio_primary_mic_width();
-      primary_capture_device.native_endpoint = audio_device_native_open(
-         &primary_capture_device, backend, name, native_rate, width);
-      primary_capture_device.started = primary_capture_device.native_endpoint != NULL;
-      Log(primary_capture_device.started ? LOG_INFO : LOG_WARN, "audio.capture", "Native microphone %s (%s): %s; waiting for PCM readiness", device, backend,
-          primary_capture_device.started ? "worker started" : "unavailable");
-      if (!primary_capture_device.started) audio_mic_src16_release();
-      return primary_capture_device.started;
    }
    /* The fwdsp capture recipe currently negotiates mono S16LE.
     * Never inherit the channel width of an earlier native stereo endpoint
@@ -5311,7 +5411,7 @@ static void audio_modem_hq_capture_reconcile(void) {
     * its two explicitly patched output paths. */
    const bool primary_native_graph = !primary_capture_device.custom_pipeline &&
       (!g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
-       audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_name));
+       audio_native_device(audio_graph_default_capture(), &mic_backend, &mic_name));
    if (primary_capture_device.modem_hq_started &&
        (!need_primary || primary_capture_device.modem_hq_rate_hz != rate ||
         (primary_native_graph && !primary_capture_device.modem_hq_shared) ||
@@ -5349,7 +5449,7 @@ static void audio_modem_hq_capture_reconcile(void) {
       char *custom_hq = rrclient_database_setting_get(key);
       char *generated_hq = NULL;
       if (!custom_hq || !*custom_hq)
-         generated_hq = audio_modem_hq_capture_recipe(cfg_get("audio.capture-device"));
+         generated_hq = audio_modem_hq_capture_recipe(audio_graph_default_capture());
       const char *pipeline = custom_hq && *custom_hq ? custom_hq : generated_hq;
       if (pipeline && *pipeline) {
          primary_capture_device.modem_hq_rate_hz = rate;
@@ -9141,6 +9241,331 @@ static gboolean recording_graph_changed(const rr_audio_graph_snapshot_t *before,
    g_hash_table_destroy(b);
    return changed;
 }
+/* Query Pulse asynchronously: a graph snapshot must never wait for the
+ * desktop audio server or spawn a blocking CLI. The default's physical name
+ * is UI metadata, never a new DSP node or an extra audio connection. */
+static char pulse_default_sink[128];
+static char pulse_default_source[128];
+static gboolean pulse_defaults_pending;
+static gint64 pulse_defaults_next_us;
+/* The PA server default and an individual stream's moved sink are distinct.
+ * Never present the former as the latter when pavucontrol moves a stream. */
+static gint pulse_stream_sink_index = -1;
+static char pulse_stream_sink_name[128];
+static gboolean pulse_streams_pending;
+static gint64 pulse_streams_next_us;
+
+/* pactl's full endpoint listing contains the user-facing Description,
+ * unlike its short listing. Match the exact stream destination index and
+ * prefer that description; use the stable Pulse name if unavailable. */
+static void audio_pulse_endpoint_description(const char *listing, gint target,
+                                             const char *kind,
+                                             char *display, gsize capacity) {
+   if (!listing || target < 0 || !display || !capacity)
+      return;
+   gchar **lines = g_strsplit(listing, "\n", -1);
+   gint current = -1;
+   char name[128] = "";
+   char description[128] = "";
+   char prefix[32];
+   g_snprintf(prefix, sizeof(prefix), "%s #", kind);
+   for (guint i = 0; lines[i]; i++) {
+      const char *line = g_strstrip(lines[i]);
+      if (g_str_has_prefix(line, prefix)) {
+         if (current == target)
+            break;
+         const char *number = line + strlen(prefix);
+         char *end = NULL;
+         gint64 value = g_ascii_strtoll(number, &end, 10);
+         current = end != number && !*end && value >= 0 &&
+                   value <= G_MAXINT ? (gint)value : -1;
+         name[0] = 0;
+         description[0] = 0;
+      } else if (current == target && g_str_has_prefix(line, "Name:")) {
+         g_strlcpy(name, g_strstrip((char *)line + strlen("Name:")),
+                   sizeof(name));
+      } else if (current == target &&
+                 g_str_has_prefix(line, "Description:")) {
+         g_strlcpy(description,
+                   g_strstrip((char *)line + strlen("Description:")),
+                   sizeof(description));
+      }
+   }
+   if (current == target) {
+      const char *label = description[0] ? description : name;
+      if (*label)
+         g_strlcpy(display, label, capacity);
+   }
+   g_strfreev(lines);
+}
+static void audio_pulse_stream_sink_name_done(GObject *object,
+                                              GAsyncResult *result,
+                                              gpointer userdata) {
+   const gint requested_index = GPOINTER_TO_INT(userdata) - 1;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      if (requested_index == pulse_stream_sink_index)
+         audio_pulse_endpoint_description(out, requested_index, "Sink",
+                                          pulse_stream_sink_name,
+                                          sizeof(pulse_stream_sink_name));
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   pulse_streams_pending = FALSE;
+}
+static void audio_pulse_stream_sink_name_refresh(void) {
+   if (pulse_stream_sink_index < 0) {
+      pulse_streams_pending = FALSE;
+      return;
+   }
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "sinks", NULL);
+   if (child) {
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_stream_sink_name_done,
+         GINT_TO_POINTER(pulse_stream_sink_index + 1));
+      g_object_unref(child);
+   } else {
+      pulse_streams_pending = FALSE;
+   }
+   g_clear_error(&error);
+}
+static void audio_pulse_streams_done(GObject *object, GAsyncResult *result,
+                                     gpointer unused) {
+   (void)unused;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   gint matched_index = -1;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      gchar **lines = g_strsplit(out, "\n", -1);
+      gint current_sink = -1;
+      gboolean is_rrclient = FALSE;
+      for (guint i = 0; lines[i]; i++) {
+         char *line = g_strstrip(lines[i]);
+         if (g_str_has_prefix(line, "Sink Input #")) {
+            if (is_rrclient) {
+               matched_index = current_sink;
+               break;
+            }
+            current_sink = -1;
+            is_rrclient = FALSE;
+         } else if (g_str_has_prefix(line, "Sink:")) {
+            const char *value = line + strlen("Sink:");
+            while (g_ascii_isspace(*value)) value++;
+            if (g_ascii_isdigit(*value))
+               current_sink = (gint)g_ascii_strtoll(value, NULL, 10);
+         } else if (g_str_has_prefix(line, "application.name =") &&
+                    !g_strcmp0(g_strstrip(strchr(line, '=') + 1),
+                               "\"rrclient-dsp0\"")) {
+            is_rrclient = TRUE;
+         }
+      }
+      if (is_rrclient)
+         matched_index = current_sink;
+      g_strfreev(lines);
+      if (matched_index != pulse_stream_sink_index) {
+         pulse_stream_sink_index = matched_index;
+         pulse_stream_sink_name[0] = 0;
+      }
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   if (pulse_stream_sink_index >= 0)
+      audio_pulse_stream_sink_name_refresh();
+   else
+      pulse_streams_pending = FALSE;
+}
+static void audio_pulse_streams_refresh(void) {
+   if (pulse_streams_pending || audio_graph_devices_selected(false))
+      return;
+   const gint64 now = g_get_monotonic_time();
+   if (now < pulse_streams_next_us)
+      return;
+   pulse_streams_next_us = now + 5 * G_USEC_PER_SEC;
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "sink-inputs", NULL);
+   if (child) {
+      pulse_streams_pending = TRUE;
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_streams_done, NULL);
+      g_object_unref(child);
+   }
+   g_clear_error(&error);
+}
+/* Capture uses the same dsp0 PA client identity but source-output
+ * routing is separate from the global default source. */
+static gint pulse_stream_source_index = -1;
+static char pulse_stream_source_name[128];
+static gboolean pulse_capture_pending;
+static gint64 pulse_capture_next_us;
+static void audio_pulse_capture_source_name_done(GObject *object,
+                                                 GAsyncResult *result,
+                                                 gpointer userdata) {
+   const gint requested_index = GPOINTER_TO_INT(userdata) - 1;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      if (requested_index == pulse_stream_source_index)
+         audio_pulse_endpoint_description(out, requested_index,
+                                          "Source", pulse_stream_source_name,
+                                          sizeof(pulse_stream_source_name));
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   pulse_capture_pending = FALSE;
+}
+static void audio_pulse_capture_source_name_refresh(void) {
+   if (pulse_stream_source_index < 0) {
+      pulse_capture_pending = FALSE;
+      return;
+   }
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "sources", NULL);
+   if (child) {
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_capture_source_name_done,
+         GINT_TO_POINTER(pulse_stream_source_index + 1));
+      g_object_unref(child);
+   } else {
+      pulse_capture_pending = FALSE;
+   }
+   g_clear_error(&error);
+}
+static void audio_pulse_capture_streams_done(GObject *object,
+                                              GAsyncResult *result,
+                                              gpointer unused) {
+   (void)unused;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   gint matched_index = -1;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      gchar **lines = g_strsplit(out, "\n", -1);
+      gint current_source = -1;
+      gboolean is_rrclient = FALSE;
+      for (guint i = 0; lines[i]; i++) {
+         char *line = g_strstrip(lines[i]);
+         if (g_str_has_prefix(line, "Source Output #")) {
+            if (is_rrclient) {
+               matched_index = current_source;
+               break;
+            }
+            current_source = -1;
+            is_rrclient = FALSE;
+         } else if (g_str_has_prefix(line, "Source:")) {
+            const char *value = line + strlen("Source:");
+            while (g_ascii_isspace(*value)) value++;
+            if (g_ascii_isdigit(*value))
+               current_source = (gint)g_ascii_strtoll(value, NULL, 10);
+         } else if (g_str_has_prefix(line, "application.name =") &&
+                    strstr(line, "rrclient-dsp0")) {
+            is_rrclient = TRUE;
+         }
+      }
+      if (is_rrclient)
+         matched_index = current_source;
+      g_strfreev(lines);
+      if (matched_index != pulse_stream_source_index) {
+         pulse_stream_source_index = matched_index;
+         pulse_stream_source_name[0] = 0;
+      }
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   if (pulse_stream_source_index >= 0)
+      audio_pulse_capture_source_name_refresh();
+   else
+      pulse_capture_pending = FALSE;
+}
+static void audio_pulse_capture_streams_refresh(void) {
+   if (pulse_capture_pending || audio_graph_devices_selected(true))
+      return;
+   const gint64 now = g_get_monotonic_time();
+   if (now < pulse_capture_next_us) return;
+   pulse_capture_next_us = now + 5 * G_USEC_PER_SEC;
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "source-outputs", NULL);
+   if (child) {
+      pulse_capture_pending = TRUE;
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_capture_streams_done, NULL);
+      g_object_unref(child);
+   }
+   g_clear_error(&error);
+}
+static void audio_pulse_defaults_done(GObject *object, GAsyncResult *result,
+                                      gpointer userdata) {
+   (void)userdata;
+   char *stdout_text = NULL, *stderr_text = NULL;
+   GError *error = NULL;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &stdout_text, &stderr_text, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && stdout_text) {
+      gchar **lines = g_strsplit(stdout_text, "\n", -1);
+      for (guint i = 0; lines[i]; i++) {
+         const char *line = lines[i];
+         const char *name = NULL;
+         char *dest = NULL;
+         if (g_str_has_prefix(line, "Default Sink:")) {
+            name = line + strlen("Default Sink:");
+            dest = pulse_default_sink;
+         } else if (g_str_has_prefix(line, "Default Source:")) {
+            name = line + strlen("Default Source:");
+            dest = pulse_default_source;
+         }
+         if (dest && name) {
+            char *trimmed = g_strstrip(g_strdup(name));
+            g_strlcpy(dest, trimmed, 128);
+            g_free(trimmed);
+         }
+      }
+      g_strfreev(lines);
+   }
+   g_clear_error(&error);
+   g_free(stdout_text);
+   g_free(stderr_text);
+   pulse_defaults_pending = FALSE;
+}
+static void audio_pulse_defaults_refresh(void) {
+   if (pulse_defaults_pending ||
+       (audio_graph_devices_selected(true) && audio_graph_devices_selected(false)))
+      return;
+   const gint64 now = g_get_monotonic_time();
+   if (now < pulse_defaults_next_us)
+      return;
+   pulse_defaults_next_us = now + 3 * G_USEC_PER_SEC;
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                        G_SUBPROCESS_FLAGS_STDERR_PIPE,
+                                        &error, "pactl", "info", NULL);
+   if (child) {
+      pulse_defaults_pending = TRUE;
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+                                          audio_pulse_defaults_done, NULL);
+      g_object_unref(child);
+   }
+   g_clear_error(&error);
+}
 static void audio_graph_mark_incompatible_sdr_edges(rr_audio_graph_snapshot_t *graph);
 static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t count) {
    rr_audio_graph_t *graph = rr_audio_graph_new();
@@ -9148,6 +9573,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (!graph) {
       return;
    }
+   audio_pulse_defaults_refresh();
+   audio_pulse_streams_refresh();
+   audio_pulse_capture_streams_refresh();
    rr_audio_graph_add_node(graph, "local.mix.tx.lq", RR_AG_MIXER);
    /* The common TX mixers remain useful, but encode/transport state now
     * lives under each room-owned room.audio.<UUID>.transport.{lq,hq}.
@@ -9162,34 +9590,35 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_add_node(graph, "local.mix.rx.lq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.resample.rx.hq", RR_AG_PROCESSOR);
    rr_audio_graph_add_node(graph, "local.mix.rx.hq", RR_AG_MIXER);
-   rr_audio_graph_add_node(graph, "local.dsp0.speaker.hq", RR_AG_SINK);
+   const bool show_primary_speaker = audio_primary_playback_enabled();
+   if (show_primary_speaker)
+      rr_audio_graph_add_node(graph, "local.dsp0.speaker.hq", RR_AG_SINK);
    /* The 16k mixer feeds HQ only through the one declared SRC. No
     * implicit HQ -> 16k feedback or direct mismatched PCM edges. */
    const guint32 hq_clock = rr_audio_engine_sample_rate(hq_engine);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.rx.lq", 16000, 16000);
    rr_audio_graph_set_pcm_rates(graph, "local.resample.rx.hq", 16000, hq_clock);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.rx.hq", hq_clock, hq_clock);
-   rr_audio_graph_set_pcm_rates(graph, "local.dsp0.speaker.hq", hq_clock, 0);
+   if (show_primary_speaker)
+      rr_audio_graph_set_pcm_rates(graph, "local.dsp0.speaker.hq", hq_clock, 0);
    rr_audio_graph_set_health(graph, "local.mix.rx.lq", rx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_health(graph, "local.resample.rx.hq", rx_engine && hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_health(graph, "local.mix.rx.hq", hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
-   const char *speaker_device = cfg_get("audio.playback-device");
-   const bool no_speaker = !speaker_device || !*speaker_device ||
-      !strcmp(speaker_device, "none");
    const bool speaker_wired = g_atomic_int_get(&hq_primary_connected);
    const bool speaker_ready = primary_playback_device.native_endpoint ?
       rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint) :
       rx_sink_fd >= 0;
-   rr_audio_graph_set_health(graph, "local.dsp0.speaker.hq",
-      !speaker_wired || no_speaker ? RR_AG_STOPPED :
-      speaker_ready ? RR_AG_HEALTHY : RR_AG_FAILED);
+   if (show_primary_speaker)
+      rr_audio_graph_set_health(graph, "local.dsp0.speaker.hq",
+         !speaker_wired ? RR_AG_STOPPED :
+         speaker_ready ? RR_AG_HEALTHY : RR_AG_FAILED);
    /* One executable SRC connection is represented by both visible edges.
     * Never display a converter-to-HQ link when its PCM input is disabled. */
    if (g_atomic_int_get(&rx16_hq_edge_connected)) {
       rr_audio_graph_add_link(graph, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL);
       rr_audio_graph_add_link(graph, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL);
    }
-   if (speaker_wired)
+   if (show_primary_speaker && speaker_wired)
       rr_audio_graph_add_channel_link(graph, "local.mix.rx.hq",
          "local.dsp0.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO);
    /* The capture endpoint is a local TX source. LV2 taps are explicit
@@ -9197,21 +9626,24 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* Native capture is the true source; 16 kHz microphone PCM is a
     * processor output, not a second independent physical microphone. */
    const char *mic_backend = NULL, *mic_device = NULL;
-   const bool native_mic_configured = !primary_capture_device.custom_pipeline &&
+   const bool no_microphone = !audio_primary_capture_selected();
+   const bool native_mic_configured = !no_microphone &&
+      !primary_capture_device.custom_pipeline &&
       (!g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
-       audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_device));
-   rr_audio_graph_add_node(graph, "local.dsp0.mic.lq",
-      native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
-   if (native_mic_configured)
-      rr_audio_graph_set_input_policy(graph, "local.dsp0.mic.lq", RR_AG_INPUT_PER_CHANNEL);
-   rr_audio_graph_set_pcm_rates(graph, "local.dsp0.mic.lq",
-      native_mic_configured ? 16000 : 0, 16000);
-   bool no_microphone = !audio_primary_capture_selected();
+       audio_native_device(audio_graph_default_capture(), &mic_backend, &mic_device));
+   if (!no_microphone) {
+      rr_audio_graph_add_node(graph, "local.dsp0.mic.lq",
+         native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
+      if (native_mic_configured)
+         rr_audio_graph_set_input_policy(graph, "local.dsp0.mic.lq", RR_AG_INPUT_PER_CHANNEL);
+      rr_audio_graph_set_pcm_rates(graph, "local.dsp0.mic.lq",
+         native_mic_configured ? 16000 : 0, 16000);
+   }
    const bool generator_src_live = primary_mic_generator_src &&
       primary_mic_generator_rate == audio_hq_capture_rate() &&
       audio_primary_mic_width() == 1;
-   rr_audio_graph_set_health(graph, "local.dsp0.mic.lq",
-      no_microphone ? RR_AG_STOPPED :
+   if (!no_microphone)
+      rr_audio_graph_set_health(graph, "local.dsp0.mic.lq",
       (primary_capture_device.started ||
        (generator_src_live && (g_atomic_int_get(&primary_capture_device.rate16_output_connected) & 1)))
          ? RR_AG_HEALTHY : audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
@@ -9261,7 +9693,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
    unsigned mic_channels = no_microphone ? 0u : mic_route_mask(mic_tx_channels);
-   rr_audio_graph_set_route(graph, "local.dsp0.mic.lq", mic_route_from_mask(mic_channels));
+   if (!no_microphone)
+      rr_audio_graph_set_route(graph, "local.dsp0.mic.lq", mic_route_from_mask(mic_channels));
 
    if (mic_channels) {
       /* Each visible L/R pin owns its own patch cord. In mono mode both
@@ -10653,8 +11086,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->read_only = FALSE; /* HQ output is a patch source for speaker destinations. */
          } else if (node->type == RR_AG_SINK) {
             if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
-               const char *primary = cfg_get("audio.playback-device");
-               g_snprintf(node->rig, sizeof(node->rig), "Primary speaker: %.72s", primary && *primary ? primary : "default");
+               if (pulse_stream_sink_index >= 0) {
+                  g_snprintf(node->rig, sizeof(node->rig),
+                     "Pulse/PipeWire stream output: %s",
+                     pulse_stream_sink_name[0] ? pulse_stream_sink_name :
+                     "resolving sink name...");
+               } else {
+                  g_strlcpy(node->rig,
+                     speaker_wired ? "Pulse default speaker (destination not yet available)" :
+                     "Pulse default speaker (not connected)",
+                     sizeof(node->rig));
+               }
             }
             for (unsigned device_slot = 0; device_slot < extra_audio_count; device_slot++) {
                const rr_client_audio_device_t *ep = &extra_audio[device_slot];
@@ -10812,8 +11254,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->downstream_rate_hz = node->rate_hz;
             node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
-            g_snprintf(node->rig, sizeof(node->rig), "Primary microphone HQ capture (%.48s, %u Hz)",
-                       cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "", node->rate_hz);
+            g_snprintf(node->rig, sizeof(node->rig),
+               "Pulse microphone input: %s (%u Hz)",
+               pulse_stream_source_name[0] ? pulse_stream_source_name :
+               pulse_stream_source_index >= 0 ? "resolving source..." :
+               "system default (idle)", node->rate_hz);
             continue;
          }
          if (g_str_has_prefix(node->id, "local.src.") && strcmp(node->id, "local.dsp0.mic.lq")) {
@@ -10829,8 +11274,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
             const char *rate = cfg_get("audio.capture-rate");
-            const char *primary = cfg_get("audio.capture-device");
-            g_snprintf(node->rig, sizeof(node->rig), "Microphone 16 kHz output: %.48s (%s capture)", primary && *primary ? primary : "none",
+            g_snprintf(node->rig, sizeof(node->rig), "Pulse microphone 16 kHz: %.48s (%s capture)",
+                       pulse_stream_source_name[0] ? pulse_stream_source_name :
+                       "system default (idle)",
                        !rate || !strcmp(rate, "auto") ? "48 kHz"
                        : !strcmp(rate, "44100")       ? "44.1 kHz"
                        : !strcmp(rate, "48000")       ? "48 kHz"
@@ -11313,13 +11759,14 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
    } else if (ptt_active || rr_local_modem_tx_in_progress()) {
       g_strlcpy(result.status, "Audio devices not changed: release PTT and stop modem TX first", sizeof(result.status));
    } else {
+      audio_graph_devices_reload();
       Log(LOG_INFO, "audio.device",
           "Applying saved client audio choices: playback=%s capture=%s "
           "playback-list=%s capture-list=%s primary-HQ-cable=%s",
-          cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
-          cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)",
-          cfg_get("audio.playback-devices") ? cfg_get("audio.playback-devices") : "",
-          cfg_get("audio.capture-devices") ? cfg_get("audio.capture-devices") : "",
+          "Pulse/PipeWire default",
+          audio_graph_default_capture() ? audio_graph_default_capture() : "(unset)",
+          audio_graph_devices_list(false) ? audio_graph_devices_list(false) : "",
+          audio_graph_devices_list(true) ? audio_graph_devices_list(true) : "",
           g_atomic_int_get(&hq_primary_connected) ? "wired" : "unwired");
       /* Replacing playback endpoints interrupts a recording of those
        * endpoints; the independent 16 kHz RX mix is unaffected. */
@@ -11412,8 +11859,9 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       /* Primary capture only starts when an explicit TX mixer wire needs
        * it. No auto-PTT or automatic microphone-to-rig connection. */
       bool capture_ok = mic_registered && audio_client_capture_start();
-      const bool speaker_wired = g_atomic_int_get(&hq_primary_connected);
-      bool playback_ok = speaker_wired && audio_client_playback_start();
+      const bool speaker_wired = audio_primary_playback_restore();
+      bool playback_ok = speaker_wired &&
+         audio_primary_playback_enabled() && audio_client_playback_start();
       if (playback_ok) {
          if (!primary_playback_device.native_endpoint) {
             fwdsp_processor_setvol("local.dsp0.speaker.hq", cfg_get_int("audio.volume.rx", 30));
@@ -11439,8 +11887,8 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
          }
       }
       result.applied = true;
-      GPtrArray *choices = rr_audio_route_devices_collect(cfg_get("audio.capture-devices"), cfg_get("audio.playback-devices"), cfg_get("audio.capture-device"),
-                                                          cfg_get("audio.playback-device"));
+      GPtrArray *choices = rr_audio_route_devices_collect(audio_graph_devices_list(true), audio_graph_devices_list(false), audio_graph_default_capture(),
+                                                          NULL);
       guint selected_total = choices ? choices->len : 0;
       guint primary_total = 0;
       if (choices) {
@@ -11456,16 +11904,17 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
                  "Audio choices applied: %u selected (%u primary, %u secondary); "
                  "speaker=%s (%s), microphone=%s (%s)",
                  selected_total, primary_total, extra_audio_count,
-                 cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
+                 audio_primary_playback_enabled() ? "Pulse/PipeWire default" :
+                    "explicit device blocks",
+                 !audio_primary_playback_enabled() ? "graph-owned endpoints" :
                  !speaker_wired ? "not connected in Routing" :
                  playback_ok ? "opened" : "FAILED to open",
-                 cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)",
+                 audio_graph_default_capture() ? audio_graph_default_capture() : "(unset)",
                  capture_ok ? "ready" : "idle/unavailable");
-      if (speaker_wired && !playback_ok)
+      if (audio_primary_playback_enabled() && speaker_wired && !playback_ok)
          Log(LOG_WARN, "audio.playback",
-             "Config audio Apply could not open selected speaker '%s' "
-             "with a live HQ cable. Inspect ALSA permissions and device status.",
-             cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)");
+             "Config audio Apply could not open Pulse/PipeWire default speaker "
+             "with a live HQ cable; inspect audio service and permissions");
       if (failed) {
          gsize length = strlen(result.status);
          g_snprintf(result.status + length, sizeof(result.status) - length, "; WARNING: %u saved card profile(s) could not be applied", failed);
@@ -11731,8 +12180,14 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          }
          if (req->output == 'H') {
             if (!strcmp(sink,"local.dsp0.speaker.hq")) {
+               if (!audio_primary_playback_enabled()) {
+                  Log(LOG_WARN, "audio.routing",
+                      "Default speaker graph route unavailable while explicit playback devices are selected");
+                  break;
+               }
                g_atomic_int_set(&hq_primary_connected, TRUE);
                rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"1");
+               rrclient_database_setting_delete(HQ_PRIMARY_AUTO_KEY);
                /* The wire is now explicit. Start the selected endpoint
                 * on the core thread; reconnecting never enables TX/PTT. */
                if (!primary_playback_device.native_endpoint) {
@@ -11761,6 +12216,9 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                Log(LOG_WARN, "audio.routing", "Cannot connect HQ bus to %s", sink);
                break;
             }
+            char *ownership_key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", ep->id);
+            rrclient_database_setting_set(ownership_key, "manual");
+            g_free(ownership_key);
             const rr_pcm_stream_format_t fmt =
                {audio_hq_output_rate(),2,RR_PCM_S16LE};
             rr_pcm_stream_format_t current = {0};
@@ -11796,6 +12254,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
              * The HQ mixer and other speaker outputs remain untouched. */
             g_atomic_int_set(&hq_primary_connected,FALSE);
             rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"0");
+            rrclient_database_setting_delete(HQ_PRIMARY_AUTO_KEY);
             audio_primary_native_playback_stop();
             rx_sink_set_fd(-1);
             fwdsp_processor_stop("local.dsp0.speaker.hq");
@@ -11830,8 +12289,14 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                event_emit("client.audio.route.changed", NULL, NULL);
             }
          } else if (req->output == 'D') {
+            char *ownership_key = g_strdup_printf(
+               "audio.graph.auto-wire.secondary.%s", ep->id);
+            rrclient_database_setting_set(ownership_key, "manual");
+            g_free(ownership_key);
             audio_extra_mixer_disable(ep);
-            rrclient_database_setting_delete(enabled_key);
+            /* An explicitly removed speaker mixer stays disabled after
+             * restart, even with auto-plumb enabled by default. */
+            rrclient_database_setting_set(enabled_key, "false");
             char *mixer_id = audio_device_mixer_id(ep);
             for (unsigned ch = 0; ch < 2; ch++) {
                char *gain_key = g_strdup_printf("audio.graph.port.%s.%c", mixer_id, ch ? 'R' : 'L');
@@ -11884,6 +12349,12 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                break;
             }
             char *key = audio_device_route_key(ep, source);
+            if (!strcmp(source, "local.mix.rx.hq")) {
+               char *ownership_key = g_strdup_printf(
+                  "audio.graph.auto-wire.secondary.%s", ep->id);
+               rrclient_database_setting_set(ownership_key, "manual");
+               g_free(ownership_key);
+            }
             if (req->output == 'M') {
                /* A missing saved key must never make a live wire stick. */
                rrclient_database_setting_delete(key);
@@ -12403,9 +12874,10 @@ bool audio_init(void) {
       return true;
    }
    rr_roomtx_init();
+   audio_graph_devices_reload();
    Log(LOG_INFO, "audio", "fwdsp manager initialized; starting client audio endpoints (playback=%s, capture=%s)",
-       cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
-       cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)");
+       "Pulse/PipeWire default",
+       audio_graph_default_capture() ? audio_graph_default_capture() : "(unset)");
 
    /* Apply saved physical card configurations before opening the first
     * capture/playback worker. The active channel map is rediscovered by
@@ -12416,16 +12888,12 @@ bool audio_init(void) {
       Log(profiles_failed ? LOG_WARN : LOG_INFO, "audio.device", "Pulse card profiles on startup: %u changed, %u failed", profiles_changed, profiles_failed);
    }
    g_atomic_int_set(&native_speaker_volume, CLAMP(cfg_get_int("audio.volume.rx", 30), 0, 100));
-   /* Restore graph authority BEFORE opening any physical playback endpoint.
-    * A missing saved cable is DISCONNECTED, never implicit permission to
-    * open "default". Existing explicit saved links remain active. */
-   char *primary_route = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
-   const bool speaker_wired = audio_primary_speaker_saved_wire(primary_route);
-   g_atomic_int_set(&hq_primary_connected, speaker_wired);
-   g_free(primary_route);
+   /* An explicit saved disconnect always wins, even in default mode. */
+   const bool speaker_wired = audio_primary_playback_restore();
    g_mutex_init(&rx_sink_lock);
    bool mic_ok = audio_client_capture_start();
-   bool speaker_ok = speaker_wired && audio_client_playback_start();
+   bool speaker_ok = speaker_wired &&
+      audio_primary_playback_enabled() && audio_client_playback_start();
    audio_extra_start();
 
    /* TX capture and RX playback are independent. Failure to open a microphone must never disable received audio or its sound card. A failed speaker endpoint
@@ -12434,15 +12902,18 @@ bool audio_init(void) {
       Log(LOG_WARN, "audio.tx", "Microphone capture unavailable; RX playback remains enabled");
    }
 
-   if (!speaker_wired) {
+   if (!audio_primary_playback_enabled()) {
       Log(LOG_INFO, "audio.playback",
-          "Primary speaker dsp0 is disconnected in Local Routing; selected device is not opened. "
+          "Selected playback-device blocks own the sinks; Pulse default dsp0 is disabled");
+   } else if (!speaker_wired) {
+      Log(LOG_INFO, "audio.playback",
+          "Primary speaker dsp0 is disconnected in Local Routing. "
           "Wire local.mix.rx.hq -> local.dsp0.speaker.hq to enable playback.");
    } else if (!speaker_ok) {
       Log(LOG_WARN, "audio.playback",
           "Primary speaker has an explicit HQ wire but the selected device '%s' could not open. "
           "Check Config > Audio Devices, Pulse/ALSA availability and device permissions; RX engine continues.",
-          cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)");
+          "Pulse/PipeWire default");
    }
 
    if (speaker_ok && !primary_playback_device.native_endpoint) {
@@ -12763,11 +13234,11 @@ bool audio_init(void) {
    }
    /* These are mixing buses, not an unconditional hardware route. Device
     * endpoints come from the complete selected capture/playback lists. */
-   Log(LOG_INFO, "audio", "Client PCM mixing buses ready: RX 16 kHz -> HQ %u Hz; TX 16 kHz. Primary playback uses the legacy HQ sink; additional devices use their saved graph routes.",
+   Log(LOG_INFO, "audio", "Client PCM mixing buses ready: RX 16 kHz -> HQ %u Hz; TX 16 kHz. Empty playback list uses Pulse/PipeWire default; each selected speaker uses its independent graph block.",
        rr_audio_engine_sample_rate(hq_engine));
    {
-      GPtrArray *choices = rr_audio_route_devices_collect(cfg_get("audio.capture-devices"), cfg_get("audio.playback-devices"),
-                                                           cfg_get("audio.capture-device"), cfg_get("audio.playback-device"));
+      GPtrArray *choices = rr_audio_route_devices_collect(audio_graph_devices_list(true), audio_graph_devices_list(false),
+                                                           audio_graph_default_capture(), NULL);
       unsigned cap = 0, play = 0, primary = 0;
       if (choices) {
          for (guint i = 0; i < choices->len; ++i) {

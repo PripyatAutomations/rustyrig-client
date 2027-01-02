@@ -4243,6 +4243,37 @@ static void waterfall_gl_retry_surface(GtkWidget *drawing) {
    waterfall_gpu_queue(drawing);
 }
 #endif
+/* Report the active AF/RF viewer state without GL calls or log noise. */
+unsigned rr_gtk_waterfall_gl_status(void) {
+#ifdef RR_WATERFALL_GPU_GL
+   if (!g_strcmp0(g_getenv("RR_WATERFALL_SOFTWARE"), "1"))
+      return 3;
+   gboolean have_surface = FALSE;
+   gboolean failed = FALSE;
+   for (guint kind = 0; kind < 2; kind++) {
+      GList *viewers = kind ? rf_viewers : af_viewers;
+      for (GList *it = viewers; it; it = it->next) {
+         GtkWidget *drawing = kind ?
+            ((rf_strip_t *)it->data)->drawing :
+            ((spectrum_panel_t *)it->data)->drawing;
+         GtkWidget *area = drawing ?
+            g_object_get_data(G_OBJECT(drawing), "rr-wf-gl-area") : NULL;
+         if (!GTK_IS_GL_AREA(area))
+            continue;
+         have_surface = TRUE;
+         rr_wf_gl_state_t *state =
+            g_object_get_data(G_OBJECT(area), "rr-wf-gl-state");
+         if (state && state->ready && state->frames)
+            return 2;
+         if ((state && state->failed) || gtk_gl_area_get_error(GTK_GL_AREA(area)))
+            failed = TRUE;
+      }
+   }
+   return failed ? 3 : have_surface ? 1 : 1;
+#else
+   return 0;
+#endif
+}
 char *rr_gtk_waterfall_gl_stats(void) {
    GString *report=g_string_new(NULL);
 #ifdef RR_WATERFALL_GPU_GL

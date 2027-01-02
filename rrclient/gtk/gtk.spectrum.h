@@ -14,6 +14,9 @@ void rr_gtk_spectrum_refresh_group(GtkWidget *view);
 void rr_gtk_spectrum_bind_af_input(GtkWidget *view, const char *block);
 void rr_gtk_spectrum_require_rf_owner(GtkWidget *view);
 /* Debug menu: report compiled/runtime GPU state or retry GL contexts. */
+/* Read-only GTK-thread status for toolbar (0=not compiled, 1=idle,
+ * 2=GPU drawing, 3=software/failure). No logging or context retries. */
+unsigned rr_gtk_waterfall_gl_status(void);
 char *rr_gtk_waterfall_gl_stats(void);
 void rr_gtk_waterfall_gl_reinitialize(void);
 #endif

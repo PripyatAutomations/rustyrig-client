@@ -100,6 +100,41 @@ static GtkWidget *rr_debug_menu_with_gl(void) {
    gtk_widget_show(fallback);
    return button;
 }
+/* Compact, noninteractive state indicator: it describes waterfall GPU
+ * drawing, not generic OpenGL availability. Keep it left of Debug. */
+static gboolean rr_gl_indicator_refresh(gpointer user_data) {
+   GtkWidget *label = GTK_WIDGET(user_data);
+   if (!GTK_IS_LABEL(label))
+      return G_SOURCE_REMOVE;
+   const unsigned state = rr_gtk_waterfall_gl_status();
+   const char *caption = state == 2 ? "GL: GPU" :
+                         state == 3 ? "GL: CPU" :
+                         state == 1 ? "GL: idle" : "GL: N/A";
+   const char *hint = state == 2 ?
+      "Waterfall GPU rendering active" : state == 3 ?
+      "Waterfall OpenGL unavailable or failed; CPU fallback in use" :
+      state == 1 ? "OpenGL support loaded; no GPU waterfall frames yet" :
+                   "Waterfall OpenGL support was not compiled";
+   gtk_label_set_text(GTK_LABEL(label), caption);
+   gtk_widget_set_tooltip_text(label, hint);
+   return G_SOURCE_CONTINUE;
+}
+static void rr_gl_indicator_destroy(GtkWidget *widget, gpointer user_data) {
+   (void)widget;
+   g_source_remove(GPOINTER_TO_UINT(user_data));
+}
+static void rr_gl_indicator_add(GtkWidget *shell) {
+   GtkWidget *label = gtk_label_new("GL: idle");
+   gtk_widget_set_margin_start(label, 6);
+   gtk_widget_set_margin_end(label, 6);
+   gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
+   gtk_box_pack_start(GTK_BOX(shell), label, FALSE, FALSE, 0);
+   gtk_box_reorder_child(GTK_BOX(shell), label, 2);
+   rr_gl_indicator_refresh(label);
+   guint source = g_timeout_add_seconds(2, rr_gl_indicator_refresh, label);
+   g_signal_connect(label, "destroy", G_CALLBACK(rr_gl_indicator_destroy),
+                    GUINT_TO_POINTER(source));
+}
 extern time_t now;
 extern GtkWidget *admin_tab, *config_tab, *chat_entry;
 extern GtkWidget *init_admin_tab(void);
@@ -2822,6 +2857,14 @@ bool gui_init(void) {
    g_signal_connect(panels_button, "clicked", G_CALLBACK(main_panels_popup), NULL);
    /* Fixed window controls, from left to right: minimize the main window, browse/manage panels, and quit. Keep all three outside the
     * clipped/scrollable toolbar so the X stays reachable. */
+   /* Keep the GL indicator immediately LEFT of Debug, with both controls
+    * outside the fixed right-hand group (especially not among
+    * the four-square panel menu, fullscreen and quit buttons). Keep it
+    * outside the scrolling toolbar so it remains accessible. */
+   GtkWidget *debug_button = rr_debug_menu_with_gl();
+   gtk_box_pack_start(GTK_BOX(toolbar_shell), debug_button, FALSE, FALSE, 0);
+   gtk_box_reorder_child(GTK_BOX(toolbar_shell), debug_button, 2);
+   rr_gl_indicator_add(toolbar_shell);
    gtk_box_pack_start(GTK_BOX(toolbar_right), minimize, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar_right), panels_button, FALSE, FALSE, 0);
    /* Keep fullscreen and Quit outside the scrolling toolbar viewport.
@@ -2838,7 +2881,7 @@ bool gui_init(void) {
    gtk_box_pack_end(GTK_BOX(toolbar_right), quit_button, FALSE, FALSE, 0);
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
-   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), rr_debug_menu_with_gl(), FALSE, FALSE, 0);
+
 
    // Shared serial console page, with top-aligned endpoint subtabs.
    extern GtkWidget *init_terminal_tab(void);

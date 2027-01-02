@@ -6,6 +6,7 @@
 #include "gtk.floating-panel.h"
 #include <rrclient/gtk.status-log.h>
 #include <rrclient/audio.h>
+#include <rrclient/audio.graph-devices.h>
 #include <rrclient/database.h>
 #include <rrclient/config.layers.h>
 #include <librustyrig/audio.route.model.h>
@@ -277,6 +278,7 @@ static void client_audio_append_choice(GString *selection, const char *name) {
    }
    g_string_append(selection, name);
 }
+static char *client_audio_graph_inventory(gboolean capture);
 static gchar *client_audio_collect(GtkWidget *list) {
    GString *selection = g_string_new("");
    GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
@@ -284,9 +286,8 @@ static gchar *client_audio_collect(GtkWidget *list) {
     * their saved DSP order; new ones follow the original inventory order. */
    rows = g_list_sort(rows, client_audio_row_order);
    client_audio_setup_t *ui = g_object_get_data(G_OBJECT(list), "rr-audio-setup");
-   const char *saved = cfg_get(ui && list == ui->capture ?
-                             "audio.capture-devices" : "audio.playback-devices");
-   gchar **prior = g_strsplit(saved ? saved : "", ";", -1);
+   char *saved = client_audio_graph_inventory(ui && list == ui->capture);
+   gchar **prior = g_strsplit(saved, ";", -1);
    GHashTable *emitted = g_hash_table_new(g_str_hash, g_str_equal);
    for (unsigned i = 0; prior[i]; i++) {
       for (GList *it = rows; it; it = it->next) {
@@ -311,6 +312,7 @@ static gchar *client_audio_collect(GtkWidget *list) {
    }
    g_hash_table_unref(emitted);
    g_strfreev(prior);
+   g_free(saved);
    g_list_free(rows);
    return g_string_free(selection, FALSE);
 }
@@ -445,7 +447,7 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
               !strcmp(device->backend, "wasapi") ? g_strdup_printf("wasapi:%s", device->name) : g_strdup(device->name);
    GtkWidget *list = capture ? scan->capture : scan->playback;
    const char *saved = capture ? scan->saved_capture : scan->saved_playback;
-   const char *selected = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
+   const char *selected = NULL;
    char *label = rr_audio_device_short_label(device->description, device->name);
    /* Retain full descriptive text and device identity on hover. */
    client_audio_add(list, id, label, device->backend, saved, client_audio_same_device(id, selected));
@@ -483,27 +485,42 @@ static void client_audio_keep_missing(GtkWidget *list, const char *saved) {
    }
    g_strfreev(names);
 }
+/* Config edits the same persistent graph device inventory used by
+ * routing; the old singular/plural config keys are no longer written. */
+static char *client_audio_graph_inventory(gboolean capture) {
+   char *document = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+   char *selection = rr_audio_graph_devices_list(document, capture);
+   g_free(document);
+   return selection;
+}
 static void client_audio_setup_render(client_audio_setup_t *ui) {
    ui->rendering = TRUE;
    gchar *prior_capture = client_audio_collect(ui->capture);
    gchar *prior_playback = client_audio_collect(ui->playback);
-   const char *saved_cap = *prior_capture ? prior_capture : cfg_get("audio.capture-devices");
-   const char *saved_play = *prior_playback ? prior_playback : cfg_get("audio.playback-devices");
+   char *stored_cap = client_audio_graph_inventory(TRUE);
+   char *stored_play = client_audio_graph_inventory(FALSE);
+   const char *saved_cap = *prior_capture && (ui->pending ||
+      strcmp(prior_capture, "none")) ? prior_capture : stored_cap;
+   const char *saved_play = *prior_playback && (ui->pending ||
+      strcmp(prior_playback, "none")) ? prior_playback : stored_play;
    client_audio_clear(ui->capture);
    client_audio_clear(ui->playback);
-   client_audio_add(ui->capture, "none", "None (no microphone opened)", "none", saved_cap, FALSE);
+   client_audio_add(ui->capture, "none",
+      "System default microphone (PulseAudio/PipeWire; opens only when wired)",
+      "none", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.pink", "Pink noise (src.pink)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", "synthetic", saved_cap, FALSE);
-   client_audio_add(ui->playback, "none", "None (no speaker opened)", "none", saved_play, FALSE);
+   client_audio_add(ui->playback, "none",
+      "System default (dsp0; choose output in pavucontrol)", "none", saved_play, FALSE);
    const bool pulse = rr_audio_host_available("pulse");
    const bool alsa = rr_audio_host_available("alsa");
    const bool wasapi = rr_audio_host_available("wasapi");
    if (wasapi) {
       client_audio_add(ui->capture, "wasapi:default", "Windows default microphone", "wasapi", saved_cap,
-                       !g_strcmp0(cfg_get("audio.capture-device"), "wasapi:default"));
+                       FALSE);
       client_audio_add(ui->playback, "wasapi:default", "Windows default speaker", "wasapi", saved_play,
-                       !g_strcmp0(cfg_get("audio.playback-device"), "wasapi:default"));
+                       FALSE);
    }
    client_audio_scan_t scan = {.capture = ui->capture, .playback = ui->playback,
                                .saved_capture = saved_cap, .saved_playback = saved_play};
@@ -515,21 +532,12 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_install_modes(ui->capture, &scan, ui);
    client_audio_install_modes(ui->playback, &scan, ui);
    g_hash_table_unref(scan.cards);
-   if (!saved_cap || !*saved_cap) {
-      /* Legacy configurations had a default microphone even if no device
-       * was explicitly chosen. Do not silently re-enable it on upgrade. */
+   if (!saved_cap || !*saved_cap)
       client_audio_set_checked(ui->capture, "none");
-   }
    if (!saved_play || !*saved_play) {
-      const char *previous = cfg_get("audio.playback-device");
-      if (previous && *previous && strcmp(previous, "default") && strcmp(previous, "none")) {
-         client_audio_set_checked(ui->playback, previous);
-      } else {
-         /* A discovered first ALSA output is not a saved selection.
-          * Otherwise the UI shows a checked device while the engine
-          * still uses its unavailable legacy "default" speaker. */
-         client_audio_set_checked(ui->playback, "none");
-      }
+      /* Empty playback selection means Pulse/PipeWire default, not
+       * disabled output and not a legacy singular device. */
+      client_audio_set_checked(ui->playback, "none");
    }
    const bool coreaudio = rr_audio_host_available("coreaudio");
    if (!pulse && !alsa && !wasapi && !coreaudio && !scan.has_input && !scan.has_output) {
@@ -556,6 +564,8 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    }
    g_free(prior_capture);
    g_free(prior_playback);
+   g_free(stored_cap);
+   g_free(stored_play);
    ui->rendering = FALSE;
    if (ui->pending)
       gtk_label_set_text(GTK_LABEL(ui->status),
@@ -619,16 +629,22 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    client_audio_setup_t *ui = userdata;
    gchar *captures = client_audio_collect(ui->capture);
    gchar *playbacks = client_audio_collect(ui->playback);
-   gchar **cap = g_strsplit(captures, ";", -1);
-   gchar **play = g_strsplit(playbacks, ";", -1);
-   const char *primary_capture = cap[0] && *cap[0] ? cap[0] : "none";
-   /* An empty selection is a deliberate disconnected device choice, not
-    * permission to resurrect the legacy default Pulse/ALSA speaker. */
-   const char *primary_playback = play[0] && *play[0] ? play[0] : "none";
-   cfg_set_value("audio.capture-devices", captures);
-   cfg_set_value("audio.playback-devices", playbacks);
-   cfg_set_value("audio.capture-device", primary_capture);
-   cfg_set_value("audio.playback-device", primary_playback);
+   /* Checked system-default rows are the absence of explicit endpoints. */
+   if (!strcmp(captures, "none"))
+      captures[0] = 0;
+   if (!strcmp(playbacks, "none"))
+      playbacks[0] = 0;
+   char *document = rr_audio_graph_devices_document(captures, playbacks);
+   if (!document || !rrclient_database_setting_set(
+          RR_AUDIO_GRAPH_DEVICES_KEY, document)) {
+      gtk_label_set_text(GTK_LABEL(ui->status),
+                         "Could not save the graph audio-device inventory.");
+      g_free(document);
+      g_free(captures);
+      g_free(playbacks);
+      return;
+   }
+   g_free(document);
    /* Selecting host devices must not silently replace an explicitly
     * configured GStreamer/fwdsp pipeline. Explicit native URIs work
     * independently of the global legacy pipeline preference. */
@@ -642,13 +658,25 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    (void)button;
    Log(LOG_INFO, "gtk.audio-devices",
        "Applying host choices: capture=%s playback=%s; capture-list=%s playback-list=%s",
-       primary_capture, primary_playback, captures, playbacks);
+       *captures ? "selected device blocks" : "Pulse/PipeWire default",
+       *playbacks ? "selected device blocks" : "Pulse/PipeWire default",
+       captures, playbacks);
    gtk_label_set_text(GTK_LABEL(ui->status), "Applying selected audio endpoints…");
    audio_request_devices_apply();
-   g_strfreev(cap);
-   g_strfreev(play);
    g_free(captures);
    g_free(playbacks);
+}
+static void client_audio_open_pavucontrol(GtkButton *button, gpointer userdata) {
+   (void)button;
+   client_audio_setup_t *ui = userdata;
+   gchar *argv[] = {"pavucontrol", NULL};
+   GError *error = NULL;
+   if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                      NULL, NULL, NULL, &error)) {
+      gtk_label_set_text(GTK_LABEL(ui->status),
+         error ? error->message : "Could not launch pavucontrol");
+      g_clear_error(&error);
+   }
 }
 GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
@@ -657,7 +685,11 @@ GtkWidget *rrclient_audio_setup_panel(void) {
       "Device checkboxes are staged choices, NOT active hardware until Apply selections. "
       "Apply also saves them to client.db; Save Config alone does not open audio devices. "
       "After Apply, chosen devices become DSP blocks in Local Routing. "
-      "Speaker connections remain manual; select None to disable a direction.");
+      "No checked physical devices means the PulseAudio/PipeWire default: "
+      "one dsp0 speaker/mic, with the actual destination selected in pavucontrol. "
+      "Moving a Pulse stream does not add graph blocks or change its wires. "
+      "Explicitly checked devices each get their own graph block. "
+      "Auto-plumb affects eligible RX connections only; never TX/PTT.");
    gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
    gtk_label_set_xalign(GTK_LABEL(intro), 0);
    gtk_box_pack_start(GTK_BOX(page), intro, FALSE, FALSE, 0);
@@ -723,11 +755,23 @@ GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    GtkWidget *refresh = gtk_button_new_with_label("Refresh devices");
    GtkWidget *apply = gtk_button_new_with_label("Apply selections");
+   GtkWidget *pulse_control = gtk_button_new_with_label("PulseAudio mixer…");
+   gchar *pavucontrol_path = g_find_program_in_path("pavucontrol");
+   gtk_widget_set_sensitive(pulse_control, pavucontrol_path != NULL);
+   gtk_widget_set_tooltip_text(pulse_control, pavucontrol_path ?
+      "Open pavucontrol. Playback and Recording tabs can move RustyRig's "
+      "dsp0 streams; Output/Input Devices choose server defaults. These "
+      "actions do not modify RustyRig graph wiring." :
+      "Install pavucontrol to manage PulseAudio/PipeWire default streams.");
+   g_free(pavucontrol_path);
    gtk_box_pack_start(GTK_BOX(buttons), refresh, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(buttons), apply, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(buttons), pulse_control, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(page), buttons, FALSE, FALSE, 0);
    g_signal_connect(refresh, "clicked", G_CALLBACK(client_audio_setup_refresh), ui);
    g_signal_connect(apply, "clicked", G_CALLBACK(client_audio_setup_apply), ui);
+   g_signal_connect(pulse_control, "clicked",
+                    G_CALLBACK(client_audio_open_pavucontrol), ui);
    client_audio_setup_refresh(NULL, ui);
    return page;
 }
