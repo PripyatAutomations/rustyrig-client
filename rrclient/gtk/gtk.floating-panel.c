@@ -4644,7 +4644,7 @@ static void panel_resize_targets_visibility(RRFloatPanel *p) {
    }
 }
 
-RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, const char *id, const char *title) {
+static RRFloatPanel *panel_new_internal(GtkOverlay *overlay, GtkNotebook *tabs, const char *id, const char *title, gboolean native_surface) {
    if (!GTK_IS_OVERLAY(overlay) || !GTK_IS_NOTEBOOK(tabs) || !id || !*id) {
       return NULL;
    }
@@ -4800,12 +4800,18 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
    p->panel_layout_box = panel;
    gtk_container_add(GTK_CONTAINER(panel_overlay), panel);
-   /* One native offscreen subtree, including chrome and resize grips.
-    * All children retain their unscaled GTK layout/input coordinates. */
-   p->panel_scale_wrapper = rr_scale_container_new(panel_overlay);
-   gtk_widget_set_hexpand(p->panel_scale_wrapper, TRUE);
-   gtk_widget_set_vexpand(p->panel_scale_wrapper, TRUE);
-   gtk_container_add(GTK_CONTAINER(p->frame), p->panel_scale_wrapper);
+   /* GtkGLArea cannot create a context inside GDK_WINDOW_OFFSCREEN.
+    * Keep GL-capable panels on the normal GDK window hierarchy, even at
+    * non-default zoom. Their zoom changes panel geometry, not a Cairo
+    * transform of the child widgets. Other panels retain RRScaleBin. */
+   GtkWidget *face = panel_overlay;
+   if (!native_surface) {
+      p->panel_scale_wrapper = rr_scale_container_new(panel_overlay);
+      face = p->panel_scale_wrapper;
+   }
+   gtk_widget_set_hexpand(face, TRUE);
+   gtk_widget_set_vexpand(face, TRUE);
+   gtk_container_add(GTK_CONTAINER(p->frame), face);
    GtkWidget *handle = gtk_event_box_new();
    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
    p->header = handle;
@@ -4894,7 +4900,9 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_box_pack_start(GTK_BOX(settings), label, FALSE, FALSE, 0);
    GtkWidget *zoom = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, -100, 100, 5);
    gtk_range_set_value(GTK_RANGE(zoom), p->zoom);
-   gtk_widget_set_tooltip_text(zoom, "0 = 100% normal size; -100 = minimum (10%); +100 = 200%");
+   gtk_widget_set_tooltip_text(zoom, native_surface ?
+      "Resize the native-rendered panel; controls remain at native scale" :
+      "0 = 100% normal size; -100 = minimum (10%); +100 = 200%");
    gtk_scale_set_value_pos(GTK_SCALE(zoom), GTK_POS_RIGHT);
    gtk_widget_set_size_request(zoom, 170, -1);
    gtk_box_pack_start(GTK_BOX(settings), zoom, FALSE, FALSE, 0);
@@ -5033,6 +5041,13 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    panel_stack_restore(p);
 
    return p;
+}
+
+RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, const char *id, const char *title) {
+   return panel_new_internal(overlay, tabs, id, title, FALSE);
+}
+RRFloatPanel *rr_floating_panel_new_native(GtkOverlay *overlay, GtkNotebook *tabs, const char *id, const char *title) {
+   return panel_new_internal(overlay, tabs, id, title, TRUE);
 }
 
 /* Stable-ID panel lookup; no GtkWidget or RRFloatPanel pointer crosses the

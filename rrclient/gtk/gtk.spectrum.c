@@ -58,6 +58,43 @@ static GtkWidget *waterfall_drawing_new(void) {
 }
 #ifdef RR_WATERFALL_GPU_GL
 static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,gpointer unused);
+static gboolean waterfall_gl_offscreen(GtkWidget *widget) {
+   for (GdkWindow *w=gtk_widget_get_window(widget); w; w=gdk_window_get_parent(w))
+      if (gdk_window_get_window_type(w)==GDK_WINDOW_OFFSCREEN) return TRUE;
+   return FALSE;
+}
+/* GtkGLArea may fail before its render signal is emitted. Inspect the
+ * result immediately after realization rather than waiting for a frame. */
+static void waterfall_gpu_context_check(GtkGLArea *area) {
+   const GError *error=gtk_gl_area_get_error(area);
+   if (!error) return;
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
+   if (state) {
+      state->ready=FALSE;
+      state->failed=TRUE;
+   }
+   if (!g_object_get_data(G_OBJECT(area),"rr-wf-error-logged")) {
+      GdkDisplay *display=gtk_widget_get_display(GTK_WIDGET(area));
+      Log(LOG_WARN,"gtk.waterfall",
+          "Waterfalls: CPU/Cairo fallback (OpenGL context failed: %s; backend=%s offscreen=%s)",
+          error->message,display?G_OBJECT_TYPE_NAME(display):"none",
+          waterfall_gl_offscreen(GTK_WIDGET(area))?"yes":"no");
+      g_object_set_data(G_OBJECT(area),"rr-wf-error-logged",GINT_TO_POINTER(1));
+   }
+   GtkWidget *drawing=g_object_get_data(G_OBJECT(area),"rr-wf-drawing");
+   if (drawing) gtk_widget_queue_draw(drawing);
+}
+static void waterfall_gpu_realized(GtkWidget *widget,gpointer unused) {
+   (void)unused;
+   rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(widget),"rr-wf-gl-state");
+   if (state) {
+      state->context_attempts++;
+      state->ready=FALSE;
+      state->failed=FALSE;
+   }
+   g_object_set_data(G_OBJECT(widget),"rr-wf-error-logged",NULL);
+   waterfall_gpu_context_check(GTK_GL_AREA(widget));
+}
 static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean rf) {
    const char *disabled=g_getenv("RR_WATERFALL_SOFTWARE");
    if(disabled && !strcmp(disabled,"1")) {
@@ -99,6 +136,7 @@ static GtkWidget *waterfall_gpu_surface(GtkWidget *drawing,void *owner,gboolean 
    g_object_set_data(G_OBJECT(gpu),"rr-wf-rf",GINT_TO_POINTER(rf));
    g_object_set_data(G_OBJECT(gpu),"rr-wf-drawing",drawing);
    g_object_set_data(G_OBJECT(drawing),"rr-wf-gl-area",gpu);
+   g_signal_connect_after(gpu,"realize",G_CALLBACK(waterfall_gpu_realized),NULL);
    g_signal_connect(gpu,"render",G_CALLBACK(waterfall_gpu_render),NULL);
    g_signal_connect(gpu,"unrealize",G_CALLBACK(rr_wf_gl_release),NULL);
    return surface;
@@ -2952,14 +2990,7 @@ static gboolean waterfall_gpu_render(GtkGLArea *area,GdkGLContext *context,
                                      gpointer unused) {
    (void)context;(void)unused;
    if(gtk_gl_area_get_error(area)) {
-      if(!g_object_get_data(G_OBJECT(area),"rr-wf-error-logged")) {
-         const GError *error=gtk_gl_area_get_error(area);
-         Log(LOG_WARN,"gtk.waterfall",
-             "Waterfalls: CPU/Cairo fallback (OpenGL context failed: %s)",
-             error?error->message:"unknown error");
-         g_object_set_data(G_OBJECT(area),"rr-wf-error-logged",
-                           GINT_TO_POINTER(1));
-      }
+      waterfall_gpu_context_check(area);
       return TRUE;
    }
    const gboolean is_rf=GPOINTER_TO_INT(
@@ -4216,14 +4247,15 @@ static void waterfall_gl_stats_surface(GString *report,const char *kind,GtkWidge
    const GError *error=gtk_gl_area_get_error(GTK_GL_AREA(area));
    g_string_append_printf(report,
        "%s: realized=%s mapped=%s ready=%s failed=%s\n"
-       "  renderer=%s attempts=%" G_GUINT64_FORMAT " GPU frames=%" G_GUINT64_FORMAT "\n"
-       "  context error=%s\n",
+       "  renderer=%s context attempts=%" G_GUINT64_FORMAT
+       " shader attempts=%" G_GUINT64_FORMAT " GPU frames=%" G_GUINT64_FORMAT "\n"
+       "  offscreen ancestor=%s context error=%s\n",
        kind,gtk_widget_get_realized(area)?"yes":"no",
        gtk_widget_get_mapped(area)?"yes":"no",
-       state&&state->ready?"yes":"no",state&&state->failed?"yes":"no",
+       state&&state->ready&&!error?"yes":"no",(error||(state&&state->failed))?"yes":"no",
        state&&state->renderer[0]?state->renderer:"not probed",
-       state?state->init_attempts:0,state?state->frames:0,
-       error?error->message:"none");
+       state?state->context_attempts:0,state?state->init_attempts:0,state?state->frames:0,
+       waterfall_gl_offscreen(area)?"yes":"no",error?error->message:"none");
 }
 static void waterfall_gl_retry_surface(GtkWidget *drawing) {
    if(!drawing)return;
@@ -4231,15 +4263,17 @@ static void waterfall_gl_retry_surface(GtkWidget *drawing) {
    if(!area)return;
    rr_wf_gl_state_t *state=g_object_get_data(G_OBJECT(area),"rr-wf-gl-state");
    if(!state)return;
-   if(gtk_widget_get_realized(area)) {
-      rr_wf_gl_release(area,NULL);
-      gtk_widget_unrealize(area);
-      gtk_gl_area_set_error(GTK_GL_AREA(area),NULL);
-      gtk_widget_realize(area);
-   }
+   const gboolean realized=gtk_widget_get_realized(area);
+   const gboolean mapped=gtk_widget_get_mapped(area);
+   if (mapped) gtk_widget_unmap(area);
+   if (realized) gtk_widget_unrealize(area); /* release via unrealize signal */
+   gtk_gl_area_set_error(GTK_GL_AREA(area),NULL);
    state->failed=FALSE;
    state->ready=FALSE;
+   state->renderer[0]=0;
    g_object_set_data(G_OBJECT(area),"rr-wf-error-logged",NULL);
+   if (realized) gtk_widget_realize(area);
+   if (mapped && !gtk_widget_get_mapped(area)) gtk_widget_map(area);
    waterfall_gpu_queue(drawing);
 }
 #endif
@@ -4281,6 +4315,12 @@ char *rr_gtk_waterfall_gl_stats(void) {
    g_string_append_printf(report,
        "OpenGL compiled=yes libepoxy=yes\nRR_WATERFALL_SOFTWARE=%s\nGPU-only-3D=%s\n",
        override?override:"unset",waterfall_3d_requires_gpu()?"yes":"no");
+   GdkDisplay *display=gdk_display_get_default();
+   g_string_append_printf(report,"GTK=%u.%u.%u GDK backend=%s\nGDK_BACKEND=%s GDK_GL=%s\n",
+       gtk_get_major_version(),gtk_get_minor_version(),gtk_get_micro_version(),
+       display?G_OBJECT_TYPE_NAME(display):"none",
+       g_getenv("GDK_BACKEND")?g_getenv("GDK_BACKEND"):"unset",
+       g_getenv("GDK_GL")?g_getenv("GDK_GL"):"unset");
    guint af=0,rf=0;
    for(GList *it=af_viewers;it;it=it->next) {
       spectrum_panel_t *p=it->data;

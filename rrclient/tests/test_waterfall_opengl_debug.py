@@ -20,6 +20,17 @@ assert 'gtk_gl_area_set_error(GTK_GL_AREA(area),NULL);' in view
 assert 'state->failed=FALSE;' in view
 assert 'waterfall_gpu_queue(drawing);' in view
 assert 'state->init_attempts++' in gpu
+assert 'state->context_attempts++' in view
+assert 'g_signal_connect_after(gpu,"realize"' in view
+assert 'waterfall_gpu_context_check(GTK_GL_AREA(widget));' in view
+assert 'offscreen ancestor=%s' in view
+assert 'GDK backend=%s' in view
+panel = (root / "rrclient/gtk/gtk.floating-panel.c").read_text()
+chat = (root / "rrclient/gtk/gtk.chat.c").read_text()
+assert 'if (!native_surface) {' in panel
+assert 'face = p->panel_scale_wrapper;' in panel
+assert 'return panel_new_internal(overlay, tabs, id, title, TRUE);' in panel
+assert chat.count('rr_floating_panel_new_native(') == 3
 assert 'state->frames++' in gpu
 # The only OpenGL indicator is the right-side status/menu button.
 assert window.count('rr_gl_indicator_new();') == 1

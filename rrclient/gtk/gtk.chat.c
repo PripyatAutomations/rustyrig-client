@@ -2528,7 +2528,7 @@ static bool extra_rf_create(unsigned slot) {
    extra_rf_id(slot, id);
    ExtraRf *p = g_new0(ExtraRf, 1);
    p->slot = slot;
-   p->panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "RF Spectrum");
+   p->panel = rr_floating_panel_new_native(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "RF Spectrum");
    if (!p->panel) {
       g_free(p);
       return false;
@@ -2604,7 +2604,7 @@ static bool extra_af_create(unsigned slot) {
    g_snprintf(block, sizeof(block), "proc.utility.%u", slot + 1);
    ExtraAf *p = g_new0(ExtraAf, 1);
    p->slot = slot;
-   p->panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "AF Waterfall");
+   p->panel = rr_floating_panel_new_native(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "AF Waterfall");
    if (!p->panel) {
       g_free(p);
       return false;
@@ -3026,7 +3026,7 @@ static void room_rf_panel_refresh(void) {
       if (!GTK_IS_OVERLAY(root) || !GTK_IS_NOTEBOOK(main_notebook)) {
          return;
       }
-      room_rf_panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), "rf-spectrum", "RF Spectrum");
+      room_rf_panel = rr_floating_panel_new_native(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), "rf-spectrum", "RF Spectrum");
 
       if (!room_rf_panel) {
          return;

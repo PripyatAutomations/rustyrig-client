@@ -13,7 +13,7 @@ typedef struct {
 typedef struct {
    GLuint program,vertex_shader,fragment_shader,vao,vbo;
    gboolean ready,failed;
-   guint64 frames,init_attempts;
+   guint64 frames,init_attempts,context_attempts;
    char renderer[128];
 } rr_wf_gl_state_t;
 typedef double (*rr_wf_gl_sample_t)(const void *,unsigned,unsigned,unsigned);
