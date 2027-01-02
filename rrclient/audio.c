@@ -1403,21 +1403,22 @@ static unsigned rx_sink_channels = 2, rx_sink_left_channel = 0, rx_sink_right_ch
 static volatile gint audio_primary_speaker_muted;
 /* Independent HQ speaker fan-out: primary dsp0 and each secondary sink
  * have separate connection and gain state. */
+#include <rrclient/audio.graph-devices.h>
 #define HQ_PRIMARY_ROUTE_KEY "audio.graph.hq.primary-connected"
 #define HQ_PRIMARY_AUTO_KEY "audio.graph.auto-wire.primary-hq"
 /* Selected host endpoints are persisted with the graph, not duplicated in
  * legacy config-file device fields. A blank inventory selects the system
  * Pulse/PipeWire endpoint, whose physical sink/source is user-controlled. */
-#define RR_GRAPH_CAPTURE_INVENTORY "audio.graph.devices.capture"
-#define RR_GRAPH_PLAYBACK_INVENTORY "audio.graph.devices.playback"
 static char *audio_graph_capture_inventory;
 static char *audio_graph_playback_inventory;
 static bool audio_graph_devices_loaded;
 static void audio_graph_devices_reload(void) {
    g_free(audio_graph_capture_inventory);
    g_free(audio_graph_playback_inventory);
-   audio_graph_capture_inventory = rrclient_database_setting_get(RR_GRAPH_CAPTURE_INVENTORY);
-   audio_graph_playback_inventory = rrclient_database_setting_get(RR_GRAPH_PLAYBACK_INVENTORY);
+   char *document = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+   audio_graph_capture_inventory = rr_audio_graph_devices_list(document, TRUE);
+   audio_graph_playback_inventory = rr_audio_graph_devices_list(document, FALSE);
+   g_free(document);
    audio_graph_devices_loaded = true;
 }
 static const char *audio_graph_devices_list(bool capture) {
