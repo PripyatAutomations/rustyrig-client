@@ -1748,15 +1748,6 @@ static gboolean routing_intent_present(const routing_wire_intent_t *intent,
          return TRUE;
    return FALSE;
 }
-static gboolean routing_wire_auto_managed(const char *from, const char *to) {
-   for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
-      const routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
-      if (intent->auto_managed && intent->kind == RR_AG_NORMAL &&
-          !strcmp(intent->from, from) && !strcmp(intent->to, to))
-         return TRUE;
-   }
-   return FALSE;
-}
 static gboolean routing_wire_is_pending(const rr_audio_graph_snapshot_t *g,
                                         const rr_ag_view_link_t *link) {
    for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
@@ -10914,6 +10905,7 @@ typedef struct {
    const routing_wire_owner_t *owners;
    gboolean primary_hq_auto;
    GHashTable *secondary_auto; /* Auto-owned mixer destination IDs. */
+   GHashTable *auto_intent_pairs; /* Saved graph-intent provenance. */
 } routing_wire_capture_t;
 static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) {
    const routing_wire_capture_t *capture = user;
@@ -10946,11 +10938,14 @@ static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) 
    /* Only provenance-marked, automatically managed routes glow. A manual
     * wire between the same blocks has no halo. Preserve the Cairo path
     * for the shared renderer's normal cable stroke. */
+   char pair[sizeof(wire->source) + sizeof(wire->destination) + 2];
+   g_snprintf(pair, sizeof(pair), "%s\037%s", wire->source, wire->destination);
    if (wire->owner == ROUTING_WIRE_LINK &&
        ((capture->primary_hq_auto &&
          !strcmp(wire->source, "local.mix.rx.hq") &&
          !strcmp(wire->destination, "local.dsp0.speaker.hq")) ||
-        routing_wire_auto_managed(wire->source, wire->destination) ||
+        (capture->auto_intent_pairs &&
+         g_hash_table_contains(capture->auto_intent_pairs, pair)) ||
         (!strcmp(wire->source, "local.mix.rx.hq") &&
          capture->secondary_auto &&
          g_hash_table_contains(capture->secondary_auto, wire->destination)))) {
@@ -11937,6 +11932,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
     * provenance briefly rather than scanning persistent settings for each
     * frame. Manual edits become visible at the next refresh (<= 250 ms). */
    static GHashTable *secondary_auto_cache;
+   static GHashTable *auto_intent_cache;
    static gboolean primary_auto_cache;
    static gint64 provenance_refresh_us;
    const gint64 provenance_now = g_get_monotonic_time();
@@ -11946,6 +11942,17 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                                        g_free, NULL);
       else
          g_hash_table_remove_all(secondary_auto_cache);
+      if (!auto_intent_cache)
+         auto_intent_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                   g_free, NULL);
+      else
+         g_hash_table_remove_all(auto_intent_cache);
+      for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+         const routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+         if (intent->auto_managed && intent->kind == RR_AG_NORMAL)
+            g_hash_table_add(auto_intent_cache,
+               g_strdup_printf("%s\037%s", intent->from, intent->to));
+      }
       char *primary_auto = rrclient_database_setting_get(
          "audio.graph.auto-wire.primary-hq");
       primary_auto_cache = primary_auto &&
@@ -11970,7 +11977,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       .graph = g, .edges = edges, .indices = edge_indices,
       .owners = edge_owners,
       .primary_hq_auto = primary_auto_cache,
-      .secondary_auto = secondary_auto_cache
+      .secondary_auto = secondary_auto_cache,
+      .auto_intent_pairs = auto_intent_cache
    };
    rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
                                        routing_capture_graph_wire, (gpointer)&capture);
