@@ -10909,6 +10909,7 @@ typedef struct {
    const guint *indices;
    const routing_wire_owner_t *owners;
    gboolean primary_hq_auto;
+   GHashTable *secondary_auto; /* Auto-owned mixer destination IDs. */
 } routing_wire_capture_t;
 static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) {
    const routing_wire_capture_t *capture = user;
@@ -10945,7 +10946,10 @@ static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) 
        ((capture->primary_hq_auto &&
          !strcmp(wire->source, "local.mix.rx.hq") &&
          !strcmp(wire->destination, "local.dsp0.speaker.hq")) ||
-        routing_wire_auto_managed(wire->source, wire->destination))) {
+        routing_wire_auto_managed(wire->source, wire->destination) ||
+        (!strcmp(wire->source, "local.mix.rx.hq") &&
+         capture->secondary_auto &&
+         g_hash_table_contains(capture->secondary_auto, wire->destination)))) {
       cairo_save(cr);
       cairo_set_source_rgba(cr, .98, .25, .69, .24);
       cairo_set_line_width(cr, 7.5);
@@ -11926,14 +11930,30 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
    char *primary_auto = rrclient_database_setting_get("audio.graph.auto-wire.primary-hq");
+   GHashTable *secondary_auto = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+   for (guint i = 0; i < g->node_count; i++) {
+      const char *mixer = g->nodes[i].id;
+      if (!rr_client_is_speaker_mixer(mixer)) continue;
+      gchar *speaker = rr_client_speaker_from_mixer(mixer);
+      if (!speaker) continue;
+      char *key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", speaker);
+      char *state = rrclient_database_setting_get(key);
+      if (state && !strcmp(state, "auto"))
+         g_hash_table_add(secondary_auto, g_strdup(mixer));
+      g_free(state);
+      g_free(key);
+      g_free(speaker);
+   }
    const routing_wire_capture_t capture = {
       .graph = g, .edges = edges, .indices = edge_indices,
       .owners = edge_owners,
-      .primary_hq_auto = primary_auto && !g_ascii_strcasecmp(primary_auto, "true")
+      .primary_hq_auto = primary_auto && !g_ascii_strcasecmp(primary_auto, "true"),
+      .secondary_auto = secondary_auto
    };
    rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
                                        routing_capture_graph_wire, (gpointer)&capture);
    g_free(primary_auto);
+   g_hash_table_unref(secondary_auto);
    routing_multiway_face_draw(cr);
    cairo_new_path(cr);
    /* Low-cost, view-only affordance. Exact socket/routing validation still
