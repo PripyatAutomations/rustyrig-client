@@ -11888,6 +11888,10 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                event_emit("client.audio.route.changed", NULL, NULL);
             }
          } else if (req->output == 'D') {
+            char *ownership_key = g_strdup_printf(
+               "audio.graph.auto-wire.secondary.%s", ep->id);
+            rrclient_database_setting_set(ownership_key, "manual");
+            g_free(ownership_key);
             audio_extra_mixer_disable(ep);
             rrclient_database_setting_delete(enabled_key);
             char *mixer_id = audio_device_mixer_id(ep);
