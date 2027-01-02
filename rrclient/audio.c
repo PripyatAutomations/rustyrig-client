@@ -9297,7 +9297,7 @@ static void audio_pulse_stream_sink_name_refresh(void) {
    GError *error = NULL;
    GSubprocess *child = g_subprocess_new(
       G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
-      &error, "pactl", "list", "sinks", "short", NULL);
+      &error, "pactl", "list", "short", "sinks", NULL);
    if (child) {
       g_subprocess_communicate_utf8_async(child, NULL, NULL,
          audio_pulse_stream_sink_name_done, NULL);
@@ -10949,7 +10949,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   g_snprintf(node->rig, sizeof(node->rig),
                      "Pulse/PipeWire stream output: %s",
                      pulse_stream_sink_name[0] ? pulse_stream_sink_name :
-                     "sink index pending");
+                     "resolving sink name...");
                } else {
                   g_snprintf(node->rig, sizeof(node->rig),
                      "Pulse default speaker%s%.75s (stream destination unverified)",
