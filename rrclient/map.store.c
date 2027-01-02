@@ -444,6 +444,124 @@ bool rr_map_grid_place_lookup(const char *grid, rr_map_grid_place_t *out) {
    g_free(user_dir);
    return out->country[0] || out->region[0] || out->place[0];
 }
+/* Own connection so attaching a dataset never mutates a live writer.
+ * The only attached path is obtained from our existing store, not SQL
+ * supplied by a caller. URI mode=ro protects both files independently. */
+bool rr_map_gis_open_readonly(const rr_map_store_t *store, sqlite3 **out) {
+   if(!out)return false;
+   *out=NULL;
+   if(!store || !store->map || !store->spots)return false;
+   const char *geo=sqlite3_db_filename(store->map,"main");
+   const char *spots=sqlite3_db_filename(store->spots,"main");
+   if(!geo || !*geo || !spots || !*spots)return false;
+   gchar *uri=g_filename_to_uri(spots,NULL,NULL);
+   if(!uri)return false;
+   gchar *readonly=g_strconcat(uri,"?mode=ro",NULL);
+   g_free(uri);
+   sqlite3 *db=NULL;
+   sqlite3_stmt *q=NULL;
+   bool ok=sqlite3_open_v2(geo,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_URI|SQLITE_OPEN_FULLMUTEX,NULL)==SQLITE_OK;
+   if(ok) {
+      sqlite3_busy_timeout(db,250);
+      if(store->spatialite) {
+         sqlite3_enable_load_extension(db,1);
+         ok=sqlite3_load_extension(db,"mod_spatialite",NULL,NULL)==SQLITE_OK;
+         sqlite3_enable_load_extension(db,0);
+      }
+   }
+   if(ok)ok=sqlite3_prepare_v2(db,"ATTACH DATABASE ?1 AS history",-1,&q,NULL)==SQLITE_OK;
+   if(ok)ok=sqlite3_bind_text(q,1,readonly,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+             sqlite3_step(q)==SQLITE_DONE;
+   sqlite3_finalize(q);
+   g_free(readonly);
+   if(ok)ok=sqlite3_db_readonly(db,"main")==1 &&
+             sqlite3_db_readonly(db,"history")==1 &&
+             sqlite3_exec(db,"PRAGMA query_only=ON",NULL,NULL,NULL)==SQLITE_OK;
+   if(!ok) {if(db)sqlite3_close(db);return false;}
+   *out=db;
+   return true;
+}
+
+/* Indexed time window and spherical-cap bounding box before exact
+ * great-circle filtering. Longitude wrap and polar caps are explicit.
+ * No spatial extension required for the reception position query. */
+rr_map_query_status_t rr_map_query_spots(const rr_map_store_t *store,
+   const rr_map_spot_query_t *query, rr_map_spot_result_t *rows,
+   size_t capacity, size_t *count) {
+   if(count)*count=0;
+   if(!query || !rows || !count || !capacity || capacity>RR_MAP_QUERY_MAX_RESULTS ||
+      !isfinite(query->lat) || fabs(query->lat)>90. ||
+      !isfinite(query->lon) || fabs(query->lon)>180. ||
+      !isfinite(query->radius_km) || query->radius_km<0. ||
+      query->radius_km>20020. || query->since<0 || query->until<query->since ||
+      (query->callsign_prefix && strlen(query->callsign_prefix)>32) ||
+      (query->mode && strlen(query->mode)>32))
+      return RR_MAP_QUERY_ERROR;
+   const double rad=M_PI/180., radius=6371.;
+   const double angular=fmin(M_PI,query->radius_km/radius);
+   const double latitude=query->lat*rad;
+   const double south=fmax(-90.,query->lat-angular/rad);
+   const double north=fmin(90.,query->lat+angular/rad);
+   double half_lon=180.;
+   if(south> -90. && north<90.)
+      half_lon=asin(fmin(1.,sin(angular)/cos(latitude)))/rad;
+   sqlite3 *db=NULL;
+   if(!rr_map_gis_open_readonly(store,&db))return RR_MAP_QUERY_ERROR;
+   sqlite3_stmt *q=NULL;
+   const char *sql=
+      "SELECT id,received_at,frequency_hz,lat,lon,callsign,grid,mode,snr "
+      "FROM history.spots WHERE received_at BETWEEN ?1 AND ?2 "
+      "AND lat BETWEEN ?3 AND ?4 "
+      "AND (abs(lon-?5)<=?6 OR abs(lon-?5)>=360.-?6) "
+      "AND (?7='' OR substr(callsign,1,length(?7))=?7 COLLATE NOCASE) "
+      "AND (?8='' OR mode=?8 COLLATE NOCASE) AND (?9=0 OR is_cq=1) "
+      "ORDER BY received_at DESC,id DESC LIMIT 20001";
+   if(sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK) {
+      sqlite3_close(db);return RR_MAP_QUERY_ERROR;
+   }
+   sqlite3_bind_int64(q,1,query->since);
+   sqlite3_bind_int64(q,2,query->until);
+   sqlite3_bind_double(q,3,south);
+   sqlite3_bind_double(q,4,north);
+   sqlite3_bind_double(q,5,query->lon);
+   sqlite3_bind_double(q,6,half_lon);
+   sqlite3_bind_text(q,7,query->callsign_prefix?query->callsign_prefix:"",-1,SQLITE_TRANSIENT);
+   sqlite3_bind_text(q,8,query->mode?query->mode:"",-1,SQLITE_TRANSIENT);
+   sqlite3_bind_int(q,9,query->cq_only);
+   rr_map_query_status_t status=RR_MAP_QUERY_OK;
+   unsigned scanned=0;
+   int rc;
+   while((rc=sqlite3_step(q))==SQLITE_ROW) {
+      if(++scanned>20000) {status=RR_MAP_QUERY_TRUNCATED;break;}
+      const double lat=sqlite3_column_double(q,3),lon=sqlite3_column_double(q,4);
+      if(!isfinite(lat) || fabs(lat)>90. || !isfinite(lon) || fabs(lon)>180.)continue;
+      const double dlat=(lat-query->lat)*rad;
+      const double dlon=remainder(lon-query->lon,360.)*rad;
+      const double x=sin(dlat/2.),y=sin(dlon/2.);
+      const double hav=x*x+cos(latitude)*cos(lat*rad)*y*y;
+      const double distance=2.*radius*asin(sqrt(fmin(1.,fmax(0.,hav))));
+      if(distance>query->radius_km+1e-8)continue;
+      if(*count==capacity) {status=RR_MAP_QUERY_TRUNCATED;break;}
+      rr_map_spot_result_t *out=&rows[(*count)++];
+      memset(out,0,sizeof(*out));
+      out->id=sqlite3_column_int64(q,0);
+      out->received_at=sqlite3_column_int64(q,1);
+      out->frequency_hz=sqlite3_column_int64(q,2);
+      out->lat=lat;out->lon=lon;out->distance_km=distance;
+      const char *call=(const char *)sqlite3_column_text(q,5);
+      const char *grid=(const char *)sqlite3_column_text(q,6);
+      const char *mode=(const char *)sqlite3_column_text(q,7);
+      g_strlcpy(out->callsign,call?call:"",sizeof(out->callsign));
+      g_strlcpy(out->grid,grid?grid:"",sizeof(out->grid));
+      g_strlcpy(out->mode,mode?mode:"",sizeof(out->mode));
+      out->snr_known=sqlite3_column_type(q,8)!=SQLITE_NULL;
+      out->snr=sqlite3_column_double(q,8);
+   }
+   if(rc!=SQLITE_DONE && rc!=SQLITE_ROW) { *count=0;status=RR_MAP_QUERY_ERROR; }
+   sqlite3_finalize(q);
+   sqlite3_close(db);
+   return status;
+}
 /* Persist only a validated locator attached to a captured identity. */
 static void bind_provenance(sqlite3_stmt *q,int index,const char *origin,const char *grid) {
    bool known=origin && *origin && strlen(origin)<1024;

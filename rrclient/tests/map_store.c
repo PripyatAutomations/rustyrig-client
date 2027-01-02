@@ -127,6 +127,39 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM spots") == 3);
    assert(count(map.spots, "SELECT count(*) FROM spots WHERE is_cq=1") == 1);
    assert(count(map.spots, "SELECT count(*) FROM spots WHERE is_cq=0") == 2);
+   /* Read-only cross-file queries, with both writers kept open. */
+   sqlite3 *gis=NULL;
+   assert(rr_map_gis_open_readonly(&map,&gis));
+   assert(sqlite3_db_readonly(gis,"main")==1);
+   assert(sqlite3_db_readonly(gis,"history")==1);
+   assert(count(gis,"SELECT count(*) FROM history.spots LEFT JOIN main.rr_map_layers ON 1=0")==3);
+   assert(sqlite3_exec(gis,"DELETE FROM history.spots",NULL,NULL,NULL)==SQLITE_READONLY);
+   sqlite3_close(gis);
+   rr_map_spot_result_t matches[3]={0};
+   size_t nmatch=0;
+   rr_map_spot_query_t query={.lat=41.5,.lon=-73.,.radius_km=50.,
+      .since=1733000000,.until=1733000040,.mode="FT8"};
+   assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==2);
+   assert(!strcmp(matches[0].callsign,"W1XYZ") && matches[0].distance_km<.001);
+   assert(rr_map_query_spots(&map,&query,matches,1,&nmatch)==RR_MAP_QUERY_TRUNCATED && nmatch==1);
+   query.callsign_prefix="k1";query.cq_only=true;
+   assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==1);
+   assert(matches[0].snr_known && matches[0].snr==-12.5);
+   query.callsign_prefix="K%"; /* literal prefix, not a SQL wildcard */
+   assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==0);
+   assert(sqlite3_exec(map.spots,"INSERT INTO spots(received_at,source,mode,callsign,grid,lat,lon)"
+      " VALUES(1733000040,'fixture','aprs','DATELINE','',0,-179.9)",NULL,NULL,NULL)==SQLITE_OK);
+   query=(rr_map_spot_query_t){.lat=0.,.lon=179.9,.radius_km=30.,
+      .since=1733000000,.until=1733000040};
+   assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==1);
+   assert(matches[0].distance_km>22. && matches[0].distance_km<23.);
+   query.radius_km=10.;
+   assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==0);
+   query.radius_km=NAN;
+   assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_ERROR);
+   assert(sqlite3_exec(map.spots,"DELETE FROM spots WHERE callsign='DATELINE';"
+      "DELETE FROM callsign_seen WHERE callsign='DATELINE'",NULL,NULL,NULL)==SQLITE_OK);
+   assert(count(map.spots,"SELECT count(*) FROM spots")==3);
    /* Age pruning is independent of the raw logging checkbox and
     * preserves recent grids + APRS fixes. */
    assert(rr_map_spot_add(&map, "old", "ft8", "N1OLD", "FN31", 7074000, "CQ N1OLD FN31", 1700000000));

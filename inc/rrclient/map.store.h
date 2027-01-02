@@ -34,6 +34,34 @@ typedef struct {
 } rr_map_grid_place_t;
 bool rr_map_grid_place_lookup(const char *grid, rr_map_grid_place_t *out);
 
+/* Dedicated read-only GIS connection: main is the geography cache,
+ * history is the attached spots database. Caller closes the connection.
+ * No settings/client.db, operator writes or arbitrary script SQL. */
+bool rr_map_gis_open_readonly(const rr_map_store_t *store, sqlite3 **out);
+
+/* UTC Unix seconds, decimal degrees, spherical great-circle km.
+ * Grid coordinates are cell-center estimates. Most recent matches first.
+ * TRUNCATED means more results/candidates may exist. Caller owns rows. */
+#define RR_MAP_QUERY_MAX_RESULTS 500
+typedef struct {
+   double lat, lon, radius_km;
+   int64_t since, until;
+   const char *callsign_prefix, *mode;
+   bool cq_only;
+} rr_map_spot_query_t;
+typedef struct {
+   int64_t id, received_at, frequency_hz;
+   double lat, lon, distance_km, snr;
+   bool snr_known;
+   char callsign[33], grid[9], mode[33];
+} rr_map_spot_result_t;
+typedef enum {
+   RR_MAP_QUERY_ERROR=-1, RR_MAP_QUERY_OK=0, RR_MAP_QUERY_TRUNCATED=1
+} rr_map_query_status_t;
+rr_map_query_status_t rr_map_query_spots(const rr_map_store_t *store,
+   const rr_map_spot_query_t *query, rr_map_spot_result_t *rows,
+   size_t capacity, size_t *count);
+
 /* Only explicitly located decodes become markers. Recent observations persist
  * in spots.sqlite3; optional full raw-decode logging remains opt-in. */
 /* Returns true only for a standalone CQ token, not substrings of callsigns. */
