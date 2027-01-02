@@ -11092,9 +11092,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                      pulse_stream_sink_name[0] ? pulse_stream_sink_name :
                      "resolving sink name...");
                } else {
-                  g_snprintf(node->rig, sizeof(node->rig),
-                     "Pulse default speaker%s%.75s (stream destination unverified)",
-                     pulse_default_sink[0] ? ": " : "", pulse_default_sink);
+                  g_strlcpy(node->rig,
+                     speaker_wired ? "Pulse default speaker (destination not yet available)" :
+                     "Pulse default speaker (not connected)",
+                     sizeof(node->rig));
                }
             }
             for (unsigned device_slot = 0; device_slot < extra_audio_count; device_slot++) {
@@ -11257,7 +11258,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                "Pulse microphone input: %s (%u Hz)",
                pulse_stream_source_name[0] ? pulse_stream_source_name :
                pulse_stream_source_index >= 0 ? "resolving source..." :
-               "default (stream destination unverified)", node->rate_hz);
+               "system default (idle)", node->rate_hz);
             continue;
          }
          if (g_str_has_prefix(node->id, "local.src.") && strcmp(node->id, "local.dsp0.mic.lq")) {
@@ -11275,7 +11276,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             const char *rate = cfg_get("audio.capture-rate");
             g_snprintf(node->rig, sizeof(node->rig), "Pulse microphone 16 kHz: %.48s (%s capture)",
                        pulse_stream_source_name[0] ? pulse_stream_source_name :
-                       "default (stream destination unverified)",
+                       "system default (idle)",
                        !rate || !strcmp(rate, "auto") ? "48 kHz"
                        : !strcmp(rate, "44100")       ? "44.1 kHz"
                        : !strcmp(rate, "48000")       ? "48 kHz"
