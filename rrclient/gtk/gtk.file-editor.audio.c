@@ -613,6 +613,9 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    client_audio_setup_t *ui = userdata;
    gchar *captures = client_audio_collect(ui->capture);
    gchar *playbacks = client_audio_collect(ui->playback);
+   /* The visible system-default choice means zero explicit devices. */
+   if (!strcmp(playbacks, "none"))
+      playbacks[0] = 0;
    gchar **cap = g_strsplit(captures, ";", -1);
    const char *primary_capture = cap[0] && *cap[0] ? cap[0] : "none";
    /* An empty playback list uses the Pulse/PipeWire default speaker.
