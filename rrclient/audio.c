@@ -5044,7 +5044,9 @@ static void audio_extra_start(void) {
          char *auto_state = rrclient_database_setting_get(auto_key);
          char *auto_setting = rrclient_database_setting_get("audio.graph.auto-plumb");
          bool auto_enabled = !auto_setting || g_ascii_strcasecmp(auto_setting, "false");
-         if (!auto_state && ep->sources && g_hash_table_size(ep->sources)) {
+         if (!auto_state && ((saved && strcmp(saved, "true")) ||
+                             (ep->sources && g_hash_table_size(ep->sources)))) {
+            /* Existing disabled mixer or user-authored sources always win. */
             rrclient_database_setting_set(auto_key, "manual");
          } else if (!auto_state && auto_enabled && ep->mixer &&
                     audio_device_mixer_rate(ep) == audio_hq_output_rate()) {
