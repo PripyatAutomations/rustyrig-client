@@ -661,6 +661,18 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    g_free(captures);
    g_free(playbacks);
 }
+static void client_audio_open_pavucontrol(GtkButton *button, gpointer userdata) {
+   (void)button;
+   client_audio_setup_t *ui = userdata;
+   gchar *argv[] = {"pavucontrol", NULL};
+   GError *error = NULL;
+   if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                      NULL, NULL, NULL, &error)) {
+      gtk_label_set_text(GTK_LABEL(ui->status),
+         error ? error->message : "Could not launch pavucontrol");
+      g_clear_error(&error);
+   }
+}
 GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
    gtk_container_set_border_width(GTK_CONTAINER(page), 12);
@@ -737,11 +749,22 @@ GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    GtkWidget *refresh = gtk_button_new_with_label("Refresh devices");
    GtkWidget *apply = gtk_button_new_with_label("Apply selections");
+   GtkWidget *pulse_control = gtk_button_new_with_label("PulseAudio mixer…");
+   gchar *pavucontrol_path = g_find_program_in_path("pavucontrol");
+   gtk_widget_set_sensitive(pulse_control, pavucontrol_path != NULL);
+   gtk_widget_set_tooltip_text(pulse_control, pavucontrol_path ?
+      "Open pavucontrol to choose the physical default sink/source and move "
+      "RustyRig's Pulse streams. Used for system-default graph devices." :
+      "Install pavucontrol to manage PulseAudio/PipeWire default streams.");
+   g_free(pavucontrol_path);
    gtk_box_pack_start(GTK_BOX(buttons), refresh, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(buttons), apply, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(buttons), pulse_control, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(page), buttons, FALSE, FALSE, 0);
    g_signal_connect(refresh, "clicked", G_CALLBACK(client_audio_setup_refresh), ui);
    g_signal_connect(apply, "clicked", G_CALLBACK(client_audio_setup_apply), ui);
+   g_signal_connect(pulse_control, "clicked",
+                    G_CALLBACK(client_audio_open_pavucontrol), ui);
    client_audio_setup_refresh(NULL, ui);
    return page;
 }
