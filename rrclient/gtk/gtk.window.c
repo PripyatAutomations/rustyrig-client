@@ -48,8 +48,8 @@
 #include <time.h>
 
 extern GtkWidget *main_window, *main_notebook, *rr_main_toolbar, *status_tab, *log_tab, *host_log_tab;
-/* A small extension to the existing Debug menu, rather than an additional
- * diagnostics dialog. The renderer functions report to the normal Log tab. */
+extern GtkWidget *gtk_debug_menu_button_new(void);
+/* OpenGL controls belong to the single GL status menu. */
 static void rr_debug_gl_stats_activate(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    char *report=rr_gtk_waterfall_gl_stats();
