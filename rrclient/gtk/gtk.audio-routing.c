@@ -1464,6 +1464,7 @@ typedef struct {
    rrui_patch_wire_state_t state;
    gint64 last_attempt;
    gboolean pending; /* Not yet acknowledged by a runtime snapshot. */
+   gboolean auto_managed; /* Saved provenance, not a signal-type heuristic. */
 } routing_wire_intent_t;
 static GPtrArray *routing_wire_intents;
 /* Deleted wires are not ghost wires. Keep a per-lane suppression record
@@ -1683,6 +1684,7 @@ static void routing_intents_restore(GKeyFile *file, const rr_audio_graph_snapsho
          intent->kind == RR_AG_CONTROL ? RR_SIGNAL_BOOL : RR_SIGNAL_PCM;
       intent->state = RRUI_PATCH_WIRE_PENDING;
       intent->pending = TRUE;
+      intent->auto_managed = g_key_file_get_boolean(file, section, "auto_managed", NULL);
       /* An old source -> converter intent is the actual authored RX
        * cable. The converter -> modem leg was never a separate edit. */
       char target[64];
@@ -1736,6 +1738,7 @@ static void routing_intents_save(GKeyFile *file) {
       g_key_file_set_integer(file, section, "source_port", (gint)intent->source_port);
       g_key_file_set_integer(file, section, "destination_port", (gint)intent->destination_port);
       g_key_file_set_integer(file, section, "signal_type", (gint)intent->signal_type);
+      g_key_file_set_boolean(file, section, "auto_managed", intent->auto_managed);
    }
 }
 static gboolean routing_intent_present(const routing_wire_intent_t *intent,
@@ -1743,6 +1746,15 @@ static gboolean routing_intent_present(const routing_wire_intent_t *intent,
    for (guint i = 0; i < g->link_count; i++)
       if (routing_intent_matches(intent, g, &g->links[i]))
          return TRUE;
+   return FALSE;
+}
+static gboolean routing_wire_auto_managed(const char *from, const char *to) {
+   for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+      const routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+      if (intent->auto_managed && intent->kind == RR_AG_NORMAL &&
+          !strcmp(intent->from, from) && !strcmp(intent->to, to))
+         return TRUE;
+   }
    return FALSE;
 }
 static gboolean routing_wire_is_pending(const rr_audio_graph_snapshot_t *g,
@@ -1978,6 +1990,84 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
       return TRUE;
    }
    return FALSE;
+}
+/* Seed only previously untouched local SDR sources. Once a user changes any
+ * RX cable, the source becomes manually owned and stays that way across
+ * restarts. DCC/private voice and TX/PTT paths are deliberately excluded. */
+static void routing_auto_plumb_sdr(rr_audio_graph_snapshot_t *graph) {
+   if (!graph || !routing_auto_plumb()) return;
+   for (guint src = 0; src < graph->node_count; src++) {
+      const rr_ag_view_node_t *node = &graph->nodes[src];
+      if (!audio_local_sdr_source_id(node->id)) continue;
+      char *key = g_strdup_printf("audio.graph.auto-wire.sdr.%s", node->id);
+      char *state = rrclient_database_setting_get(key);
+      if (state) {
+         g_free(state);
+         g_free(key);
+         continue;
+      }
+      gboolean authored = FALSE;
+      for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+         const routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+         if (!strcmp(intent->from, node->id)) {
+            authored = TRUE;
+            break;
+         }
+      }
+      for (guint i = 0; !authored && i < graph->link_count; i++)
+         if (graph->links[i].src == src && graph->links[i].kind == RR_AG_NORMAL)
+            authored = TRUE;
+      if (authored) {
+         rrclient_database_setting_set(key, "manual");
+         g_free(key);
+         continue;
+      }
+      const guint rate = node->downstream_rate_hz ?
+                         node->downstream_rate_hz : node->rate_hz;
+      if (!rate) {
+         g_free(key);
+         continue;
+      }
+      const char *bus = rate > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
+      guint dst = graph->node_count;
+      for (guint i = 0; i < graph->node_count; i++)
+         if (!strcmp(graph->nodes[i].id, bus)) {
+            dst = i;
+            break;
+         }
+      if (dst == graph->node_count || graph->nodes[dst].rate_hz != rate ||
+          graph->link_count >= RR_AUDIO_GRAPH_MAX_LINKS) {
+         g_free(key);
+         continue;
+      }
+      rr_ag_view_link_t *edge = &graph->links[graph->link_count++];
+      *edge = (rr_ag_view_link_t){
+         .src = src, .dst = dst, .kind = RR_AG_NORMAL,
+         .channels = RR_AG_CHANNEL_STEREO,
+         .src_channels = RR_AG_CHANNEL_STEREO,
+         .dst_channels = RR_AG_CHANNEL_STEREO
+      };
+      routing_intent_add(graph, edge);
+      for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+         routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+         if (routing_intent_matches(intent, graph, edge))
+            intent->auto_managed = TRUE;
+      }
+      rrclient_database_setting_set(key, "auto");
+      Log(LOG_INFO, "gtk.routing", "Auto-plumb SDR %s -> %s", node->id, bus);
+      g_free(key);
+   }
+}
+static void routing_auto_sdr_manual(const char *source) {
+   if (!source || !audio_local_sdr_source_id(source)) return;
+   char *key = g_strdup_printf("audio.graph.auto-wire.sdr.%s", source);
+   rrclient_database_setting_set(key, "manual");
+   g_free(key);
+   for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+      routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+      if (!strcmp(intent->from, source))
+         intent->auto_managed = FALSE;
+   }
 }
 static void routing_intents_activate(const rr_audio_graph_snapshot_t *graph) {
    gint64 now = g_get_monotonic_time();
@@ -10851,10 +10941,11 @@ static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) 
    /* Only provenance-marked, automatically managed routes glow. A manual
     * wire between the same blocks has no halo. Preserve the Cairo path
     * for the shared renderer's normal cable stroke. */
-   if (capture->primary_hq_auto &&
-       wire->owner == ROUTING_WIRE_LINK &&
-       !strcmp(wire->source, "local.mix.rx.hq") &&
-       !strcmp(wire->destination, "local.dsp0.speaker.hq")) {
+   if (wire->owner == ROUTING_WIRE_LINK &&
+       ((capture->primary_hq_auto &&
+         !strcmp(wire->source, "local.mix.rx.hq") &&
+         !strcmp(wire->destination, "local.dsp0.speaker.hq")) ||
+        routing_wire_auto_managed(wire->source, wire->destination))) {
       cairo_save(cr);
       cairo_set_source_rgba(cr, .98, .25, .69, .24);
       cairo_set_line_width(cr, 7.5);
@@ -14993,6 +15084,7 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    }
    g_free(graph_snapshot);
    graph_snapshot = merged;
+   routing_auto_plumb_sdr(graph_snapshot);
    /* A physical device may announce microphone/speaker faces in several
     * separate snapshots. Accumulate all of them into ONE pending selection
     * rather than auto-placing each as soon as it appears. */
@@ -21885,6 +21977,7 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
         g_str_has_suffix(node->id,".rx"))) {
       /* SDR and room RX share the same graph-owned speaker patch model.
        * Edit the typed edge; never save a second source-route preference. */
+      routing_auto_sdr_manual(node->id);
       const unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
       const unsigned rate = node->downstream_rate_hz ?
                             node->downstream_rate_hz : node->rate_hz;
@@ -22170,6 +22263,9 @@ static gboolean routing_disconnect_link_impl(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if (link->kind == RR_AG_NORMAL &&
+       (!strcmp(dst, "local.mix.rx.hq") || !strcmp(dst, "local.mix.rx.lq")))
+      routing_auto_sdr_manual(src);
    if (link->kind == RR_AG_NORMAL && g_str_has_prefix(src, "proc.utility.")) {
       unsigned slot = 0;
       char tail = 0;
