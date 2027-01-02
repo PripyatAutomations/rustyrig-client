@@ -440,6 +440,27 @@ void rrclient_direct_poll(void) {
     * independently of the playback worker's timing. */
    static uint64_t last_poll, diag_at, max_gap_us, gaps_over_40ms, gaps_over_100ms;
 
+   /* A pending authenticated RTP attachment needs polling for probes and
+    * timeout/fallback even before it becomes active. WS-only subscriptions
+    * and disconnected clients need neither a socket nor a poll report. */
+   bool attached = false;
+   if (media_socket) {
+      for (unsigned i = 0; i < MAX_DIRECT_CHANNELS; i++) {
+         if (channels[i].attachment) {
+            attached = true;
+            break;
+         }
+      }
+      if (!attached) {
+         rr_rtp_socket_close(media_socket);
+         media_socket = NULL;
+      }
+   }
+   if (!attached) {
+      last_poll = diag_at = max_gap_us = gaps_over_40ms = gaps_over_100ms = 0;
+      return;
+   }
+
    if (last_poll && now >= last_poll) {
       uint64_t gap = now - last_poll;
 
@@ -480,7 +501,13 @@ void rrclient_direct_poll(void) {
    rr_rtp_socket_poll(media_socket, now, NULL, received);
    for (unsigned i = 0; i < MAX_DIRECT_CHANNELS; ++i) {
       struct direct_channel *c = &channels[i];
-      if (!c->client || !c->requested) continue;
+      if (!c->client || !c->requested || !c->attachment) {
+         c->diag_at = 0;
+         c->diag_rx_bytes = c->rtp_rx_bytes;
+         c->diag_tx_bytes = c->rtp_tx_bytes;
+         c->diag_rx_frames = c->diag_tx_frames = c->diag_rejected = 0;
+         continue;
+      }
       if (!c->diag_at) c->diag_at = now;
       if (now - c->diag_at < UINT64_C(10000000)) continue;
       Log(LOG_DEBUG, "media.rtp",

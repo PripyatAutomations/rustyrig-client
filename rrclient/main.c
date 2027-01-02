@@ -780,6 +780,8 @@ static void rrclient_health_minute(void) {
       }
       profiles++;
    }
+   /* Standalone/local SDR use is not a server connection failure. */
+   if (!online && !connecting) return;
    const size_t rx_streams = audio_rx_streams(NULL, 0);
    Log(LOG_INFO, "client.health",
        "Client health/60s: profiles=%u online=%u connecting=%u offline=%u "
@@ -787,7 +789,6 @@ static void rrclient_health_minute(void) {
        "%s",
        profiles, online, connecting, offline, rx_streams,
        (unsigned long long)rx_delta, (unsigned long long)tx_delta,
-       !profiles ? "Add a server profile to connect." :
        !online ? "No authenticated server online; inspect Server chooser." :
        "Check cluster.health in connected server logs for mesh peers and catalog.");
 }
