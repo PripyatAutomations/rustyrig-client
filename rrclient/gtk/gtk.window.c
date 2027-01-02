@@ -2835,8 +2835,12 @@ bool gui_init(void) {
    gtk_button_set_relief(GTK_BUTTON(panels_button), GTK_RELIEF_NONE);
    gtk_widget_set_tooltip_text(panels_button, "Browse panels, show or hide them, and move them between docks");
    g_signal_connect(panels_button, "clicked", G_CALLBACK(main_panels_popup), NULL);
-   /* Keep GL diagnostics as one status menu at the left edge of the
-    * fixed right status group, before transport and window controls. */
+   /* Debug precedes the single GL indicator at the left edge of
+    * the fixed right status group. Do not append it after Config or
+    * place it amongst the window control buttons. */
+   GtkWidget *debug_button = gtk_debug_menu_button_new();
+   gtk_box_pack_start(GTK_BOX(toolbar_right), debug_button,
+                      FALSE, FALSE, 0);
    GtkWidget *gl_button = rr_gl_indicator_new();
    gtk_box_pack_start(GTK_BOX(toolbar_right), gl_button, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar_right), minimize, FALSE, FALSE, 0);
@@ -2855,10 +2859,7 @@ bool gui_init(void) {
    gtk_box_pack_end(GTK_BOX(toolbar_right), quit_button, FALSE, FALSE, 0);
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
-   /* Debug follows Config in the scrollable action toolbar, never the
-    * right-side status/window cluster. OpenGL lives only in the GL menu. */
-   GtkWidget *debug_button = gtk_debug_menu_button_new();
-   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), debug_button, FALSE, FALSE, 0);
+   /* Debug and the GL status menu live together in the fixed right cluster. */
 
 
 
