@@ -21,7 +21,17 @@ assert 'state->failed=FALSE;' in view
 assert 'waterfall_gpu_queue(drawing);' in view
 assert 'state->init_attempts++' in gpu
 assert 'state->frames++' in gpu
-assert 'rr_debug_menu_with_gl()' in window
+# The only OpenGL indicator is the right-side status/menu button.
+assert window.count('rr_gl_indicator_new();') == 1
+assert window.count('rr_gl_indicator_new(void)') == 1
+assert window.count('gtk_debug_menu_button_new();') == 2  # extern + constructor
+right = window.index('GtkWidget *toolbar_right = gtk_box_new')
+debug = window.index('GtkWidget *debug_button = gtk_debug_menu_button_new();', right)
+gl = window.index('GtkWidget *gl_button = rr_gl_indicator_new();', right)
+minimize = window.index('gtk_box_pack_start(GTK_BOX(toolbar_right), minimize', right)
+assert debug < gl < minimize
+assert 'gtk_box_pack_start(GTK_BOX(rr_main_toolbar), debug_button' not in window
+assert 'gtk_box_pack_start(GTK_BOX(toolbar_right), debug_button' in window
 assert 'Re-Initialize OpenGL' in window
 assert 'OpenGL Stats (Log tab)' in window
 assert 'gtk_message_dialog_format_secondary_text' in window
