@@ -4487,17 +4487,37 @@ static bool audio_client_playback_start(void) {
     * an unwired route, including at startup or during retry/reconfigure. */
    if (!g_atomic_int_get(&hq_primary_connected)) return false;
    const char *device = cfg_get("audio.playback-device");
-   if (!device || !*device || !strcmp(device, "none")) return false;
+   const bool system_default = !device || !*device || !strcmp(device, "none");
+   if (system_default) {
+      /* No explicit card: leave the Pulse/PipeWire sink unspecified so
+       * pavucontrol can move the stream without touching graph topology. */
+      device = "pulse:default";
+   }
    if (strlen(device) >= sizeof(primary_playback_device.device)) return false;
    g_strlcpy(primary_playback_device.device, device, sizeof(primary_playback_device.device));
-   char *generated = audio_client_pipeline_recipe(false);
+   char *generated = system_default ? rr_pipeline_recipe_compile(
+      &(rr_pipeline_recipe_t){
+         .backend = RR_PIPELINE_BACKEND_PULSE,
+         .endpoint = RR_PIPELINE_PLAYBACK_STEREO,
+         .pcm_rate_hz = audio_hq_output_rate(),
+         .device_rate_hz = audio_hq_device_rate(),
+         .channels = 2,
+         .device = NULL
+      }) : audio_client_pipeline_recipe(false);
    char *custom = rrclient_database_setting_get(
       "audio.graph.device.local.dsp0.speaker.hq.pipeline");
    const char *pipeline = custom && *custom ? custom :
-                          generated ? generated : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
+                          generated ? generated :
+                          system_default ? NULL : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
+   if (!pipeline) {
+      Log(LOG_WARN, "audio.playback", "Cannot prepare Pulse/PipeWire default playback");
+      g_free(generated);
+      g_free(custom);
+      return false;
+   }
    const char *backend = NULL, *name = NULL;
-   if (!(custom && *custom) &&
-       audio_native_device(cfg_get("audio.playback-device"), &backend, &name)) {
+   if (!system_default && !(custom && *custom) &&
+       audio_native_device(device, &backend, &name)) {
       g_free(generated);
       g_free(custom);
       if (!rr_audio_host_available(backend)) {
@@ -12427,12 +12447,17 @@ bool audio_init(void) {
       char *auto_plumb = rrclient_database_setting_get("audio.graph.auto-plumb");
       const char *selected = cfg_get("audio.playback-device");
       const bool enabled = !auto_plumb || g_ascii_strcasecmp(auto_plumb, "false");
-      if (enabled && selected && *selected) {
+      /* An unselected device uses the Pulse/PipeWire server default.
+       * Never save that moving default as a fixed physical device. */
+      (void)selected;
+      if (enabled) {
          rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY, "1");
          rrclient_database_setting_set(HQ_PRIMARY_AUTO_KEY, "true");
          primary_route = g_strdup("1");
          Log(LOG_INFO, "audio.routing",
-             "Auto-plumb: selected playback device connected to HQ RX mixer");
+             "Auto-plumb: HQ RX mixer connected to %s playback",
+             selected && *selected && strcmp(selected, "none") ?
+                "selected" : "system-default");
       }
       g_free(auto_plumb);
    }
