@@ -10848,7 +10848,6 @@ static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) 
       g_free(wire);
       return;
    }
-   routing_painted_wire_add(wire, cr);
    /* Only provenance-marked, automatically managed routes glow. A manual
     * wire between the same blocks has no halo. Preserve the Cairo path
     * for the shared renderer's normal cable stroke. */
@@ -10862,6 +10861,7 @@ static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) 
       cairo_stroke_preserve(cr);
       cairo_restore(cr);
    }
+   routing_painted_wire_add(wire, cr);
 }
 static void routing_capture_trunk_wire(guint index, cairo_t *cr, gpointer user) {
    const guint *indices = user;
