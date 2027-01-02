@@ -483,19 +483,33 @@ static void client_audio_keep_missing(GtkWidget *list, const char *saved) {
    }
    g_strfreev(names);
 }
+/* Config edits the same persistent graph device inventory used by
+ * routing; the old singular/plural config keys are no longer written. */
+static char *client_audio_graph_inventory(gboolean capture) {
+   char *selection = rrclient_database_setting_get(
+      capture ? "audio.graph.devices.capture" : "audio.graph.devices.playback");
+   return selection ? selection : g_strdup("");
+}
 static void client_audio_setup_render(client_audio_setup_t *ui) {
    ui->rendering = TRUE;
    gchar *prior_capture = client_audio_collect(ui->capture);
    gchar *prior_playback = client_audio_collect(ui->playback);
-   const char *saved_cap = *prior_capture ? prior_capture : cfg_get("audio.capture-devices");
-   const char *saved_play = *prior_playback ? prior_playback : cfg_get("audio.playback-devices");
+   char *stored_cap = client_audio_graph_inventory(TRUE);
+   char *stored_play = client_audio_graph_inventory(FALSE);
+   const char *saved_cap = *prior_capture && strcmp(prior_capture, "none") ?
+      prior_capture : stored_cap;
+   const char *saved_play = *prior_playback && strcmp(prior_playback, "none") ?
+      prior_playback : stored_play;
    client_audio_clear(ui->capture);
    client_audio_clear(ui->playback);
-   client_audio_add(ui->capture, "none", "None (no microphone opened)", "none", saved_cap, FALSE);
+   client_audio_add(ui->capture, "none",
+      "System default microphone (PulseAudio/PipeWire; opens only when wired)",
+      "none", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.pink", "Pink noise (src.pink)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", "synthetic", saved_cap, FALSE);
-   client_audio_add(ui->playback, "none", "System default (PulseAudio/PipeWire; pavucontrol)", "none", saved_play, FALSE);
+   client_audio_add(ui->playback, "none",
+      "System default speaker (PulseAudio/PipeWire; pavucontrol)", "none", saved_play, FALSE);
    const bool pulse = rr_audio_host_available("pulse");
    const bool alsa = rr_audio_host_available("alsa");
    const bool wasapi = rr_audio_host_available("wasapi");
@@ -515,11 +529,8 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_install_modes(ui->capture, &scan, ui);
    client_audio_install_modes(ui->playback, &scan, ui);
    g_hash_table_unref(scan.cards);
-   if (!saved_cap || !*saved_cap) {
-      /* Legacy configurations had a default microphone even if no device
-       * was explicitly chosen. Do not silently re-enable it on upgrade. */
+   if (!saved_cap || !*saved_cap)
       client_audio_set_checked(ui->capture, "none");
-   }
    if (!saved_play || !*saved_play) {
       /* Empty playback selection means Pulse/PipeWire default, not
        * disabled output and not a legacy singular device. */
@@ -613,19 +624,19 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    client_audio_setup_t *ui = userdata;
    gchar *captures = client_audio_collect(ui->capture);
    gchar *playbacks = client_audio_collect(ui->playback);
-   /* The visible system-default choice means zero explicit devices. */
+   /* Checked system-default rows are the absence of explicit endpoints. */
+   if (!strcmp(captures, "none"))
+      captures[0] = 0;
    if (!strcmp(playbacks, "none"))
       playbacks[0] = 0;
-   gchar **cap = g_strsplit(captures, ";", -1);
-   const char *primary_capture = cap[0] && *cap[0] ? cap[0] : "none";
-   /* An empty playback list uses the Pulse/PipeWire default speaker.
-    * A nonempty list creates an independent block for every device. */
-   const char *primary_playback = "none";
-   cfg_set_value("audio.capture-devices", captures);
-   cfg_set_value("audio.playback-devices", playbacks);
-   cfg_set_value("audio.capture-device", primary_capture);
-   /* Retire the singular playback setting: the list is authoritative. */
-   cfg_set_value("audio.playback-device", primary_playback);
+   if (!rrclient_database_setting_set("audio.graph.devices.capture", captures) ||
+       !rrclient_database_setting_set("audio.graph.devices.playback", playbacks)) {
+      gtk_label_set_text(GTK_LABEL(ui->status),
+                         "Could not save the graph audio-device inventory.");
+      g_free(captures);
+      g_free(playbacks);
+      return;
+   }
    /* Selecting host devices must not silently replace an explicitly
     * configured GStreamer/fwdsp pipeline. Explicit native URIs work
     * independently of the global legacy pipeline preference. */
@@ -639,10 +650,11 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    (void)button;
    Log(LOG_INFO, "gtk.audio-devices",
        "Applying host choices: capture=%s playback=%s; capture-list=%s playback-list=%s",
-       primary_capture, primary_playback, captures, playbacks);
+       *captures ? "selected device blocks" : "Pulse/PipeWire default",
+       *playbacks ? "selected device blocks" : "Pulse/PipeWire default",
+       captures, playbacks);
    gtk_label_set_text(GTK_LABEL(ui->status), "Applying selected audio endpoints…");
    audio_request_devices_apply();
-   g_strfreev(cap);
    g_free(captures);
    g_free(playbacks);
 }
