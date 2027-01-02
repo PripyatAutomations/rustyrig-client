@@ -11761,6 +11761,54 @@ static void audio_recording_route_changed(const rr_event_message_t *message, voi
       audio_snapshot_request(NULL, NULL);
    }
 }
+/* A microphone stays failed after its sole opening attempt. Only an
+ * explicit operator action on its graph block clears the latch and
+ * creates a new worker. Wiring, inventory rescans and hotplug do not. */
+static void audio_capture_enable_core(const rr_event_message_t *message,
+                                      void *unused) {
+   (void)unused;
+   if (!message || !message->payload ||
+       message->length != sizeof(rr_audio_capture_enable_request_t)) {
+      return;
+   }
+   const rr_audio_capture_enable_request_t *req = message->payload;
+   if (!memchr(req->source, 0, sizeof(req->source))) {
+      return;
+   }
+   if (!strcmp(req->source, "local.dsp0.mic.lq") ||
+       !strcmp(req->source, "local.dsp0.mic.hq")) {
+      audio_primary_native_capture_stop();
+      fwdsp_processor_stop("local.dsp0.mic.lq");
+      primary_capture_device.started = false;
+      primary_capture_device.capture_failed = false;
+      audio_mic_src16_release();
+      audio_primary_capture_reconcile();
+      audio_modem_hq_capture_reconcile();
+      Log(LOG_INFO, "audio.capture",
+          "Operator enabled primary microphone for one new open attempt");
+   } else {
+      for (unsigned i = 0; i < extra_audio_count; i++) {
+         rr_client_audio_device_t *ep = &extra_audio[i];
+         char hq[128];
+         audio_extra_hq_name(ep->id, hq, sizeof(hq));
+         if (!ep->capture ||
+             (strcmp(req->source, ep->id) &&
+              strcmp(req->source, hq))) {
+            continue;
+         }
+         audio_extra_deactivate(ep);
+         ep->capture_failed = false;
+         (void)audio_extra_activate(ep);
+         Log(LOG_INFO, "audio.capture",
+             "Operator enabled microphone %s for one new open attempt",
+             ep->id);
+         break;
+      }
+   }
+   audio_snapshot_request(NULL, NULL);
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+
 static void audio_devices_apply_core(const rr_event_message_t *message, void *unused) {
    (void)message;
    (void)unused;
@@ -11940,6 +11988,17 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
 }
 void audio_request_devices_apply(void) {
    event_emit_message(&(rr_event_message_t){.name = RRCLIENT_AUDIO_DEVICES_APPLY});
+}
+void audio_request_capture_enable(const char *source) {
+   if (!source || !*source || strlen(source) >= 64) {
+      return;
+   }
+   rr_audio_capture_enable_request_t request = {{0}};
+   g_strlcpy(request.source, source, sizeof(request.source));
+   event_emit_message(&(rr_event_message_t){
+      .name = RRCLIENT_AUDIO_CAPTURE_ENABLE,
+      .payload = &request, .length = sizeof(request)
+   });
 }
 
 /* Coalesce live gain adjustments by setting key on the core context.
@@ -12853,6 +12912,8 @@ bool audio_init(void) {
    event_on_message_domain_token("client.audio.ui.sound", audio_ui_named_event, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_CAPTURE_ENABLE,
+                                 audio_capture_enable_core, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_modem_capture_changed, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_recording_route_changed, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AF_SPECTRUM_REQUEST, audio_af_spectrum_request, NULL, "core");
