@@ -9282,21 +9282,24 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* Native capture is the true source; 16 kHz microphone PCM is a
     * processor output, not a second independent physical microphone. */
    const char *mic_backend = NULL, *mic_device = NULL;
-   const bool native_mic_configured = !primary_capture_device.custom_pipeline &&
+   const bool no_microphone = !audio_primary_capture_selected();
+   const bool native_mic_configured = !no_microphone &&
+      !primary_capture_device.custom_pipeline &&
       (!g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
        audio_native_device(audio_graph_default_capture(), &mic_backend, &mic_device));
-   rr_audio_graph_add_node(graph, "local.dsp0.mic.lq",
-      native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
-   if (native_mic_configured)
-      rr_audio_graph_set_input_policy(graph, "local.dsp0.mic.lq", RR_AG_INPUT_PER_CHANNEL);
-   rr_audio_graph_set_pcm_rates(graph, "local.dsp0.mic.lq",
-      native_mic_configured ? 16000 : 0, 16000);
-   bool no_microphone = !audio_primary_capture_selected();
+   if (!no_microphone) {
+      rr_audio_graph_add_node(graph, "local.dsp0.mic.lq",
+         native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
+      if (native_mic_configured)
+         rr_audio_graph_set_input_policy(graph, "local.dsp0.mic.lq", RR_AG_INPUT_PER_CHANNEL);
+      rr_audio_graph_set_pcm_rates(graph, "local.dsp0.mic.lq",
+         native_mic_configured ? 16000 : 0, 16000);
+   }
    const bool generator_src_live = primary_mic_generator_src &&
       primary_mic_generator_rate == audio_hq_capture_rate() &&
       audio_primary_mic_width() == 1;
-   rr_audio_graph_set_health(graph, "local.dsp0.mic.lq",
-      no_microphone ? RR_AG_STOPPED :
+   if (!no_microphone)
+      rr_audio_graph_set_health(graph, "local.dsp0.mic.lq",
       (primary_capture_device.started ||
        (generator_src_live && (g_atomic_int_get(&primary_capture_device.rate16_output_connected) & 1)))
          ? RR_AG_HEALTHY : audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
@@ -9346,7 +9349,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
    unsigned mic_channels = no_microphone ? 0u : mic_route_mask(mic_tx_channels);
-   rr_audio_graph_set_route(graph, "local.dsp0.mic.lq", mic_route_from_mask(mic_channels));
+   if (!no_microphone)
+      rr_audio_graph_set_route(graph, "local.dsp0.mic.lq", mic_route_from_mask(mic_channels));
 
    if (mic_channels) {
       /* Each visible L/R pin owns its own patch cord. In mono mode both
