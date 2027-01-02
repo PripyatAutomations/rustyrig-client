@@ -11895,7 +11895,9 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             rrclient_database_setting_set(ownership_key, "manual");
             g_free(ownership_key);
             audio_extra_mixer_disable(ep);
-            rrclient_database_setting_delete(enabled_key);
+            /* An explicitly removed speaker mixer stays disabled after
+             * restart, even with auto-plumb enabled by default. */
+            rrclient_database_setting_set(enabled_key, "false");
             char *mixer_id = audio_device_mixer_id(ep);
             for (unsigned ch = 0; ch < 2; ch++) {
                char *gain_key = g_strdup_printf("audio.graph.port.%s.%c", mixer_id, ch ? 'R' : 'L');
