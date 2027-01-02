@@ -9255,6 +9255,49 @@ static char pulse_stream_sink_name[128];
 static gboolean pulse_streams_pending;
 static gint64 pulse_streams_next_us;
 
+/* pactl's full endpoint listing contains the user-facing Description,
+ * unlike its short listing. Match the exact stream destination index and
+ * prefer that description; use the stable Pulse name if unavailable. */
+static void audio_pulse_endpoint_description(const char *listing, gint target,
+                                             const char *kind,
+                                             char *display, gsize capacity) {
+   if (!listing || target < 0 || !display || !capacity)
+      return;
+   gchar **lines = g_strsplit(listing, "\n", -1);
+   gint current = -1;
+   char name[128] = "";
+   char description[128] = "";
+   char prefix[32];
+   g_snprintf(prefix, sizeof(prefix), "%s #", kind);
+   for (guint i = 0; lines[i]; i++) {
+      const char *line = g_strstrip(lines[i]);
+      if (g_str_has_prefix(line, prefix)) {
+         if (current == target)
+            break;
+         const char *number = line + strlen(prefix);
+         char *end = NULL;
+         gint64 value = g_ascii_strtoll(number, &end, 10);
+         current = end != number && !*end && value >= 0 &&
+                   value <= G_MAXINT ? (gint)value : -1;
+         name[0] = 0;
+         description[0] = 0;
+      } else if (current == target && g_str_has_prefix(line, "Name:")) {
+         g_strlcpy(name, g_strstrip((char *)line + strlen("Name:")),
+                   sizeof(name));
+      } else if (current == target &&
+                 g_str_has_prefix(line, "Description:")) {
+         g_strlcpy(description,
+                   g_strstrip((char *)line + strlen("Description:")),
+                   sizeof(description));
+      }
+   }
+   if (current == target) {
+      const char *label = description[0] ? description : name;
+      if (*label)
+         g_strlcpy(display, label, capacity);
+   }
+   g_strfreev(lines);
+}
 static void audio_pulse_stream_sink_name_done(GObject *object,
                                               GAsyncResult *result,
                                               gpointer unused) {
@@ -9264,25 +9307,9 @@ static void audio_pulse_stream_sink_name_done(GObject *object,
    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
             &out, &err, &error) &&
        g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
-      gchar **lines = g_strsplit(out, "\n", -1);
-      char name[128] = "";
-      for (guint i = 0; lines[i]; i++) {
-         char *line = g_strstrip(lines[i]);
-         if (!g_ascii_isdigit(*line)) continue;
-         char *end = NULL;
-         guint64 index = g_ascii_strtoull(line, &end, 10);
-         if (end == line || !g_ascii_isspace(*end) ||
-             index != (guint)pulse_stream_sink_index) continue;
-         while (g_ascii_isspace(*end)) end++;
-         char *finish = end;
-         while (*finish && !g_ascii_isspace(*finish)) finish++;
-         if (finish > end) {
-            g_snprintf(name, sizeof(name), "%.*s", (int)(finish - end), end);
-            break;
-         }
-      }
-      g_strlcpy(pulse_stream_sink_name, name, sizeof(pulse_stream_sink_name));
-      g_strfreev(lines);
+      audio_pulse_endpoint_description(out, pulse_stream_sink_index, "Sink",
+                                       pulse_stream_sink_name,
+                                       sizeof(pulse_stream_sink_name));
    }
    g_clear_error(&error);
    g_free(out);
@@ -9297,7 +9324,7 @@ static void audio_pulse_stream_sink_name_refresh(void) {
    GError *error = NULL;
    GSubprocess *child = g_subprocess_new(
       G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
-      &error, "pactl", "list", "short", "sinks", NULL);
+      &error, "pactl", "list", "sinks", NULL);
    if (child) {
       g_subprocess_communicate_utf8_async(child, NULL, NULL,
          audio_pulse_stream_sink_name_done, NULL);
@@ -9388,26 +9415,9 @@ static void audio_pulse_capture_source_name_done(GObject *object,
    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
             &out, &err, &error) &&
        g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
-      gchar **lines = g_strsplit(out, "\n", -1);
-      char name[128] = "";
-      for (guint i = 0; lines[i]; i++) {
-         char *line = g_strstrip(lines[i]);
-         if (!g_ascii_isdigit(*line)) continue;
-         char *end = NULL;
-         guint64 index = g_ascii_strtoull(line, &end, 10);
-         if (end == line || !g_ascii_isspace(*end) ||
-             index != (guint)pulse_stream_source_index) continue;
-         while (g_ascii_isspace(*end)) end++;
-         char *finish = end;
-         while (*finish && !g_ascii_isspace(*finish)) finish++;
-         if (finish > end) {
-            g_snprintf(name, sizeof(name), "%.*s", (int)(finish - end), end);
-            break;
-         }
-      }
-      g_strlcpy(pulse_stream_source_name, name,
-                sizeof(pulse_stream_source_name));
-      g_strfreev(lines);
+      audio_pulse_endpoint_description(out, pulse_stream_source_index,
+                                       "Source", pulse_stream_source_name,
+                                       sizeof(pulse_stream_source_name));
    }
    g_clear_error(&error);
    g_free(out);
@@ -9422,7 +9432,7 @@ static void audio_pulse_capture_source_name_refresh(void) {
    GError *error = NULL;
    GSubprocess *child = g_subprocess_new(
       G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
-      &error, "pactl", "list", "short", "sources", NULL);
+      &error, "pactl", "list", "sources", NULL);
    if (child) {
       g_subprocess_communicate_utf8_async(child, NULL, NULL,
          audio_pulse_capture_source_name_done, NULL);
