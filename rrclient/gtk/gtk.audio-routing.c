@@ -15005,7 +15005,34 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
             g_free(selection);
             g_free(document);
          }
+         /* In Pulse-default-only mode, retired explicit DSP cards are
+          * not "missing devices": their inventory selection was removed.
+          * Preserve their saved connections for later re-selection but do
+          * not leave phantom dsp1/dsp2/... faces on the active canvas. */
+         gboolean retired_explicit_device = FALSE;
+         if (g_str_has_prefix(old_id, "local.dsp") &&
+             !g_str_has_prefix(old_id, "local.dsp0.")) {
+            const char *cursor = old_id + strlen("local.dsp");
+            char *end = NULL;
+            unsigned long slot = strtoul(cursor, &end, 10);
+            if (slot > 0 && end && *end == '.') {
+               const gboolean capture =
+                  g_str_has_prefix(end, ".mic.");
+               const gboolean playback =
+                  g_str_has_prefix(end, ".speaker.");
+               if (capture || playback) {
+                  char *document = rrclient_database_setting_get(
+                     RR_AUDIO_GRAPH_DEVICES_KEY);
+                  char *selection = rr_audio_graph_devices_list(
+                     document, capture);
+                  retired_explicit_device = !selection || !*selection;
+                  g_free(selection);
+                  g_free(document);
+               }
+            }
+         }
          if (force_prune || retired_room_ptt || retired_default_device ||
+             retired_explicit_device ||
              !strcmp(old_id, RRCLIENT_ROUTING_PTT_LOCAL) ||
              merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
             topology_changed = TRUE;
