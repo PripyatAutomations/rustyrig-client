@@ -24,7 +24,7 @@ assert 'state->frames++' in gpu
 # The only OpenGL indicator is the right-side status/menu button.
 assert window.count('rr_gl_indicator_new();') == 1
 assert window.count('rr_gl_indicator_new(void)') == 1
-assert window.count('gtk_debug_menu_button_new();') == 2  # extern + constructor
+assert window.count('gtk_debug_menu_button_new();') == 1
 right = window.index('GtkWidget *toolbar_right = gtk_box_new')
 debug = window.index('GtkWidget *debug_button = gtk_debug_menu_button_new();', right)
 gl = window.index('GtkWidget *gl_button = rr_gl_indicator_new();', right)
