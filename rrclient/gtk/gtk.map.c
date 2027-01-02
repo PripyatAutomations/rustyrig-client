@@ -10041,6 +10041,43 @@ static GtkWidget *map_query_spin(GtkGrid *grid,int row,const char *label,
    gtk_grid_attach(grid,spin,1,row,1,1);
    return spin;
 }
+/* Tab completes the final token; ambiguous prefixes display candidates
+ * without inserting an arbitrary choice. Empty/no-match Tab can still
+ * traverse focus. Query text is optional and overrides form defaults. */
+static gboolean map_query_complete_key(GtkWidget *widget,GdkEventKey *event,gpointer user) {
+   if(event->keyval!=GDK_KEY_Tab || (event->state&(GDK_SHIFT_MASK|GDK_CONTROL_MASK|GDK_MOD1_MASK)))
+      return FALSE;
+   GtkEntry *entry=GTK_ENTRY(widget);
+   const char *text=gtk_entry_get_text(entry);
+   if(gtk_editable_get_position(GTK_EDITABLE(entry))!=g_utf8_strlen(text,-1))return FALSE;
+   const char *partial=text+strlen(text);
+   while(partial>text && !g_ascii_isspace(partial[-1]))partial--;
+   gchar *before=g_strndup(text,partial-text);
+   const char *matches[32];
+   const size_t n=rr_map_query_complete(before,partial,matches,G_N_ELEMENTS(matches));
+   if(!n) {g_free(before);return FALSE;}
+   size_t common=strlen(matches[0]);
+   for(size_t i=1;i<n;i++) {
+      size_t j=0;
+      while(j<common && matches[i][j] && matches[i][j]==matches[0][j])j++;
+      common=j;
+   }
+   if(n==1 || common>strlen(partial)) {
+      gchar *word=g_strndup(matches[0],common);
+      gchar *updated=g_strconcat(before,word,n==1?" ":"",NULL);
+      gtk_entry_set_text(entry,updated);
+      gtk_editable_set_position(GTK_EDITABLE(entry),-1);
+      g_free(updated);g_free(word);
+   }
+   GString *hint=g_string_new(n==1?"Completed: ":"Choices: ");
+   for(size_t i=0;i<n;i++) {
+      if(i)g_string_append(hint,"  ");
+      g_string_append(hint,matches[i]);
+   }
+   gtk_label_set_text(GTK_LABEL(user),hint->str);
+   g_string_free(hint,TRUE);g_free(before);
+   return TRUE;
+}
 static gboolean map_query_idle(gpointer user) {
    const MapPlaceMarkerLocation *where=user;
    MapView *v=&map_view;
@@ -10081,7 +10118,19 @@ static gboolean map_query_idle(gpointer user) {
    GtkWidget *cq=gtk_check_button_new_with_label("CQ only");
    gtk_grid_attach(GTK_GRID(fields),cq,2,2,2,1);
    gtk_box_pack_start(GTK_BOX(body),fields,FALSE,FALSE,0);
+   GtkWidget *expression=gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(expression),2048);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(expression),"SPOTS WITHIN 500 KM LAST 1 H MODE FT8");
+   gtk_widget_set_tooltip_text(expression,"Optional query language; Tab completes keywords, units and common modes. Unspecified filters use the form above.");
+   gtk_box_pack_start(GTK_BOX(body),expression,FALSE,FALSE,4);
+   GtkWidget *syntax=gtk_label_new("SPOTS [AT lat lon] [WITHIN n KM] [LAST n MIN/H/D] [MODE name/ANY] [PREFIX text] [CQ] — Tab to complete");
+   gtk_label_set_line_wrap(GTK_LABEL(syntax),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(syntax),0.);
+   gtk_box_pack_start(GTK_BOX(body),syntax,FALSE,FALSE,2);
    GtkWidget *status=gtk_label_new("Query stored locations; Maidenhead locations are cell-center estimates.");
+   g_signal_connect(expression,"key-press-event",G_CALLBACK(map_query_complete_key),status);
+   gtk_entry_set_activates_default(GTK_ENTRY(expression),TRUE);
+   gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_APPLY);
    gtk_label_set_xalign(GTK_LABEL(status),0.);
    gtk_label_set_line_wrap(GTK_LABEL(status),TRUE);
    gtk_box_pack_start(GTK_BOX(body),status,FALSE,FALSE,4);
@@ -10125,6 +10174,14 @@ static gboolean map_query_idle(gpointer user) {
          .until=now,.mode=gtk_entry_get_text(GTK_ENTRY(mode)),
          .callsign_prefix=gtk_entry_get_text(GTK_ENTRY(call)),
          .cq_only=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cq))};
+      char query_mode[33],query_prefix[33],error[256];
+      const char *script=gtk_entry_get_text(GTK_ENTRY(expression));
+      while(g_ascii_isspace(*script))script++;
+      if(*script && !rr_map_query_parse(script,&query,query_mode,query_prefix,error,sizeof(error))) {
+         gtk_list_store_clear(list);
+         gtk_label_set_text(GTK_LABEL(status),error);
+         continue;
+      }
       rr_map_spot_result_t *rows=g_new0(rr_map_spot_result_t,RR_MAP_QUERY_MAX_RESULTS);
       size_t count=0;
       rr_map_query_status_t result=rr_map_query_spots(&v->store,&query,rows,RR_MAP_QUERY_MAX_RESULTS,&count);

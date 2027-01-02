@@ -482,6 +482,132 @@ bool rr_map_gis_open_readonly(const rr_map_store_t *store, sqlite3 **out) {
    return true;
 }
 
+/* One vocabulary for the headless parser and UI completion. The language
+ * compiles into typed parameters, not concatenated SQL. */
+static const struct {const char *name;unsigned args;} map_query_clauses[]={
+   {"AT",2},{"WITHIN",2},{"LAST",2},{"MODE",1},{"PREFIX",1},{"CQ",0}
+};
+static int map_query_clause(const char *word) {
+   for(unsigned i=0;i<G_N_ELEMENTS(map_query_clauses);i++)
+      if(!g_ascii_strcasecmp(word,map_query_clauses[i].name))return (int)i;
+   return -1;
+}
+static bool map_query_number(const char *word,double *value) {
+   char *end=NULL;
+   *value=g_ascii_strtod(word,&end);
+   return end!=word && !*end && isfinite(*value);
+}
+bool rr_map_query_parse(const char *text,rr_map_spot_query_t *query,
+   char mode[33],char prefix[33],char *error,size_t error_size) {
+   if(error && error_size)error[0]=0;
+   if(!text || !query || !mode || !prefix || strlen(text)>2048) {
+      if(error && error_size)g_strlcpy(error,"Invalid or oversized query",error_size);
+      return false;
+   }
+   gchar **argv=NULL;
+   gint argc=0;
+   if(!g_shell_parse_argv(text,&argc,&argv,NULL) || argc<1 ||
+      g_ascii_strcasecmp(argv[0],"SPOTS")) {
+      if(error && error_size)g_strlcpy(error,"Query must start with SPOTS",error_size);
+      g_strfreev(argv);return false;
+   }
+   rr_map_spot_query_t q=*query;
+   char new_mode[33]="",new_prefix[33]="";
+   unsigned seen=0;
+   const char *why=NULL;
+   for(int i=1;i<argc && !why;) {
+      int clause=map_query_clause(argv[i++]);
+      if(clause<0) {why="Unknown clause (AT, WITHIN, LAST, MODE, PREFIX, CQ)";break;}
+      if(seen&(1u<<clause)) {why="Duplicate clause";break;}
+      if((unsigned)(argc-i)<map_query_clauses[clause].args) {why="Incomplete clause";break;}
+      seen|=1u<<clause;
+      double x=0.,y=0.;
+      switch(clause) {
+      case 0:
+         if(!map_query_number(argv[i],&x) || !map_query_number(argv[i+1],&y) ||
+            fabs(x)>90. || fabs(y)>180.)why="AT requires valid latitude longitude";
+         else {q.lat=x;q.lon=y;}
+         break;
+      case 1:
+         if(!map_query_number(argv[i],&x) || x<0. || x>20020. ||
+            g_ascii_strcasecmp(argv[i+1],"KM"))why="WITHIN requires 0–20020 KM";
+         else q.radius_km=x;
+         break;
+      case 2: {
+         const char *unit=argv[i+1];
+         const double multiplier=!g_ascii_strcasecmp(unit,"MIN")?60.:
+            !g_ascii_strcasecmp(unit,"H")?3600.:!g_ascii_strcasecmp(unit,"D")?86400.:0.;
+         if(!map_query_number(argv[i],&x) || x<=0. || !multiplier ||
+            x>7776000./multiplier || q.until<0)why="LAST requires a positive duration, up to 90 days (MIN, H, D)";
+         else {const int64_t seconds=(int64_t)ceil(x*multiplier);q.since=q.until>seconds?q.until-seconds:0;}
+         break;
+      }
+      case 3:
+         if(!*argv[i] || strlen(argv[i])>32)why="MODE requires a name (up to 32 bytes) or ANY";
+         else if(g_ascii_strcasecmp(argv[i],"ANY"))g_strlcpy(new_mode,argv[i],sizeof(new_mode));
+         break;
+      case 4:
+         if(!*argv[i] || strlen(argv[i])>32)why="PREFIX requires a nonempty value (up to 32 bytes)";
+         else g_strlcpy(new_prefix,argv[i],sizeof(new_prefix));
+         break;
+      case 5:q.cq_only=true;break;
+      }
+      i+=(int)map_query_clauses[clause].args;
+   }
+   g_strfreev(argv);
+   if(why) {if(error && error_size)g_strlcpy(error,why,error_size);return false;}
+   if(seen&(1u<<3)) {g_strlcpy(mode,new_mode,33);q.mode=mode;}
+   if(seen&(1u<<4)) {g_strlcpy(prefix,new_prefix,33);q.callsign_prefix=prefix;}
+   *query=q;
+   return true;
+}
+size_t rr_map_query_complete(const char *before,const char *partial,
+   const char **matches,size_t capacity) {
+   if(!before || !partial || !matches || !capacity || strlen(before)>2048)return 0;
+   static const char *const start[]={"SPOTS"};
+   static const char *const km[]={"KM"};
+   static const char *const units[]={"MIN","H","D"};
+   static const char *const modes[]={"ANY","APRS","CW","FT4","FT8","JT65","JT9","MFSK32","MFSK64",
+      "NAVTEX","OLIVIA","PSK31","RTTY","SSTV","WEFAX","WSPR"};
+   const char *choices[G_N_ELEMENTS(map_query_clauses)];
+   const char *const *options=NULL;
+   size_t n=0;
+   gchar *line=g_strdup(before);
+   g_strstrip(line);
+   gchar **argv=NULL;
+   gint argc=0;
+   unsigned seen=0;
+   if(!*line) {options=start;n=G_N_ELEMENTS(start);}
+   else if(g_shell_parse_argv(line,&argc,&argv,NULL) && argc>0 &&
+           !g_ascii_strcasecmp(argv[0],"SPOTS")) {
+      bool valid=true,waiting=false;
+      for(int i=1;i<argc;) {
+         int clause=map_query_clause(argv[i++]);
+         if(clause<0 || (seen&(1u<<clause))) {valid=false;break;}
+         seen|=1u<<clause;
+         unsigned supplied=(unsigned)(argc-i);
+         if(supplied<map_query_clauses[clause].args) {
+            waiting=true;
+            if(clause==1 && supplied==1) {options=km;n=G_N_ELEMENTS(km);}
+            else if(clause==2 && supplied==1) {options=units;n=G_N_ELEMENTS(units);}
+            else if(clause==3) {options=modes;n=G_N_ELEMENTS(modes);}
+            break;
+         }
+         i+=(int)map_query_clauses[clause].args;
+      }
+      if(valid && !waiting) {
+         options=choices;
+         for(unsigned i=0;i<G_N_ELEMENTS(map_query_clauses);i++)
+            if(!(seen&(1u<<i)))choices[n++]=map_query_clauses[i].name;
+      }
+   }
+   size_t count=0;
+   for(size_t i=0;i<n && count<capacity;i++)
+      if(!g_ascii_strncasecmp(options[i],partial,strlen(partial)))matches[count++]=options[i];
+   g_strfreev(argv);g_free(line);
+   return count;
+}
+
 /* Indexed time window and spherical-cap bounding box before exact
  * great-circle filtering. Longitude wrap and polar caps are explicit.
  * No spatial extension required for the reception position query. */

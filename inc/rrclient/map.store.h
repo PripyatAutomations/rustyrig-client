@@ -62,6 +62,18 @@ rr_map_query_status_t rr_map_query_spots(const rr_map_store_t *store,
    const rr_map_spot_query_t *query, rr_map_spot_result_t *rows,
    size_t capacity, size_t *count);
 
+/* Text query syntax (case-insensitive keywords):
+ * SPOTS [AT lat lon] [WITHIN number KM] [LAST number MIN|H|D]
+ *       [MODE name|ANY] [PREFIX text] [CQ]
+ * Unspecified clauses inherit query's defaults. On success, query may
+ * refer to the caller-owned mode/prefix buffers. On error no mutation.
+ * Completion accepts complete preceding tokens and a partial token;
+ * returned strings are static, never SQL fragments. */
+bool rr_map_query_parse(const char *text, rr_map_spot_query_t *query,
+   char mode[33], char prefix[33], char *error, size_t error_size);
+size_t rr_map_query_complete(const char *before,const char *partial,
+   const char **matches,size_t capacity);
+
 /* Only explicitly located decodes become markers. Recent observations persist
  * in spots.sqlite3; optional full raw-decode logging remains opt-in. */
 /* Returns true only for a standalone CQ token, not substrings of callsigns. */

@@ -150,6 +150,25 @@ int main(int argc, char **argv) {
    rr_map_spot_query_t query={.lat=41.5,.lon=-73.,.radius_km=50.,
       .since=1733000000,.until=1733000040,.mode="FT8"};
    assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==2);
+   rr_map_spot_query_t parsed=query;
+   char mode_text[33],prefix_text[33],query_error[128];
+   assert(rr_map_query_parse("spots AT 41.5 -73 WITHIN 50 KM LAST 1 H MODE ft8 PREFIX K1 CQ",
+      &parsed,mode_text,prefix_text,query_error,sizeof(query_error)));
+   assert(parsed.radius_km==50. && parsed.since==parsed.until-3600 && parsed.cq_only);
+   assert(rr_map_query_spots(&map,&parsed,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==1);
+   assert(!strcmp(matches[0].callsign,"K1ABC"));
+   assert(!rr_map_query_parse("SPOTS WITHIN 10 MI",&parsed,mode_text,prefix_text,query_error,sizeof(query_error)));
+   assert(parsed.radius_km==50. && *query_error);
+   assert(!rr_map_query_parse("SPOTS CQ CQ",&parsed,mode_text,prefix_text,query_error,sizeof(query_error)));
+   assert(!rr_map_query_parse("SPOTS LAST nan H",&parsed,mode_text,prefix_text,query_error,sizeof(query_error)));
+   const char *completion[32];
+   assert(rr_map_query_complete("","sp",completion,32)==1 && !strcmp(completion[0],"SPOTS"));
+   assert(rr_map_query_complete("SPOTS ","wi",completion,32)==1 && !strcmp(completion[0],"WITHIN"));
+   assert(rr_map_query_complete("SPOTS WITHIN 50 ","",completion,32)==1 && !strcmp(completion[0],"KM"));
+   assert(rr_map_query_complete("SPOTS LAST 1 ","",completion,32)==3);
+   assert(rr_map_query_complete("SPOTS MODE ","FT",completion,32)==2);
+   assert(rr_map_query_complete("SPOTS CQ ","CQ",completion,32)==0);
+   assert(rr_map_query_spots(&map,&query,matches,3,&nmatch)==RR_MAP_QUERY_OK && nmatch==2);
    assert(!strcmp(matches[0].callsign,"W1XYZ") && matches[0].distance_km<.001);
    assert(rr_map_query_spots(&map,&query,matches,1,&nmatch)==RR_MAP_QUERY_TRUNCATED && nmatch==1);
    query.callsign_prefix="k1";query.cq_only=true;
