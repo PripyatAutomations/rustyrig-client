@@ -5067,6 +5067,51 @@ static void map_solar_marker_draw(MapView *v,cairo_t *cr,int w,int h,
    double x,y;
    project(v,lon,lat,w,h,&x,&y);
    cairo_save(cr);
+   /* Noon and midnight each occupy one pole-to-pole meridian, not a
+    * latitude circle. The opposite meridian completes the great circle.
+    * Draw in this layer so its existing visibility, opacity and world
+    * wrapping also apply to the line. */
+   double meridian_x, north_y, south_y;
+   project(v,lon,90.,w,h,&meridian_x,&north_y);
+   project(v,lon,-90.,w,h,&meridian_x,&south_y);
+   cairo_new_path(cr);
+   cairo_move_to(cr,meridian_x,north_y);
+   cairo_line_to(cr,meridian_x,south_y);
+   const double midnight_dash[]={7.,4.};
+   if(opposite)cairo_set_dash(cr,midnight_dash,2,0.);
+   else cairo_set_dash(cr,NULL,0,0.);
+   cairo_set_source_rgba(cr,.04,.06,.10,.85);
+   cairo_set_line_width(cr,3.5);
+   cairo_stroke_preserve(cr);
+   if(opposite)cairo_set_source_rgba(cr,.46,.62,1.,.92);
+   else cairo_set_source_rgba(cr,1.,.80,.13,.96);
+   cairo_set_line_width(cr,1.6);
+   cairo_stroke(cr);
+   cairo_set_dash(cr,NULL,0,0.);
+   /* Label the visible part of the meridian even when its geographic
+    * subpoint is outside the viewport. Leave room for the point label. */
+   const double top=MAX(0.,north_y),bottom=MIN((double)h,south_y);
+   const double font=map_label_font(v,10.);
+   if(bottom-top>3.*font) {
+      const char *label=opposite?"00:00 solar":"12:00 solar";
+      const double label_y=top+1.5*font;
+      cairo_text_extents_t ext;
+      cairo_set_font_size(cr,font);
+      cairo_text_extents(cr,label,&ext);
+      const double screen_x=meridian_x+v->render_offset_x;
+      if(screen_x>=0. && screen_x<=w && fabs(label_y-y)>2.*font) {
+         const double label_x=screen_x+ext.width+8.<=w ?
+            meridian_x+5. : meridian_x-ext.width-5.;
+         cairo_move_to(cr,label_x,label_y);
+         cairo_text_path(cr,label);
+         cairo_set_source_rgba(cr,.04,.06,.10,.92);
+         cairo_set_line_width(cr,2.5);
+         cairo_stroke_preserve(cr);
+         if(opposite)cairo_set_source_rgba(cr,.68,.78,1.,1.);
+         else cairo_set_source_rgba(cr,1.,.88,.37,1.);
+         cairo_fill(cr);
+      }
+   }
    const double r=7.*map_marker_draw_scale(v);
    /* cairo_arc otherwise connects to an unfinished path from another layer. */
    cairo_new_path(cr);

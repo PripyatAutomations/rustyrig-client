@@ -13,6 +13,17 @@ marker=source[source.index("static void map_solar_marker_draw("):
 assert "*latitude=dec*180./M_PI;" in solar, "subpoint latitude must use map degrees"
 assert "solar_lat*=M_PI/180.;" in gray, "grayline dot product needs radians"
 assert marker.index("cairo_new_path(cr);") < marker.index("cairo_arc(cr,x,y,r,"), "prevent stray Cairo connector lines"
+# Each point layer draws its own meridian, with the same longitude as the
+# point. The two layers share the existing world wrapping/opacity.
+assert "project(v,lon,90.,w,h,&meridian_x,&north_y);" in marker
+assert "project(v,lon,-90.,w,h,&meridian_x,&south_y);" in marker
+assert "cairo_move_to(cr,meridian_x,north_y);" in marker
+assert "cairo_line_to(cr,meridian_x,south_y);" in marker
+assert 'opposite?"00:00 solar":"12:00 solar"' in marker
+assert "lon=lon>=0.?lon-180.:lon+180.;" in marker
+assert "screen_x=meridian_x+v->render_offset_x" in marker
+assert marker.rindex("cairo_new_path(cr);") < marker.index("cairo_arc(cr,x,y,r,")
+
 # NOAA declination has an approximately 23.44-degree northern/southern
 # maximum, not a 0.41-degree maximum from interpreting radians as degrees.
 def declination(day):
