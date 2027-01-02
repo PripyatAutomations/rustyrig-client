@@ -93,6 +93,7 @@ typedef struct {
    char id[64];
    char device[256];
    bool capture, started, modem_hq_started, modem_hq_shared;
+   bool capture_failed; /* Latched until explicit Routing > Enable. */
    bool native_capture;
    bool custom_pipeline;  /* explicit per-device fwdsp recipe bypasses native host worker */
    volatile gint rate16_input_connected, rate16_output_connected;
@@ -4710,7 +4711,7 @@ static bool audio_device_capture_wanted(const rr_client_audio_device_t *ep) {
           rr_roomtx_wants_source(hq);
 }
 static bool audio_extra_activate(rr_client_audio_device_t *ep) {
-   if (!ep) {
+   if (!ep || (ep->capture && ep->capture_failed)) {
       return false;
    }
    bool connected = ep->capture ? audio_device_capture_wanted(ep)
@@ -4731,6 +4732,7 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
    if (!ep->custom_pipeline && audio_native_device(ep->device, &backend, &name)) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.device", "Missing %s device backend for %s", backend, ep->device);
+         if (ep->capture) ep->capture_failed = true;
          rr_pcm_resampler_free(ep->src16);
          ep->src16 = NULL;
          ep->native_capture = false;
@@ -4740,6 +4742,7 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
          ep->capture ? audio_hq_capture_rate() : audio_device_mixer_rate(ep),
          ep->capture ? 1u : 2u);
       ep->started = ep->native_endpoint != NULL;
+      if (!ep->started && ep->capture) ep->capture_failed = true;
       if (!ep->started) {
          rr_pcm_resampler_free(ep->src16);
          ep->src16 = NULL;
@@ -4766,6 +4769,7 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
       g_mutex_unlock(&ep->sink_lock);
    }
    if (!ep->started && ep->capture) {
+      ep->capture_failed = true;
       rr_pcm_resampler_free(ep->src16);
       ep->src16 = NULL;
       ep->native_capture = false;
@@ -5379,9 +5383,12 @@ static void audio_primary_capture_reconcile(void) {
          primary_capture_device.started = false;
          audio_mic_src16_release();
       }
-   } else if (!primary_capture_device.started) {
+   } else if (!primary_capture_device.started &&
+              !primary_capture_device.capture_failed) {
       if (!audio_client_capture_start()) {
-         Log(LOG_WARN, "audio.capture", "Unable to activate connected microphone");
+         primary_capture_device.capture_failed = true;
+         Log(LOG_WARN, "audio.capture",
+             "Microphone open failed; disabled until right-click Enable");
       }
    }
 }
@@ -10780,6 +10787,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->health = rr_audio_host_endpoint_failed(ep) ? RR_AG_FAILED :
                   rr_audio_host_endpoint_ready(ep) && received ? RR_AG_HEALTHY : RR_AG_STARTING;
             }
+            if (primary_capture_device.capture_failed) {
+               node->health = RR_AG_FAILED;
+            }
             /* No native endpoint: preserve the fwdsp/legacy graph state. */
          } else if (!strcmp(node->id, "local.dsp0.speaker.hq") && primary_playback_device.native_endpoint) {
             node->health = rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(primary_playback_device.native_endpoint) ? RR_AG_FAILED : RR_AG_STARTING;
@@ -10792,7 +10802,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                /* One endpoint owns both the native HQ and converted 16k pins. */
                const rr_audio_host_endpoint_t *device = ep->native_endpoint;
                node->health = device ? (rr_audio_host_endpoint_ready(device) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(device) ? RR_AG_FAILED : RR_AG_STARTING)
-                                     : ep->started ? RR_AG_HEALTHY : RR_AG_STOPPED;
+                                     : ep->capture_failed ? RR_AG_FAILED :
+                                       ep->started ? RR_AG_HEALTHY : RR_AG_STOPPED;
                break;
             }
          }
