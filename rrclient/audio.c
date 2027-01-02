@@ -9300,16 +9300,17 @@ static void audio_pulse_endpoint_description(const char *listing, gint target,
 }
 static void audio_pulse_stream_sink_name_done(GObject *object,
                                               GAsyncResult *result,
-                                              gpointer unused) {
-   (void)unused;
+                                              gpointer userdata) {
+   const gint requested_index = GPOINTER_TO_INT(userdata) - 1;
    char *out = NULL, *err = NULL;
    GError *error = NULL;
    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
             &out, &err, &error) &&
        g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
-      audio_pulse_endpoint_description(out, pulse_stream_sink_index, "Sink",
-                                       pulse_stream_sink_name,
-                                       sizeof(pulse_stream_sink_name));
+      if (requested_index == pulse_stream_sink_index)
+         audio_pulse_endpoint_description(out, requested_index, "Sink",
+                                          pulse_stream_sink_name,
+                                          sizeof(pulse_stream_sink_name));
    }
    g_clear_error(&error);
    g_free(out);
@@ -9327,7 +9328,8 @@ static void audio_pulse_stream_sink_name_refresh(void) {
       &error, "pactl", "list", "sinks", NULL);
    if (child) {
       g_subprocess_communicate_utf8_async(child, NULL, NULL,
-         audio_pulse_stream_sink_name_done, NULL);
+         audio_pulse_stream_sink_name_done,
+         GINT_TO_POINTER(pulse_stream_sink_index + 1));
       g_object_unref(child);
    } else {
       pulse_streams_pending = FALSE;
@@ -9361,7 +9363,8 @@ static void audio_pulse_streams_done(GObject *object, GAsyncResult *result,
             if (g_ascii_isdigit(*value))
                current_sink = (gint)g_ascii_strtoll(value, NULL, 10);
          } else if (g_str_has_prefix(line, "application.name =") &&
-                    strstr(line, "rrclient-dsp0")) {
+                    !g_strcmp0(g_strstrip(strchr(line, '=') + 1),
+                               "\"rrclient-dsp0\"")) {
             is_rrclient = TRUE;
          }
       }
@@ -9408,16 +9411,17 @@ static gboolean pulse_capture_pending;
 static gint64 pulse_capture_next_us;
 static void audio_pulse_capture_source_name_done(GObject *object,
                                                  GAsyncResult *result,
-                                                 gpointer unused) {
-   (void)unused;
+                                                 gpointer userdata) {
+   const gint requested_index = GPOINTER_TO_INT(userdata) - 1;
    char *out = NULL, *err = NULL;
    GError *error = NULL;
    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
             &out, &err, &error) &&
        g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
-      audio_pulse_endpoint_description(out, pulse_stream_source_index,
-                                       "Source", pulse_stream_source_name,
-                                       sizeof(pulse_stream_source_name));
+      if (requested_index == pulse_stream_source_index)
+         audio_pulse_endpoint_description(out, requested_index,
+                                          "Source", pulse_stream_source_name,
+                                          sizeof(pulse_stream_source_name));
    }
    g_clear_error(&error);
    g_free(out);
@@ -9435,7 +9439,8 @@ static void audio_pulse_capture_source_name_refresh(void) {
       &error, "pactl", "list", "sources", NULL);
    if (child) {
       g_subprocess_communicate_utf8_async(child, NULL, NULL,
-         audio_pulse_capture_source_name_done, NULL);
+         audio_pulse_capture_source_name_done,
+         GINT_TO_POINTER(pulse_stream_source_index + 1));
       g_object_unref(child);
    } else {
       pulse_capture_pending = FALSE;
