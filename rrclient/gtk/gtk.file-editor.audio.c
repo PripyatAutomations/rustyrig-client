@@ -151,6 +151,33 @@ static gboolean client_audio_saved_has(const char *saved, const char *name) {
 }
 static void client_audio_choice_changed(GtkToggleButton *button, gpointer userdata) {
    GtkWidget *list = userdata;
+   const char *selected = g_object_get_data(G_OBJECT(button), "pa-name");
+   /* Checking System Managed is an explicit fallback choice, but
+    * clicking it again must not create a temporary empty selection. */
+   if (!g_strcmp0(selected, "none") &&
+       !gtk_toggle_button_get_active(button)) {
+      gboolean explicit_selected = FALSE;
+      GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
+      for (GList *it = rows; it; it = it->next) {
+         GtkWidget *other = client_audio_row_check(GTK_WIDGET(it->data));
+         if (other != GTK_WIDGET(button) &&
+             gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(other))) {
+            explicit_selected = TRUE;
+            break;
+         }
+      }
+      g_list_free(rows);
+      if (!explicit_selected) {
+         g_signal_handlers_block_by_func(button,
+                                          G_CALLBACK(client_audio_choice_changed),
+                                          list);
+         gtk_toggle_button_set_active(button, TRUE);
+         g_signal_handlers_unblock_by_func(button,
+                                            G_CALLBACK(client_audio_choice_changed),
+                                            list);
+         return;
+      }
+   }
    client_audio_setup_t *ui = g_object_get_data(G_OBJECT(list), "rr-audio-setup");
    if (ui && !ui->rendering) {
       ui->pending = TRUE;
@@ -170,7 +197,6 @@ static void client_audio_choice_changed(GtkToggleButton *button, gpointer userda
       }
    }
    g_list_free(mode_rows);
-   const char *selected = g_object_get_data(G_OBJECT(button), "pa-name");
    if (!gtk_toggle_button_get_active(button)) {
       /* System Managed is the fallback, never a user-disable toggle.
        * Unchecking the last explicit device also restores that mode. */
