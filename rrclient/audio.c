@@ -322,6 +322,8 @@ static void audio_mic_rate_binding_restore(void) {
    g_free(output_r);
 }
 static unsigned audio_hq_capture_rate(void);
+static const char *audio_graph_default_capture(void);
+static bool audio_primary_capture_selected(void);
 /* A real native capture opens in exactly the requested width; legacy
  * fwdsp/GStreamer pipelines remain mono until their own format negotiation
  * is exposed. No implicit channel duplication or downmix is allowed. */
@@ -1410,14 +1412,16 @@ static volatile gint audio_primary_speaker_muted;
 #define RR_GRAPH_PLAYBACK_INVENTORY "audio.graph.devices.playback"
 static char *audio_graph_capture_inventory;
 static char *audio_graph_playback_inventory;
+static bool audio_graph_devices_loaded;
 static void audio_graph_devices_reload(void) {
    g_free(audio_graph_capture_inventory);
    g_free(audio_graph_playback_inventory);
    audio_graph_capture_inventory = rrclient_database_setting_get(RR_GRAPH_CAPTURE_INVENTORY);
    audio_graph_playback_inventory = rrclient_database_setting_get(RR_GRAPH_PLAYBACK_INVENTORY);
+   audio_graph_devices_loaded = true;
 }
 static const char *audio_graph_devices_list(bool capture) {
-   if (!audio_graph_capture_inventory && !audio_graph_playback_inventory)
+   if (!audio_graph_devices_loaded)
       audio_graph_devices_reload();
    return capture ? audio_graph_capture_inventory : audio_graph_playback_inventory;
 }
@@ -3636,7 +3640,7 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    }
    if (primary_playback_device.native_endpoint && !rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint)) {
       Log(LOG_WARN, "audio.playback", "Selected speaker %s is not open; RustyAxe retrying independently of RX mixer",
-          NULL ? NULL : "(unset)");
+          "Pulse/PipeWire default");
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_audio_device_t *ep = &extra_audio[i];
@@ -4550,59 +4554,24 @@ static bool audio_client_playback_start(void) {
    /* The dsp0 path is exclusively the system-default Pulse/PipeWire
     * stream. Explicit selections have independent physical device blocks. */
    const char *device = "pulse:default";
-   const bool system_default = true;
-   if (strlen(device) >= sizeof(primary_playback_device.device)) return false;
-   g_strlcpy(primary_playback_device.device, device, sizeof(primary_playback_device.device));
-   char *generated = system_default ? rr_pipeline_recipe_compile(
-      &(rr_pipeline_recipe_t){
-         .backend = RR_PIPELINE_BACKEND_PULSE,
-         .endpoint = RR_PIPELINE_PLAYBACK_STEREO,
-         .pcm_rate_hz = audio_hq_output_rate(),
-         .device_rate_hz = audio_hq_device_rate(),
-         .channels = 2,
-         .device = NULL
-      }) : audio_client_pipeline_recipe(false);
+   g_strlcpy(primary_playback_device.device, device,
+             sizeof(primary_playback_device.device));
+   char *generated = rr_pipeline_recipe_compile(&(rr_pipeline_recipe_t){
+      .backend = RR_PIPELINE_BACKEND_PULSE,
+      .endpoint = RR_PIPELINE_PLAYBACK_STEREO,
+      .pcm_rate_hz = audio_hq_output_rate(),
+      .device_rate_hz = audio_hq_device_rate(),
+      .channels = 2,
+      .device = NULL
+   });
    char *custom = rrclient_database_setting_get(
       "audio.graph.device.local.dsp0.speaker.hq.pipeline");
-   const char *pipeline = custom && *custom ? custom :
-                          generated ? generated :
-                          system_default ? NULL : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
+   const char *pipeline = custom && *custom ? custom : generated;
    if (!pipeline) {
       Log(LOG_WARN, "audio.playback", "Cannot prepare Pulse/PipeWire default playback");
       g_free(generated);
       g_free(custom);
       return false;
-   }
-   const char *backend = NULL, *name = NULL;
-   if (!system_default && !(custom && *custom) &&
-       audio_native_device(device, &backend, &name)) {
-      g_free(generated);
-      g_free(custom);
-      if (!rr_audio_host_available(backend)) {
-         Log(LOG_WARN, "audio.playback", "Native %s speaker backend unavailable for %s", backend, NULL);
-         return false;
-      }
-      primary_playback_device.native_endpoint = audio_device_native_open(
-         &primary_playback_device, backend, name, audio_hq_output_rate(), rx_sink_channels);
-      /* A genuinely connected but unavailable device still retries; do
-       * not flood the client's log every 10 seconds while ALSA/Pulse is
-       * absent. Report first failure and at most once per minute. */
-      static gint64 next_unavailable_log_us;
-      if (primary_playback_device.native_endpoint) {
-         next_unavailable_log_us = 0;
-         Log(LOG_INFO, "audio.playback", "Native speaker %s: worker started",
-             NULL);
-      } else {
-         const gint64 now = g_get_monotonic_time();
-         if (!next_unavailable_log_us || now >= next_unavailable_log_us) {
-            Log(LOG_WARN, "audio.playback",
-                "Native speaker %s: unavailable; check Config > Audio Devices "
-                "and whether the selected ALSA/Pulse endpoint can open",
-                NULL);
-            next_unavailable_log_us = now + 60 * G_USEC_PER_SEC;
-         }
-      }
-      return primary_playback_device.native_endpoint != NULL;
    }
    bool ok = fwdsp_audio_playback_start_rate("local.dsp0.speaker.hq", pipeline, audio_hq_output_rate());
 
@@ -10769,8 +10738,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->read_only = FALSE; /* HQ output is a patch source for speaker destinations. */
          } else if (node->type == RR_AG_SINK) {
             if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
-               const char *primary = NULL;
-               g_snprintf(node->rig, sizeof(node->rig), "Primary speaker: %.72s", primary && *primary ? primary : "default");
+               g_strlcpy(node->rig, "Pulse/PipeWire system-default speaker", sizeof(node->rig));
             }
             for (unsigned device_slot = 0; device_slot < extra_audio_count; device_slot++) {
                const rr_client_audio_device_t *ep = &extra_audio[device_slot];
@@ -11433,7 +11401,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       Log(LOG_INFO, "audio.device",
           "Applying saved client audio choices: playback=%s capture=%s "
           "playback-list=%s capture-list=%s primary-HQ-cable=%s",
-          NULL ? NULL : "(unset)",
+          "Pulse/PipeWire default",
           audio_graph_default_capture() ? audio_graph_default_capture() : "(unset)",
           audio_graph_devices_list(false) ? audio_graph_devices_list(false) : "",
           audio_graph_devices_list(true) ? audio_graph_devices_list(true) : "",
@@ -12546,7 +12514,7 @@ bool audio_init(void) {
    rr_roomtx_init();
    audio_graph_devices_reload();
    Log(LOG_INFO, "audio", "fwdsp manager initialized; starting client audio endpoints (playback=%s, capture=%s)",
-       NULL ? NULL : "(unset)",
+       "Pulse/PipeWire default",
        audio_graph_default_capture() ? audio_graph_default_capture() : "(unset)");
 
    /* Apply saved physical card configurations before opening the first
@@ -12583,7 +12551,7 @@ bool audio_init(void) {
       Log(LOG_WARN, "audio.playback",
           "Primary speaker has an explicit HQ wire but the selected device '%s' could not open. "
           "Check Config > Audio Devices, Pulse/ALSA availability and device permissions; RX engine continues.",
-          NULL ? NULL : "(unset)");
+          "Pulse/PipeWire default");
    }
 
    if (speaker_ok && !primary_playback_device.native_endpoint) {
