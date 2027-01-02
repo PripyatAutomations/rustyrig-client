@@ -119,6 +119,10 @@ static gboolean rr_gl_indicator_refresh(gpointer user_data) {
    gtk_widget_set_tooltip_text(label, hint);
    return G_SOURCE_CONTINUE;
 }
+static void rr_gl_indicator_destroy(GtkWidget *widget, gpointer user_data) {
+   (void)widget;
+   g_source_remove(GPOINTER_TO_UINT(user_data));
+}
 static void rr_gl_indicator_add(GtkWidget *shell) {
    GtkWidget *label = gtk_label_new("GL: idle");
    gtk_widget_set_margin_start(label, 6);
@@ -128,8 +132,8 @@ static void rr_gl_indicator_add(GtkWidget *shell) {
    gtk_box_reorder_child(GTK_BOX(shell), label, 3);
    rr_gl_indicator_refresh(label);
    guint source = g_timeout_add_seconds(2, rr_gl_indicator_refresh, label);
-   g_signal_connect_swapped(label, "destroy",
-                            G_CALLBACK(g_source_remove), GUINT_TO_POINTER(source));
+   g_signal_connect(label, "destroy", G_CALLBACK(rr_gl_indicator_destroy),
+                    GUINT_TO_POINTER(source));
 }
 extern time_t now;
 extern GtkWidget *admin_tab, *config_tab, *chat_entry;
