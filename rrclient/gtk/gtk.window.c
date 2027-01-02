@@ -101,7 +101,7 @@ static GtkWidget *rr_debug_menu_with_gl(void) {
    return button;
 }
 /* Compact, noninteractive state indicator: it describes waterfall GPU
- * drawing, not generic OpenGL availability. Debug stays immediately left. */
+ * drawing, not generic OpenGL availability. Keep it left of Debug. */
 static gboolean rr_gl_indicator_refresh(gpointer user_data) {
    GtkWidget *label = GTK_WIDGET(user_data);
    if (!GTK_IS_LABEL(label))
@@ -129,7 +129,7 @@ static void rr_gl_indicator_add(GtkWidget *shell) {
    gtk_widget_set_margin_end(label, 6);
    gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
    gtk_box_pack_start(GTK_BOX(shell), label, FALSE, FALSE, 0);
-   gtk_box_reorder_child(GTK_BOX(shell), label, 3);
+   gtk_box_reorder_child(GTK_BOX(shell), label, 2);
    rr_gl_indicator_refresh(label);
    guint source = g_timeout_add_seconds(2, rr_gl_indicator_refresh, label);
    g_signal_connect(label, "destroy", G_CALLBACK(rr_gl_indicator_destroy),
@@ -2857,8 +2857,8 @@ bool gui_init(void) {
    g_signal_connect(panels_button, "clicked", G_CALLBACK(main_panels_popup), NULL);
    /* Fixed window controls, from left to right: minimize the main window, browse/manage panels, and quit. Keep all three outside the
     * clipped/scrollable toolbar so the X stays reachable. */
-   /* Debug belongs immediately to the LEFT of the fixed right-hand
-    * indicator/window-control group, not inside it (especially not among
+   /* Keep the GL indicator immediately LEFT of Debug, with both controls
+    * outside the fixed right-hand group (especially not among
     * the four-square panel menu, fullscreen and quit buttons). Keep it
     * outside the scrolling toolbar so it remains accessible. */
    GtkWidget *debug_button = rr_debug_menu_with_gl();
