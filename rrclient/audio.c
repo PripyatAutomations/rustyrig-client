@@ -5405,6 +5405,7 @@ static void audio_modem_hq_capture_reconcile(void) {
    }
    unsigned rate = audio_hq_capture_rate();
    bool need_primary = audio_primary_capture_selected() &&
+                       !primary_capture_device.capture_failed &&
                        (rr_audio_utility_wants("local.dsp0.mic.hq") ||
                         rr_local_modem_source_wants("local.dsp0.mic.hq") ||
                         g_atomic_int_get(&primary_mic_hq_route) != 'M' ||
@@ -11777,6 +11778,14 @@ static void audio_capture_enable_core(const rr_event_message_t *message,
    }
    if (!strcmp(req->source, "local.dsp0.mic.lq") ||
        !strcmp(req->source, "local.dsp0.mic.hq")) {
+      /* Retire both LQ and independent HQ workers before a user-requested
+       * fresh attempt; they must never race for the same microphone. */
+      if (primary_native_hq) {
+         rr_audio_host_endpoint_close(primary_native_hq);
+         primary_native_hq = NULL;
+      }
+      primary_capture_device.modem_hq_started = false;
+      primary_capture_device.modem_hq_shared = false;
       audio_primary_native_capture_stop();
       fwdsp_processor_stop("local.dsp0.mic.lq");
       primary_capture_device.started = false;
