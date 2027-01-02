@@ -23,7 +23,7 @@ static inline int rr_audio_group_compare(const char *a, const char *b) {
 }
 static inline const char *rr_audio_group_label(const char *backend) {
    if (!g_strcmp0(backend, "none")) {
-      return "Disabled";
+      return "System Managed";
    }
    if (!g_strcmp0(backend, "pulse")) {
       return "PulseAudio / PipeWire";

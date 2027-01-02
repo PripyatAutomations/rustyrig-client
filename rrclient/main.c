@@ -371,6 +371,7 @@ static bool profile_gtk_cli;
 static rr_module_t *frontend_module; // set once the module loads
 struct timespec mono_now;
 bool rrclient_cleanup(void);
+static void rrclient_glib_log_handler(const gchar *, GLogLevelFlags, const gchar *, gpointer);
 const char *cfg_log_audio = NULL;
 bool cfg_mirc_colors = true;
 bool cfg_ui_gtk_vfo_on_top = true;
@@ -2442,6 +2443,7 @@ bool rrclient_cleanup(void) {
    cfg_log_audio = NULL;
 
    rrclient_database_shutdown();
+   g_log_set_default_handler(rrclient_glib_log_handler, NULL);
    logger_end();
    cfg_fini();
    g_clear_pointer(&active_logfile, g_free);
@@ -2604,26 +2606,45 @@ static const char *configured_client_frontend(void) {
    return frontend[0] ? frontend : NULL;
 #endif
 }
-#ifndef _WIN32
 /*
- * Xfce's xfconf GSettings backend warns about unrelated Blueman property
- * changes in every GLib process, even when the process does not use those
- * settings. Suppress only that known, harmless warning; keep all other GLib
- * diagnostics, especially fatal warnings, visible.
+ * Keep the harmless xfconf/Blueman warning suppressed. Once the runtime
+ * logger is initialized, route legacy GLib MESSAGE diagnostics through
+ * Log() instead of printing them directly to the terminal.
+ * Fatal, recursive and other GLib diagnostics retain their native path.
  */
 static void rrclient_glib_log_handler(const gchar *domain, GLogLevelFlags level,
                                       const gchar *message, gpointer user_data) {
-   if (!(level & (G_LOG_FLAG_FATAL | G_LOG_FLAG_RECURSION)) &&
-       (level & G_LOG_LEVEL_MASK) == G_LOG_LEVEL_WARNING &&
-       message &&
-       g_str_has_prefix(message, "Changed property '/org/blueman/") &&
-       g_str_has_suffix(message, "' not expected!")) {
-      return;
+   static _Thread_local bool forwarding;
+   const GLogLevelFlags severity = level & G_LOG_LEVEL_MASK;
+   if (!(level & (G_LOG_FLAG_FATAL | G_LOG_FLAG_RECURSION)) && message) {
+      if (severity == G_LOG_LEVEL_WARNING &&
+          g_str_has_prefix(message, "Changed property '/org/blueman/") &&
+          g_str_has_suffix(message, "' not expected!")) {
+         return;
+      }
+      if (user_data && !forwarding && severity == G_LOG_LEVEL_MESSAGE) {
+         const char *subsys = "glib.message";
+         const char *body = message;
+         if (g_strcmp0(domain, "RustyRig-GTK") == 0) {
+            subsys = "gtk.startup";
+         } else if (!domain && g_str_has_prefix(message, "map: ")) {
+            subsys = "map.dataset";
+            body += strlen("map: ");
+         } else if (!domain && g_str_has_prefix(message, "DSP subprocess ")) {
+            subsys = "dsp.worker";
+         }
+         forwarding = true;
+         if (domain && g_strcmp0(domain, "RustyRig-GTK") != 0) {
+            Log(LOG_INFO, subsys, "%s: %s", domain, body);
+         } else {
+            Log(LOG_INFO, subsys, "%s", body);
+         }
+         forwarding = false;
+         return;
+      }
    }
-
-   g_log_default_handler(domain, level, message, user_data);
+   g_log_default_handler(domain, level, message, NULL);
 }
-#endif
 
 #ifndef _WIN32
 /* Like rrserver, let GLib turn SIGINT/SIGTERM into ordinary main-context
@@ -2655,11 +2676,8 @@ static void rrclient_winsock_cleanup(void) {
 #endif
 
 int main(int argc, char *argv[]) {
-#ifndef _WIN32
-   /* xfconf uses the legacy, domain-less GLib warning path. */
-   g_log_set_handler(NULL, G_LOG_LEVEL_MASK | G_LOG_FLAG_FATAL |
-                     G_LOG_FLAG_RECURSION, rrclient_glib_log_handler, NULL);
-#endif
+   /* Before the runtime logger exists, retain the ordinary GLib sink. */
+   g_log_set_default_handler(rrclient_glib_log_handler, NULL);
 #ifdef _WIN32
    extern void rrclient_windows_gui_startup(void);
    rrclient_windows_gui_startup();
@@ -2990,6 +3008,7 @@ int main(int argc, char *argv[]) {
    /* ui_mode is still TUI during bootstrap even for a selected GTK
     * frontend: use the resolved topology so GUI stdout mirrors work. */
    logger_init(log_target ? log_target : "-", !threaded_gtk);
+   g_log_set_default_handler(rrclient_glib_log_handler, GINT_TO_POINTER(1));
    rrclient_database_vacuum_startup();
    active_logfile = g_strdup(log_target);
    if (logfp && logfp != stdout) {

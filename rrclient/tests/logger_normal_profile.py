@@ -16,7 +16,8 @@ match = re.search(r'#define RRCLIENT_LOG_NORMAL_RULES "([^"]+)"', header)
 assert match, "Missing single source of truth for Normal"
 normal_expr = match.group(1)
 normal = dict(rule.split(":", 1) for rule in normal_expr.split(","))
-assert normal == {"*": "warn", "client.health": "info", "cluster.health": "info"}
+assert normal == {"*": "warn", "client.health": "info", "cluster.health": "info",
+                  "gtk.startup": "info", "map.dataset": "info", "dsp.worker": "info"}
 
 # The profiling recipe intentionally opts back in (it spans C string lines).
 assert '"Profiling / performance"' in presets
@@ -43,7 +44,15 @@ assert '{"log.level", RRCLIENT_LOG_NORMAL_RULES,' in defaults
 assert re.search(r'^log\.level=' + re.escape(normal_expr) + r'$', config, re.M)
 assert 'rrclient_config_apply_startup_normal_profile();' in main
 assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in core
-assert 'dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);' in core
+assert 'dict_add(cfg, "log.level", valid && !migrate_quiet ? saved : RRCLIENT_LOG_NORMAL_RULES);' in core
+assert 'RRCLIENT_LOG_PREVIOUS_QUIET_RULES' in core
+assert 'g_log_set_default_handler(rrclient_glib_log_handler, GINT_TO_POINTER(1));' in main
+assert 'severity == G_LOG_LEVEL_MESSAGE' in main
+assert 'Log(LOG_INFO, subsys, "%s", body);' in main
+assert main.index('g_log_set_default_handler(rrclient_glib_log_handler, GINT_TO_POINTER(1));') > main.index('logger_init(log_target')
+for subsystem in ("gtk.startup", "map.dataset", "dsp.worker"):
+    assert threshold(normal, subsystem) == "info"
+assert threshold(normal, "glib.message") == "warn"
 assert 'ignore_db_config ? NULL :' in core
 assert 'file_log_level_value' in core
 assert 'RRCLIENT_LOG_PREVIOUS_NORMAL_RULES' in core

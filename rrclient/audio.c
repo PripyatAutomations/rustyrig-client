@@ -6,8 +6,8 @@
 #include <librrprotocol/bridge.iq.h>
 //
 // rrclient/audio.c: client-side audio transport through fwdsp.
-//      This is part of rustyrig-fw.
-//    https://github.com/pripyatautomations/rustyrig-fw
+//      This belongs to rustyrig-client.
+//    https://github.com/PripyatAutomations/rustyrig-client
 //
 // SPDX-License-Identifier: GPL-2.0-only
 //
@@ -93,6 +93,7 @@ typedef struct {
    char id[64];
    char device[256];
    bool capture, started, modem_hq_started, modem_hq_shared;
+   bool capture_failed; /* Latched until explicit Routing > Enable. */
    bool native_capture;
    bool custom_pipeline;  /* explicit per-device fwdsp recipe bypasses native host worker */
    volatile gint rate16_input_connected, rate16_output_connected;
@@ -4710,7 +4711,7 @@ static bool audio_device_capture_wanted(const rr_client_audio_device_t *ep) {
           rr_roomtx_wants_source(hq);
 }
 static bool audio_extra_activate(rr_client_audio_device_t *ep) {
-   if (!ep) {
+   if (!ep || (ep->capture && ep->capture_failed)) {
       return false;
    }
    bool connected = ep->capture ? audio_device_capture_wanted(ep)
@@ -4731,6 +4732,9 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
    if (!ep->custom_pipeline && audio_native_device(ep->device, &backend, &name)) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.device", "Missing %s device backend for %s", backend, ep->device);
+         if (ep->capture) {
+            ep->capture_failed = true;
+         }
          rr_pcm_resampler_free(ep->src16);
          ep->src16 = NULL;
          ep->native_capture = false;
@@ -4740,6 +4744,9 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
          ep->capture ? audio_hq_capture_rate() : audio_device_mixer_rate(ep),
          ep->capture ? 1u : 2u);
       ep->started = ep->native_endpoint != NULL;
+      if (!ep->started && ep->capture) {
+         ep->capture_failed = true;
+      }
       if (!ep->started) {
          rr_pcm_resampler_free(ep->src16);
          ep->src16 = NULL;
@@ -4766,6 +4773,7 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
       g_mutex_unlock(&ep->sink_lock);
    }
    if (!ep->started && ep->capture) {
+      ep->capture_failed = true;
       rr_pcm_resampler_free(ep->src16);
       ep->src16 = NULL;
       ep->native_capture = false;
@@ -5379,9 +5387,12 @@ static void audio_primary_capture_reconcile(void) {
          primary_capture_device.started = false;
          audio_mic_src16_release();
       }
-   } else if (!primary_capture_device.started) {
+   } else if (!primary_capture_device.started &&
+              !primary_capture_device.capture_failed) {
       if (!audio_client_capture_start()) {
-         Log(LOG_WARN, "audio.capture", "Unable to activate connected microphone");
+         primary_capture_device.capture_failed = true;
+         Log(LOG_WARN, "audio.capture",
+             "Microphone open failed; disabled until right-click Enable");
       }
    }
 }
@@ -5398,6 +5409,7 @@ static void audio_modem_hq_capture_reconcile(void) {
    }
    unsigned rate = audio_hq_capture_rate();
    bool need_primary = audio_primary_capture_selected() &&
+                       !primary_capture_device.capture_failed &&
                        (rr_audio_utility_wants("local.dsp0.mic.hq") ||
                         rr_local_modem_source_wants("local.dsp0.mic.hq") ||
                         g_atomic_int_get(&primary_mic_hq_route) != 'M' ||
@@ -10780,6 +10792,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->health = rr_audio_host_endpoint_failed(ep) ? RR_AG_FAILED :
                   rr_audio_host_endpoint_ready(ep) && received ? RR_AG_HEALTHY : RR_AG_STARTING;
             }
+            if (primary_capture_device.capture_failed) {
+               node->health = RR_AG_FAILED;
+            }
             /* No native endpoint: preserve the fwdsp/legacy graph state. */
          } else if (!strcmp(node->id, "local.dsp0.speaker.hq") && primary_playback_device.native_endpoint) {
             node->health = rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(primary_playback_device.native_endpoint) ? RR_AG_FAILED : RR_AG_STARTING;
@@ -10792,7 +10807,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                /* One endpoint owns both the native HQ and converted 16k pins. */
                const rr_audio_host_endpoint_t *device = ep->native_endpoint;
                node->health = device ? (rr_audio_host_endpoint_ready(device) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(device) ? RR_AG_FAILED : RR_AG_STARTING)
-                                     : ep->started ? RR_AG_HEALTHY : RR_AG_STOPPED;
+                                     : ep->capture_failed ? RR_AG_FAILED :
+                                       ep->started ? RR_AG_HEALTHY : RR_AG_STOPPED;
                break;
             }
          }
@@ -11750,6 +11766,64 @@ static void audio_recording_route_changed(const rr_event_message_t *message, voi
       audio_snapshot_request(NULL, NULL);
    }
 }
+/* A microphone stays failed after its sole opening attempt. Only an
+ * explicit operator action on its graph block clears the latch and
+ * creates a new worker. Wiring, inventory rescans and hotplug do not. */
+static void audio_capture_enable_core(const rr_event_message_t *message,
+                                      void *unused) {
+   (void)unused;
+   if (!message || !message->payload ||
+       message->length != sizeof(rr_audio_capture_enable_request_t)) {
+      return;
+   }
+   const rr_audio_capture_enable_request_t *req = message->payload;
+   if (!audio_enabled ||
+       !memchr(req->source, 0, sizeof(req->source))) {
+      return;
+   }
+   if (!strcmp(req->source, "local.dsp0.mic.lq") ||
+       !strcmp(req->source, "local.dsp0.mic.hq")) {
+      /* Retire both LQ and independent HQ workers before a user-requested
+       * fresh attempt; they must never race for the same microphone. */
+      if (primary_native_hq) {
+         rr_audio_host_endpoint_close(primary_native_hq);
+         primary_native_hq = NULL;
+      }
+      primary_capture_device.modem_hq_started = false;
+      primary_capture_device.modem_hq_shared = false;
+      audio_primary_native_capture_stop();
+      fwdsp_processor_stop("local.dsp0.mic.lq");
+      fwdsp_processor_stop("local.dsp0.mic.hq");
+      primary_capture_device.started = false;
+      primary_capture_device.capture_failed = false;
+      audio_mic_src16_release();
+      audio_primary_capture_reconcile();
+      audio_modem_hq_capture_reconcile();
+      Log(LOG_INFO, "audio.capture",
+          "Operator enabled primary microphone for one new open attempt");
+   } else {
+      for (unsigned i = 0; i < extra_audio_count; i++) {
+         rr_client_audio_device_t *ep = &extra_audio[i];
+         char hq[128];
+         audio_extra_hq_name(ep->id, hq, sizeof(hq));
+         if (!ep->capture ||
+             (strcmp(req->source, ep->id) &&
+              strcmp(req->source, hq))) {
+            continue;
+         }
+         audio_extra_deactivate(ep);
+         ep->capture_failed = false;
+         (void)audio_extra_activate(ep);
+         Log(LOG_INFO, "audio.capture",
+             "Operator enabled microphone %s for one new open attempt",
+             ep->id);
+         break;
+      }
+   }
+   audio_snapshot_request(NULL, NULL);
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+
 static void audio_devices_apply_core(const rr_event_message_t *message, void *unused) {
    (void)message;
    (void)unused;
@@ -11929,6 +12003,17 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
 }
 void audio_request_devices_apply(void) {
    event_emit_message(&(rr_event_message_t){.name = RRCLIENT_AUDIO_DEVICES_APPLY});
+}
+void audio_request_capture_enable(const char *source) {
+   if (!source || !*source || strlen(source) >= 64) {
+      return;
+   }
+   rr_audio_capture_enable_request_t request = {{0}};
+   g_strlcpy(request.source, source, sizeof(request.source));
+   event_emit_message(&(rr_event_message_t){
+      .name = RRCLIENT_AUDIO_CAPTURE_ENABLE,
+      .payload = &request, .length = sizeof(request)
+   });
 }
 
 /* Coalesce live gain adjustments by setting key on the core context.
@@ -12842,6 +12927,8 @@ bool audio_init(void) {
    event_on_message_domain_token("client.audio.ui.sound", audio_ui_named_event, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_CAPTURE_ENABLE,
+                                 audio_capture_enable_core, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_modem_capture_changed, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_recording_route_changed, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AF_SPECTRUM_REQUEST, audio_af_spectrum_request, NULL, "core");

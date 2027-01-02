@@ -60,6 +60,7 @@ void rrclient_config_apply_startup_normal_profile(void) {
        strcmp(file_log_level_value, "*:info") &&
        strcmp(file_log_level_value, "info,event:debug") &&
        strcmp(file_log_level_value, RRCLIENT_LOG_PREVIOUS_NORMAL_RULES) &&
+       strcmp(file_log_level_value, RRCLIENT_LOG_PREVIOUS_QUIET_RULES) &&
        strcmp(file_log_level_value, RRCLIENT_LOG_NORMAL_RULES))
       return;
    char *saved = ignore_db_config ? NULL :
@@ -67,7 +68,8 @@ void rrclient_config_apply_startup_normal_profile(void) {
    const bool valid = saved && *saved &&
       strlen(saved) < sizeof(((rrclient_log_level_request_t *)0)->spec) &&
       !strchr(saved, '\n') && !strchr(saved, '\r');
-   dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);
+   const bool migrate_quiet = valid && !strcmp(saved, RRCLIENT_LOG_PREVIOUS_QUIET_RULES);
+   dict_add(cfg, "log.level", valid && !migrate_quiet ? saved : RRCLIENT_LOG_NORMAL_RULES);
    g_free(saved);
 }
 
