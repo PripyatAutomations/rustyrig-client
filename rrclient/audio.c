@@ -1410,6 +1410,25 @@ static gint hq_primary_connected = FALSE;
 static bool audio_primary_speaker_saved_wire(const char *value) {
    return value && (!strcmp(value, "1") || !g_ascii_strcasecmp(value, "true"));
 }
+/* The primary dsp0 speaker exists in exactly two cases: an explicitly
+ * selected primary playback card, or zero selected playback cards (the
+ * Pulse/PipeWire default stream). A list-only configuration uses only its
+ * selected secondary device blocks; never create a surprise default sink. */
+static bool audio_primary_playback_enabled(void) {
+   const char *primary = cfg_get("audio.playback-device");
+   if (primary && *primary && strcmp(primary, "none"))
+      return true;
+   const char *list = cfg_get("audio.playback-devices");
+   if (!list || !*list)
+      return true;
+   GPtrArray *choices = rr_audio_route_devices_collect(
+      NULL, list, NULL, NULL);
+   bool any = choices && choices->len > 0;
+   if (choices)
+      g_ptr_array_unref(choices);
+   return !any;
+}
+
 static double hq_primary_gain_db[2] = {0., 0.};
 static double hq_primary_gain_linear[2] = {1., 1.};
 /* Counters incremented on audio threads, inspected/reset on the core timer. No logging or formatting is allowed in a real-time PCM callback. */
@@ -4485,7 +4504,8 @@ static char *audio_modem_hq_capture_recipe(const char *device) {
 static bool audio_client_playback_start(void) {
    /* This is a hardware sink, not a harmless mixer tap. Never open it for
     * an unwired route, including at startup or during retry/reconfigure. */
-   if (!g_atomic_int_get(&hq_primary_connected)) return false;
+   if (!g_atomic_int_get(&hq_primary_connected) ||
+       !audio_primary_playback_enabled()) return false;
    const char *device = cfg_get("audio.playback-device");
    const bool system_default = !device || !*device || !strcmp(device, "none");
    if (system_default) {
@@ -9217,34 +9237,35 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_add_node(graph, "local.mix.rx.lq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.resample.rx.hq", RR_AG_PROCESSOR);
    rr_audio_graph_add_node(graph, "local.mix.rx.hq", RR_AG_MIXER);
-   rr_audio_graph_add_node(graph, "local.dsp0.speaker.hq", RR_AG_SINK);
+   const bool show_primary_speaker = audio_primary_playback_enabled();
+   if (show_primary_speaker)
+      rr_audio_graph_add_node(graph, "local.dsp0.speaker.hq", RR_AG_SINK);
    /* The 16k mixer feeds HQ only through the one declared SRC. No
     * implicit HQ -> 16k feedback or direct mismatched PCM edges. */
    const guint32 hq_clock = rr_audio_engine_sample_rate(hq_engine);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.rx.lq", 16000, 16000);
    rr_audio_graph_set_pcm_rates(graph, "local.resample.rx.hq", 16000, hq_clock);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.rx.hq", hq_clock, hq_clock);
-   rr_audio_graph_set_pcm_rates(graph, "local.dsp0.speaker.hq", hq_clock, 0);
+   if (show_primary_speaker)
+      rr_audio_graph_set_pcm_rates(graph, "local.dsp0.speaker.hq", hq_clock, 0);
    rr_audio_graph_set_health(graph, "local.mix.rx.lq", rx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_health(graph, "local.resample.rx.hq", rx_engine && hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_health(graph, "local.mix.rx.hq", hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
-   const char *speaker_device = cfg_get("audio.playback-device");
-   const bool no_speaker = !speaker_device || !*speaker_device ||
-      !strcmp(speaker_device, "none");
    const bool speaker_wired = g_atomic_int_get(&hq_primary_connected);
    const bool speaker_ready = primary_playback_device.native_endpoint ?
       rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint) :
       rx_sink_fd >= 0;
-   rr_audio_graph_set_health(graph, "local.dsp0.speaker.hq",
-      !speaker_wired || no_speaker ? RR_AG_STOPPED :
-      speaker_ready ? RR_AG_HEALTHY : RR_AG_FAILED);
+   if (show_primary_speaker)
+      rr_audio_graph_set_health(graph, "local.dsp0.speaker.hq",
+         !speaker_wired ? RR_AG_STOPPED :
+         speaker_ready ? RR_AG_HEALTHY : RR_AG_FAILED);
    /* One executable SRC connection is represented by both visible edges.
     * Never display a converter-to-HQ link when its PCM input is disabled. */
    if (g_atomic_int_get(&rx16_hq_edge_connected)) {
       rr_audio_graph_add_link(graph, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL);
       rr_audio_graph_add_link(graph, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL);
    }
-   if (speaker_wired)
+   if (show_primary_speaker && speaker_wired)
       rr_audio_graph_add_channel_link(graph, "local.mix.rx.hq",
          "local.dsp0.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO);
    /* The capture endpoint is a local TX source. LV2 taps are explicit
@@ -11468,7 +11489,8 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
        * it. No auto-PTT or automatic microphone-to-rig connection. */
       bool capture_ok = mic_registered && audio_client_capture_start();
       const bool speaker_wired = g_atomic_int_get(&hq_primary_connected);
-      bool playback_ok = speaker_wired && audio_client_playback_start();
+      bool playback_ok = speaker_wired &&
+         audio_primary_playback_enabled() && audio_client_playback_start();
       if (playback_ok) {
          if (!primary_playback_device.native_endpoint) {
             fwdsp_processor_setvol("local.dsp0.speaker.hq", cfg_get_int("audio.volume.rx", 30));
@@ -12515,7 +12537,8 @@ bool audio_init(void) {
    g_free(primary_route);
    g_mutex_init(&rx_sink_lock);
    bool mic_ok = audio_client_capture_start();
-   bool speaker_ok = speaker_wired && audio_client_playback_start();
+   bool speaker_ok = speaker_wired &&
+      audio_primary_playback_enabled() && audio_client_playback_start();
    audio_extra_start();
 
    /* TX capture and RX playback are independent. Failure to open a microphone must never disable received audio or its sound card. A failed speaker endpoint
