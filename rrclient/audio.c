@@ -9373,6 +9373,131 @@ static void audio_pulse_streams_refresh(void) {
    }
    g_clear_error(&error);
 }
+/* Capture uses the same dsp0 PA client identity but source-output
+ * routing is separate from the global default source. */
+static gint pulse_stream_source_index = -1;
+static char pulse_stream_source_name[128];
+static gboolean pulse_capture_pending;
+static gint64 pulse_capture_next_us;
+static void audio_pulse_capture_source_name_done(GObject *object,
+                                                 GAsyncResult *result,
+                                                 gpointer unused) {
+   (void)unused;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      gchar **lines = g_strsplit(out, "\n", -1);
+      char name[128] = "";
+      for (guint i = 0; lines[i]; i++) {
+         char *line = g_strstrip(lines[i]);
+         if (!g_ascii_isdigit(*line)) continue;
+         char *end = NULL;
+         guint64 index = g_ascii_strtoull(line, &end, 10);
+         if (end == line || !g_ascii_isspace(*end) ||
+             index != (guint)pulse_stream_source_index) continue;
+         while (g_ascii_isspace(*end)) end++;
+         char *finish = end;
+         while (*finish && !g_ascii_isspace(*finish)) finish++;
+         if (finish > end) {
+            g_snprintf(name, sizeof(name), "%.*s", (int)(finish - end), end);
+            break;
+         }
+      }
+      g_strlcpy(pulse_stream_source_name, name,
+                sizeof(pulse_stream_source_name));
+      g_strfreev(lines);
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   pulse_capture_pending = FALSE;
+}
+static void audio_pulse_capture_source_name_refresh(void) {
+   if (pulse_stream_source_index < 0) {
+      pulse_capture_pending = FALSE;
+      return;
+   }
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "short", "sources", NULL);
+   if (child) {
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_capture_source_name_done, NULL);
+      g_object_unref(child);
+   } else {
+      pulse_capture_pending = FALSE;
+   }
+   g_clear_error(&error);
+}
+static void audio_pulse_capture_streams_done(GObject *object,
+                                              GAsyncResult *result,
+                                              gpointer unused) {
+   (void)unused;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   gint matched_index = -1;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      gchar **lines = g_strsplit(out, "\n", -1);
+      gint current_source = -1;
+      gboolean is_rrclient = FALSE;
+      for (guint i = 0; lines[i]; i++) {
+         char *line = g_strstrip(lines[i]);
+         if (g_str_has_prefix(line, "Source Output #")) {
+            if (is_rrclient) {
+               matched_index = current_source;
+               break;
+            }
+            current_source = -1;
+            is_rrclient = FALSE;
+         } else if (g_str_has_prefix(line, "Source:")) {
+            const char *value = line + strlen("Source:");
+            while (g_ascii_isspace(*value)) value++;
+            if (g_ascii_isdigit(*value))
+               current_source = (gint)g_ascii_strtoll(value, NULL, 10);
+         } else if (g_str_has_prefix(line, "application.name =") &&
+                    strstr(line, "rrclient-dsp0")) {
+            is_rrclient = TRUE;
+         }
+      }
+      if (is_rrclient)
+         matched_index = current_source;
+      g_strfreev(lines);
+      if (matched_index != pulse_stream_source_index) {
+         pulse_stream_source_index = matched_index;
+         pulse_stream_source_name[0] = 0;
+      }
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   if (pulse_stream_source_index >= 0)
+      audio_pulse_capture_source_name_refresh();
+   else
+      pulse_capture_pending = FALSE;
+}
+static void audio_pulse_capture_streams_refresh(void) {
+   if (pulse_capture_pending || audio_graph_devices_selected(true))
+      return;
+   const gint64 now = g_get_monotonic_time();
+   if (now < pulse_capture_next_us) return;
+   pulse_capture_next_us = now + 5 * G_USEC_PER_SEC;
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "source-outputs", NULL);
+   if (child) {
+      pulse_capture_pending = TRUE;
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_capture_streams_done, NULL);
+      g_object_unref(child);
+   }
+   g_clear_error(&error);
+}
 static void audio_pulse_defaults_done(GObject *object, GAsyncResult *result,
                                       gpointer userdata) {
    (void)userdata;
@@ -9435,6 +9560,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    audio_pulse_defaults_refresh();
    audio_pulse_streams_refresh();
+   audio_pulse_capture_streams_refresh();
    rr_audio_graph_add_node(graph, "local.mix.tx.lq", RR_AG_MIXER);
    /* The common TX mixers remain useful, but encode/transport state now
     * lives under each room-owned room.audio.<UUID>.transport.{lq,hq}.
@@ -11113,9 +11239,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
             g_snprintf(node->rig, sizeof(node->rig),
-               "Pulse default microphone%s%.65s (%u Hz)",
-               pulse_default_source[0] ? ": " : "",
-               pulse_default_source, node->rate_hz);
+               "Pulse microphone input: %s (%u Hz)",
+               pulse_stream_source_name[0] ? pulse_stream_source_name :
+               pulse_stream_source_index >= 0 ? "resolving source..." :
+               "default (stream destination unverified)", node->rate_hz);
             continue;
          }
          if (g_str_has_prefix(node->id, "local.src.") && strcmp(node->id, "local.dsp0.mic.lq")) {
@@ -11131,8 +11258,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
             const char *rate = cfg_get("audio.capture-rate");
-            g_snprintf(node->rig, sizeof(node->rig), "Pulse default mic 16 kHz: %.48s (%s capture)",
-                       pulse_default_source[0] ? pulse_default_source : "system default",
+            g_snprintf(node->rig, sizeof(node->rig), "Pulse microphone 16 kHz: %.48s (%s capture)",
+                       pulse_stream_source_name[0] ? pulse_stream_source_name :
+                       "default (stream destination unverified)",
                        !rate || !strcmp(rate, "auto") ? "48 kHz"
                        : !strcmp(rate, "44100")       ? "44.1 kHz"
                        : !strcmp(rate, "48000")       ? "48 kHz"
