@@ -1654,24 +1654,8 @@ void rr_audio_utility_source_format_changed(const char *source,
    if (!source || !*source) return;
    for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; i++) {
       utility_t *u = &utilities[i];
-      if (u->info.active && u->mixer && u->info.rate_auto &&
-          strchr("MTEPJ",u->info.kind) && format &&
-          format->format==RR_PCM_S16LE &&
-          (format->sample_rate_hz==16000 ||
-           format->sample_rate_hz==44100 ||
-           format->sample_rate_hz==48000)) {
-         for (unsigned j=0;j<RR_AUDIO_MIX_INPUT_MAX;j++) {
-            if (u->mix_masks[j] && !strcmp(u->mix_sources[j],source) &&
-                format->sample_rate_hz!=u->info.rate_hz) {
-               rr_audio_utility_request_t change={
-                  .action='P',.slot=i+1,.value=0.f
-               };
-               g_strlcpy(change.property,"rate_hz",sizeof(change.property));
-               rr_audio_utility_request(&change);
-               break;
-            }
-         }
-      }
+      /* Auto mixers resolve their currently selected/connected sources
+       * in the bounded core scan, not inside a producer registration. */
       if (!u->info.active || u->mixer || u->info.kind == 'N' ||
           (u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)) continue;
       for (unsigned input = 0; input < 2; input++) {
@@ -1679,8 +1663,7 @@ void rr_audio_utility_source_format_changed(const char *source,
          if (strcmp(wanted, source)) continue;
          unsigned rate = format && format->format == RR_PCM_S16LE ?
                          format->sample_rate_hz : 0;
-         if (u->info.rate_auto &&
-             (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='Z') &&
+         if ((strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='Z') &&
              input==0) {
             g_atomic_int_set(&u->auto_input_packet_rate, (gint)rate);
             /* Core reconciliation retries safely outside this source epoch.
@@ -2042,6 +2025,12 @@ static bool util_native_rate_set(unsigned slot,float requested) {
    utility_t *u=&utilities[slot-1];
    if(!u->info.active || !strchr("FGSLVCYlbh",u->info.kind))return false;
    const bool automatic=requested==0.f;
+   if (automatic && !u->info.rate_auto) {
+      /* Persist Auto intent even when the safe live retune must wait. */
+      u->info.rate_auto=true;
+      u->auto_retry_at=0;
+      util_save(slot,"rate","auto");
+   }
    unsigned rate=automatic ?
       util_auto_input_rate(u) : (unsigned)requested;
    if(automatic && !rate)
@@ -2210,6 +2199,12 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
    if (!u->info.active || u->info.kind!='Z')
       return false;
    const bool automatic=requested==0.f;
+   if (automatic && !u->info.rate_auto) {
+      /* Persist Auto intent even when the safe live retune must wait. */
+      u->info.rate_auto=true;
+      u->auto_retry_at=0;
+      util_save(slot,"rate","auto");
+   }
    unsigned rate=automatic ? util_auto_input_rate(u) :
                              (unsigned)requested;
    if (automatic && !rate) rate=u->info.rate_hz;
@@ -2300,11 +2295,11 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
  * inputs: follow the highest supported connected producer rate so an HQ
  * source is not silently reduced to LQ by the mixer. Lower-rate inputs
  * remain legal, explicit mixer inputs. Offline Auto retains its clock. */
-static unsigned util_mixer_auto_rate(const utility_t *u) {
+static unsigned util_mixer_auto_rate(utility_t *u) {
    unsigned rate=0;
    if (!u) return 0;
    const unsigned selected = u->info.kind=='J' ?
-      (unsigned)constrain(roundf(util_control((utility_t *)u)),0.f,RR_AUDIO_SWITCH_INPUT_MAX) : 0;
+      (unsigned)constrain(roundf(util_control(u)),0.f,RR_AUDIO_SWITCH_INPUT_MAX) : 0;
    for (unsigned i=0;i<RR_AUDIO_MIX_INPUT_MAX;i++) {
       if (!u->mix_masks[i] || !u->mix_sources[i][0] ||
           (u->info.kind=='J' && selected!=i+1) ||
@@ -2330,6 +2325,12 @@ static bool util_mixer_rate_set(unsigned slot,float requested) {
        u->info.tx_mask || u->info.generator_mic_src)
       return false;
    const bool automatic=requested==0.f;
+   if (automatic && !u->info.rate_auto) {
+      /* Persist Auto intent even when the safe live retune must wait. */
+      u->info.rate_auto=true;
+      u->auto_retry_at=0;
+      util_save(slot,"rate","auto");
+   }
    const unsigned rate=automatic ? util_mixer_auto_rate(u) :
                                   (unsigned)requested;
    if ((rate!=16000 && rate!=44100 && rate!=48000) ||
@@ -4478,8 +4479,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          char id[64];
          util_id(slot, id, sizeof(id));
          const unsigned input = primary ? 0 : 1;
-         if (primary && u->info.rate_auto &&
-             (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='Z'))
+         if (primary && (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='Z'))
             g_atomic_int_set(&u->auto_input_packet_rate, (gint)format->sample_rate_hz);
          /* At zero reduction Beep Buster is a transparent graph path at
           * the currently negotiated native LQ/HQ clock. Keep the original

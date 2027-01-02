@@ -74,4 +74,13 @@ assert 'cfg_get_bool("debug.db.show-sql", false)' in database
 assert 'Log(LOG_DEBUG, "db.debug", "Client SQL: %s", sql);' in database
 assert 'Log(LOG_INFO, "debug.db", "Client SQL: %s", sql);' not in database
 
+# No idle server or RTP diagnostics; pending RTP attachments still poll.
+assert 'if (!online && !connecting) return;' in main
+rtp = (root / "rrclient/media.direct.c").read_text()
+poll = rtp[rtp.index("void rrclient_direct_poll(void)"):
+           rtp.index("bool rrclient_direct_traffic(")]
+assert poll.index("if (!attached)") < poll.index("rr_rtp_socket_poll(")
+assert "rr_rtp_socket_close(media_socket);" in poll
+assert "last_poll = diag_at = max_gap_us = gaps_over_40ms = gaps_over_100ms = 0;" in poll
+assert "if (!c->client || !c->requested || !c->attachment)" in poll
 print("PASS: one Normal profile, saved startup override, explicit file/DB recovery")

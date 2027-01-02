@@ -95,6 +95,17 @@ int main(void) {
    assert(await_pcm_rate("tone-1000", wide, 48000, bins));
    assert(rr_af_spectrum_read_rate("tone-1000", bins, &rate) && rate == 48000);
    assert(strongest(bins) == 1024);
+   /* Keep the same graph sink and switch clocks in both directions. */
+   assert(await_tone("tone-1000", 1000.0, bins));
+   assert(rr_af_spectrum_read_rate("tone-1000", bins, &rate) && rate == 16000);
+   assert(strongest(bins) == 256);
+   int16_t mid[RR_AF_FFT_N];
+   for (unsigned i = 0; i < RR_AF_FFT_N; i++)
+      mid[i] = (int16_t)(14000.0 * sin(2.0 * G_PI * 11025.0 * i / 44100.0));
+   assert(await_pcm_rate("tone-1000", mid, 44100, bins));
+   assert(strongest(bins) == 1024);
+   assert(await_pcm_rate("tone-1000", wide, 48000, bins));
+   assert(strongest(bins) == 1024);
    /* Interleaved stereo must never be silently averaged into an AF sink.
     * L and R are independent source pins; choose one upstream. */
    int16_t stereo[RR_AF_FFT_N * 2];

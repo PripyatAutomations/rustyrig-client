@@ -23879,6 +23879,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
         strchr("FGSLVCYlbh",kind)) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "auto",
          kind == 'R' ? "Automatic (HQ sink clock)" :
+          kind == 'J' ? "Auto (selected input clock)" :
           strchr("MTEPJ",kind) ? "Auto (highest connected input clock)" :
           "Auto (follow input PCM clock)");
    } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
