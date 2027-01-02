@@ -2041,10 +2041,14 @@ static void routing_auto_plumb_sdr(rr_audio_graph_snapshot_t *graph) {
          continue;
       }
       rr_ag_view_link_t *edge = &graph->links[graph->link_count++];
+      /* Mono SDR has one source pin feeding two listening ears.
+       * Never pretend it has a second (R) source channel. */
+      const guint8 source_mask = node->channels == 2 ?
+         RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
       *edge = (rr_ag_view_link_t){
          .src = src, .dst = dst, .kind = RR_AG_NORMAL,
-         .channels = RR_AG_CHANNEL_STEREO,
-         .src_channels = RR_AG_CHANNEL_STEREO,
+         .channels = source_mask,
+         .src_channels = source_mask,
          .dst_channels = RR_AG_CHANNEL_STEREO
       };
       routing_intent_add(graph, edge);
