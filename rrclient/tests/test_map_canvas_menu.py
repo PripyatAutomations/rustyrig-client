@@ -44,4 +44,15 @@ assert 'gtk_button_new_with_label("Spatial Query")' in s
 assert 'rr_map_query_spots(&v->store' in actions
 assert 'if(clicked)*query_location=*clicked;' in actions
 assert 'v->manual_pan=TRUE;' in actions
+# Spatial viewport filtering happens before WKB decoding; country label
+# anchors are cached per loaded map scale, including older packages.
+assert "map_basemap_probe_indexes(v,i);" in s
+assert "FROM SpatialIndex " in s and "MbrIntersects(geometry,BuildMbr" in s
+assert "v->render_offset_x" in s[s.index("static gboolean map_viewport_bounds("):s.index("static void map_viewport_bind(")]
+places=s[s.index("static void draw_places("):s.index("static GArray *map_country_labels(")]
+assert "map_basemap_filter(v,index,\"places\")" in places
+assert "SELECT name,X(geometry),Y(geometry)" in places
+countries=s[s.index("static void draw_countries("):s.index("/* All geometry is rendered")]
+assert "map_country_labels(v,index)" in countries and "ST_PointOnSurface" not in countries
+assert "g_clear_pointer(&v->country_labels[i],g_array_unref);" in s
 print("PASS: map context menu priority, actions, photo and controls")

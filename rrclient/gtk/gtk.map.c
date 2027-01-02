@@ -233,6 +233,8 @@ typedef struct {
    gboolean dataset_installing;
    char dataset_progress[256];
    sqlite3 *data[2];
+   guint basemap_spatial_indexes[2];
+   GArray *country_labels[2]; /* per-dataset, projected only at draw time */
    gboolean timezone_data[2], timezone_cached;
    GSubprocess *timezone_job;
    gint64 timezone_updated, timezone_attempt;
@@ -1043,16 +1045,70 @@ static gboolean geometry(Reader *r, cairo_t *cr, MapView *v, int w, int h, unsig
    }
    return FALSE;
 }
+/* All basemap sources use WGS84. Compute the viewport separately for
+ * each wrapped world copy, so index queries work across the date line. */
+static gboolean map_viewport_bounds(const MapView *v,int w,int h,rr_map_bounds_t *box) {
+   if(w<=0 || h<=0 || !isfinite(v->zoom) || v->zoom<=0.)return FALSE;
+   const double x0=w/2.+v->pan_x+v->render_offset_x;
+   const double y0=h/2.+v->pan_y;
+   const double west=-x0*360./(w*v->zoom);
+   const double east=(w-x0)*360./(w*v->zoom);
+   const double south=(y0-h)*180./(h*v->zoom);
+   const double north=y0*180./(h*v->zoom);
+   if(east< -180. || west>180. || north< -90. || south>90.)return FALSE;
+   *box=(rr_map_bounds_t){.west=MAX(-180.,west),.east=MIN(180.,east),
+      .south=MAX(-90.,south),.north=MIN(90.,north)};
+   return TRUE;
+}
+static void map_viewport_bind(sqlite3_stmt *q,const rr_map_bounds_t *box) {
+   sqlite3_bind_double(q,1,box->west);
+   sqlite3_bind_double(q,2,box->south);
+   sqlite3_bind_double(q,3,box->east);
+   sqlite3_bind_double(q,4,box->north);
+}
+static const char *const map_basemap_kinds[]={"land","countries","places","admin1"};
+static void map_basemap_probe_indexes(MapView *v,unsigned i) {
+   v->basemap_spatial_indexes[i]=0;
+   sqlite3_stmt *q=NULL;
+   if(sqlite3_prepare_v2(v->data[i],
+      "SELECT spatial_index_enabled FROM geometry_columns "
+      "WHERE lower(f_table_name)=lower(?1) AND lower(f_geometry_column)='geometry'",
+      -1,&q,NULL)!=SQLITE_OK)return;
+   for(unsigned k=0;k<G_N_ELEMENTS(map_basemap_kinds);k++) {
+      char table[64];
+      g_snprintf(table,sizeof(table),"ne%u_%s",i?50u:110u,map_basemap_kinds[k]);
+      sqlite3_bind_text(q,1,table,-1,SQLITE_TRANSIENT);
+      if(sqlite3_step(q)==SQLITE_ROW && sqlite3_column_int(q,0)==1)
+         v->basemap_spatial_indexes[i]|=1u<<k;
+      sqlite3_reset(q);
+   }
+   sqlite3_finalize(q);
+}
+static gchar *map_basemap_filter(const MapView *v,unsigned i,const char *kind) {
+   for(unsigned k=0;k<G_N_ELEMENTS(map_basemap_kinds);k++)
+      if(!strcmp(kind,map_basemap_kinds[k]) && (v->basemap_spatial_indexes[i]&(1u<<k)))
+         return g_strdup_printf("rowid IN (SELECT rowid FROM SpatialIndex "
+            "WHERE f_table_name='ne%u_%s' AND f_geometry_column='geometry' "
+            "AND search_frame=BuildMbr(?1,?2,?3,?4,4326))",i?50u:110u,kind);
+   /* Old valid maps may lack an R-tree. Reject nonvisible bounding boxes
+    * before serializing their geometry, without requiring a reinstall. */
+   return g_strdup("MbrIntersects(geometry,BuildMbr(?1,?2,?3,?4,4326))=1");
+}
 static void draw_layer(MapView *v, cairo_t *cr, int w, int h, int index, const char *kind) {
    if (!v->enabled[index] || !v->data[index]) {
       return;
    }
-   char sql[150];
-   g_snprintf(sql, sizeof(sql), "SELECT AsBinary(geometry) FROM ne%d_%s", index ? 50 : 110, kind);
-   sqlite3_stmt *q = NULL;
-   if (sqlite3_prepare_v2(v->data[index], sql, -1, &q, NULL) != SQLITE_OK) {
-      return;
-   }
+   rr_map_bounds_t box;
+   if(!map_viewport_bounds(v,w,h,&box))return;
+   /* World zoom already needs most features; avoid unnecessary index work. */
+   gchar *filter=v->zoom>=2.?map_basemap_filter(v,index,kind):g_strdup("1");
+   gchar *sql=g_strdup_printf("SELECT AsBinary(geometry) FROM ne%d_%s WHERE %s",
+                              index?50:110,kind,filter);
+   sqlite3_stmt *q=NULL;
+   const int rc=sqlite3_prepare_v2(v->data[index],sql,-1,&q,NULL);
+   g_free(filter);g_free(sql);
+   if(rc!=SQLITE_OK)return;
+   if(v->zoom>=2.)map_viewport_bind(q,&box);
    while (sqlite3_step(q) == SQLITE_ROW) {
       const void *blob = sqlite3_column_blob(q, 0);
       int n = sqlite3_column_bytes(q, 0);
@@ -1093,46 +1149,34 @@ static void draw_places(MapView *v, cairo_t *cr, int w, int h, int index) {
    guint count = 0;
    map_source(cr, v->palette.text, .95);
    cairo_set_font_size(cr, map_label_font(v, 10.));
-   for (unsigned pass = 0; pass < (v->zoom >= 8. ? 2u : 1u) && count < max_labels; pass++) {
-      char sql[512];
-      if (pass == 0) {
-         /* Population (not scalerank) determines the global top 50.
-          * National capitals are always eligible as well. */
-         g_snprintf(sql, sizeof(sql),
-                    "SELECT name,AsBinary(geometry) FROM ne%d_places "
-                    "WHERE rowid IN (SELECT rowid FROM ne%d_places "
-                    "ORDER BY pop_max DESC LIMIT %u) "
-                    "OR (featurecla='Admin-0 capital' AND pop_max>=500000) "
-                    "ORDER BY pop_max DESC LIMIT 350",
-                    index ? 50 : 110, index ? 50 : 110, v->zoom >= 4. ? 100u : v->zoom >= 2. ? 25u : 15u);
-      } else {
-         /* Local detail is useful only when zoomed far in. */
-         g_snprintf(sql, sizeof(sql),
-                    "SELECT name,AsBinary(geometry) FROM ne%d_places "
-                    "WHERE scalerank<=%u ORDER BY pop_max DESC LIMIT 1800",
-                    index ? 50 : 110, v->zoom >= 12. ? 7u : 5u);
-      }
-      sqlite3_stmt *q = NULL;
-      if (sqlite3_prepare_v2(v->data[index], sql, -1, &q, NULL) != SQLITE_OK) {
-         continue;
-      }
-      while (sqlite3_step(q) == SQLITE_ROW && count < max_labels) {
-         const char *name = (const char *)sqlite3_column_text(q, 0);
-         const uint8_t *p = sqlite3_column_blob(q, 1);
-         int n = sqlite3_column_bytes(q, 1);
-         if (!name || !*name || !p || n < 21 || p[0] > 1) {
-            continue;
-         }
-         Reader r = {p, (size_t)n, 1};
-         uint32_t type;
-         if (!read_u32(&r, p[0] == 1, &type) || type != 1) {
-            continue;
-         }
-         double lon, lat, x, y;
-         if (!read_double(&r, p[0] == 1, &lon) || !read_double(&r, p[0] == 1, &lat)) {
-            continue;
-         }
-         project(v, lon, lat, w, h, &x, &y);
+   rr_map_bounds_t viewport;
+   if(!map_viewport_bounds(v,w,h,&viewport))return;
+   gchar *filter=map_basemap_filter(v,index,"places");
+   const unsigned scale=index?50:110;
+   gchar *importance;
+   if(v->zoom<2.)
+      importance=g_strdup_printf("(rowid IN (SELECT rowid FROM ne%u_places "
+         "ORDER BY pop_max DESC LIMIT 15) OR (featurecla='Admin-0 capital' AND pop_max>=500000))",scale);
+   else if(v->zoom>=8.)
+      importance=g_strdup_printf("(scalerank<=%u OR featurecla='Admin-0 capital')",v->zoom>=12.?7u:5u);
+   else
+      importance=g_strdup("1");
+   gchar *sql=g_strdup_printf("SELECT name,X(geometry),Y(geometry) FROM ne%u_places "
+      "WHERE %s AND %s ORDER BY pop_max DESC LIMIT %u",
+      scale,filter,importance,v->zoom>=8.?1800u:350u);
+   sqlite3_stmt *q=NULL;
+   const int rc=sqlite3_prepare_v2(v->data[index],sql,-1,&q,NULL);
+   g_free(sql);g_free(filter);g_free(importance);
+   if(rc!=SQLITE_OK)return;
+   map_viewport_bind(q,&viewport);
+   while(sqlite3_step(q)==SQLITE_ROW && count<max_labels) {
+         const char *name=(const char *)sqlite3_column_text(q,0);
+         if(!name || !*name || sqlite3_column_type(q,1)==SQLITE_NULL ||
+            sqlite3_column_type(q,2)==SQLITE_NULL)continue;
+         const double lon=sqlite3_column_double(q,1),lat=sqlite3_column_double(q,2);
+         if(!isfinite(lon)||!isfinite(lat))continue;
+         double x,y;
+         project(v,lon,lat,w,h,&x,&y);
          cairo_text_extents_t ext;
          cairo_text_extents(cr, name, &ext);
          MapLabelRect box = {x + 3., y - ext.height - 3., x + 7. + ext.width, y + 3.};
@@ -1153,35 +1197,58 @@ static void draw_places(MapView *v, cairo_t *cr, int w, int h, int index) {
          occupied[count++] = box;
          cairo_move_to(cr, x + 3, y);
          cairo_show_text(cr, name);
-      }
-      sqlite3_finalize(q);
    }
+   sqlite3_finalize(q);
+}
+typedef struct {
+   char name[192];
+   double lon,lat;
+   unsigned rank;
+} MapCountryLabel;
+/* Country anchors are expensive polygon operations. Compute once per
+ * loaded scale (not on every redraw), including on older map packages. */
+static GArray *map_country_labels(MapView *v,unsigned index) {
+   if(v->country_labels[index])return v->country_labels[index];
+   char sql[256];
+   g_snprintf(sql,sizeof(sql),
+      "SELECT name,X(ST_PointOnSurface(geometry)),Y(ST_PointOnSurface(geometry)),labelrank "
+      "FROM ne%u_countries WHERE labelrank<=4 ORDER BY labelrank LIMIT 150",index?50u:110u);
+   sqlite3_stmt *q=NULL;
+   if(sqlite3_prepare_v2(v->data[index],sql,-1,&q,NULL)!=SQLITE_OK)return NULL;
+   GArray *labels=g_array_new(FALSE,FALSE,sizeof(MapCountryLabel));
+   int rc;
+   while((rc=sqlite3_step(q))==SQLITE_ROW) {
+      const char *name=(const char *)sqlite3_column_text(q,0);
+      if(!name || !*name || sqlite3_column_type(q,1)==SQLITE_NULL ||
+         sqlite3_column_type(q,2)==SQLITE_NULL)continue;
+      MapCountryLabel label={.lon=sqlite3_column_double(q,1),
+         .lat=sqlite3_column_double(q,2),.rank=(unsigned)sqlite3_column_int(q,3)};
+      if(!isfinite(label.lat)||!isfinite(label.lon))continue;
+      g_strlcpy(label.name,name,sizeof(label.name));
+      g_array_append_val(labels,label);
+   }
+   sqlite3_finalize(q);
+   if(rc!=SQLITE_DONE) {g_array_unref(labels);return NULL;}
+   v->country_labels[index]=labels;
+   return labels;
 }
 static void draw_countries(MapView *v, cairo_t *cr, int w, int h, int index) {
    if (!v->enabled[index] || !v->data[index] || v->zoom >= 4.) {
       return;
    }
-   char sql[256];
-   g_snprintf(sql, sizeof(sql),
-              "SELECT name, X(ST_PointOnSurface(geometry)), Y(ST_PointOnSurface(geometry)) "
-              "FROM ne%d_countries WHERE labelrank<=%u ORDER BY labelrank LIMIT 150",
-              index ? 50 : 110, v->zoom >= 2. ? 4u : 2u);
-   sqlite3_stmt *q = NULL;
-   if (sqlite3_prepare_v2(v->data[index], sql, -1, &q, NULL) != SQLITE_OK) {
-      return;
-   }
+   GArray *labels=map_country_labels(v,index);
+   if(!labels)return;
    map_source(cr, v->palette.text, .90);
    cairo_set_font_size(cr, map_label_font(v, v->zoom >= 2. ? 11. : 10.));
    guint count = 0;
    guint limit = MIN(v->zoom >= 2. ? 35u : 18u, (guint)MAX(4, (w * h) / 35000));
    MapLabelRect occupied[35];
-   while (sqlite3_step(q) == SQLITE_ROW && count < limit) {
-      const char *name = (const char *)sqlite3_column_text(q, 0);
-      if (!name || sqlite3_column_type(q, 1) == SQLITE_NULL || sqlite3_column_type(q, 2) == SQLITE_NULL) {
-         continue;
-      }
-      double x, y;
-      project(v, sqlite3_column_double(q, 1), sqlite3_column_double(q, 2), w, h, &x, &y);
+   for(guint i=0;i<labels->len && count<limit;i++) {
+      const MapCountryLabel *label=&g_array_index(labels,MapCountryLabel,i);
+      if(label->rank>(v->zoom>=2.?4u:2u))continue;
+      const char *name=label->name;
+      double x,y;
+      project(v,label->lon,label->lat,w,h,&x,&y);
       cairo_text_extents_t ext;
       cairo_text_extents(cr, name, &ext);
       MapLabelRect box = {x, y - ext.height - 3., x + ext.width + 4., y + 4.};
@@ -1202,7 +1269,6 @@ static void draw_countries(MapView *v, cairo_t *cr, int w, int h, int index) {
       cairo_move_to(cr, x, y);
       cairo_show_text(cr, name);
    }
-   sqlite3_finalize(q);
 }
 /* All geometry is rendered in the same continuous longitude coordinate.
  * The caller paints adjacent 360-degree copies when the viewport straddles
@@ -11005,10 +11071,13 @@ static gboolean open_dataset_file(MapView *v, unsigned i, const char *path) {
       sqlite3_step(tz)==SQLITE_ROW;
    sqlite3_finalize(tz);
    v->data[i] = db;
+   map_basemap_probe_indexes(v,i);
    v->dataset_issue[i][0] = 0;
    return TRUE;
 }
 static void open_dataset(MapView *v, unsigned i) {
+   g_clear_pointer(&v->country_labels[i],g_array_unref);
+   v->basemap_spatial_indexes[i]=0;
    v->timezone_data[i]=FALSE;
    v->dataset_issue[i][0] = 0;
    if (v->data[i]) {
@@ -14124,6 +14193,7 @@ void rr_gtk_map_shutdown(void) {
       gtk_widget_destroy(v->page);
    }
    for (unsigned i = 0; i < 2; i++) {
+      g_clear_pointer(&v->country_labels[i],g_array_unref);
       if (v->data[i]) {
          sqlite3_close(v->data[i]);
       }
