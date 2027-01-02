@@ -330,9 +330,10 @@ static bool audio_primary_capture_selected(void);
 static unsigned audio_primary_mic_width(void) {
    /* Custom fwdsp capture feeds mono 16 kHz PCM, not native stereo. */
    if (primary_capture_device.custom_pipeline) return 1u;
-   const char *backend = NULL, *name = NULL;
-   return audio_native_device(audio_graph_default_capture(), &backend, &name) &&
-          cfg_get_int("audio.capture-channels", 1) == 2 ? 2u : 1u;
+   /* The system-default Pulse endpoint is currently a mono fwdsp
+    * capture recipe. Explicitly selected native hardware owns separate
+    * blocks with its own channel width. */
+   return 1u;
 }
 static bool audio_mic_src16_prepare(unsigned rate) {
    rr_pcm_resampler_t *fresh = rr_pcm_resampler_new(rate, 16000);
@@ -5245,8 +5246,11 @@ static bool audio_client_capture_start(void) {
       g_free(custom);
       return true;
    }
-   const char *backend = NULL, *name = NULL;
-   const bool native_backend = audio_native_device(device, &backend, &name);
+   /* The default has no fixed physical name: use the generated Pulse
+    * pipeline so pavucontrol owns the source choice. Native host device
+    * workers require a named endpoint and would reject Pulse's NULL
+    * default identifier. */
+   const bool native_backend = false;
    const bool configured_pipeline = primary_capture_device.custom_pipeline;
    /* A device-scoped custom pipeline is an explicit 16 kHz fwdsp input,
     * not a native-rate hardware reader. Do not resample or reinterpret it
@@ -5261,22 +5265,6 @@ static bool audio_client_capture_start(void) {
       g_free(custom);
       Log(LOG_WARN, "audio.graph.rate", "Cannot prepare native microphone rate converter");
       return false;
-   }
-   if (native_backend && !configured_pipeline) {
-      g_free(custom);
-      if (!rr_audio_host_available(backend)) {
-         Log(LOG_WARN, "audio.capture", "Native %s microphone backend not loaded for %s", backend, device);
-         audio_mic_src16_release();
-         return false;
-      }
-      const unsigned width = audio_primary_mic_width();
-      primary_capture_device.native_endpoint = audio_device_native_open(
-         &primary_capture_device, backend, name, native_rate, width);
-      primary_capture_device.started = primary_capture_device.native_endpoint != NULL;
-      Log(primary_capture_device.started ? LOG_INFO : LOG_WARN, "audio.capture", "Native microphone %s (%s): %s; waiting for PCM readiness", device, backend,
-          primary_capture_device.started ? "worker started" : "unavailable");
-      if (!primary_capture_device.started) audio_mic_src16_release();
-      return primary_capture_device.started;
    }
    /* The fwdsp capture recipe currently negotiates mono S16LE.
     * Never inherit the channel width of an earlier native stereo endpoint
