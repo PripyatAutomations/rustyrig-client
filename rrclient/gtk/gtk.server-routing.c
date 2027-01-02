@@ -8128,10 +8128,12 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    gboolean hamlib = type && (!strcmp(type, "hamlib") || !strcmp(type, "hamlib-legacy"));
    gboolean flrig = type && !strcmp(type, "flrig");
    gboolean tci = type && !strcmp(type, "tci");
-   gtk_widget_set_sensitive(f->device, hardware);
-   gtk_widget_set_sensitive(f->model, hardware && !flrig && !tci);
-   gtk_widget_set_sensitive(f->baud, hardware);
-   gtk_widget_set_sensitive(f->tx, hamlib || flrig || tci);
+   gboolean sbitx = type && !strcmp(type, "sbitx");
+   gtk_widget_set_sensitive(f->device, hardware && !sbitx);
+   gtk_widget_set_sensitive(f->model, hardware && !flrig && !tci && !sbitx);
+   gtk_widget_set_sensitive(f->baud, hardware && !sbitx);
+   gtk_widget_set_sensitive(f->tx, hamlib || flrig || tci || sbitx);
+   gtk_button_set_label(GTK_BUTTON(f->tx), sbitx ? "Enable TX" : "Permit backend TX");
    if(tci && !g_object_get_data(G_OBJECT(f->tx),"tci-seen")) {
       g_object_set_data(G_OBJECT(f->tx),"tci-seen",GINT_TO_POINTER(1));
       if(!g_object_get_data(G_OBJECT(f->tx),"tci-existing")) 
@@ -8361,7 +8363,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_widget_set_sensitive(alias, !existing);
    server_backend_form_t form = {0};
    form.type = backend_form_row(grid, 1, "Backend", gtk_combo_box_text_new());
-   const char *types[] = {"internal", "hamlib", "hamlib-legacy", "yaesu", "flrig", "tci"};
+   const char *types[] = {"internal", "hamlib", "hamlib-legacy", "yaesu", "sbitx", "flrig", "tci"};
    for (guint i = 0; i < G_N_ELEMENTS(types); i++) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.type), types[i], types[i]);
    }
@@ -8383,7 +8385,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    form.vfos = backend_form_row(grid, 5, "VFOs", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.vfos), existing ? existing->backend_vfos : "A B");
    form.tx = backend_form_row(grid, 6, "Permit backend TX", gtk_check_button_new());
-   gtk_widget_set_tooltip_text(form.tx, "TCI permits TX unless this is unchecked; other CAT backends are opt-in. Every transmission still requires server permission and PTT watchdog protection.");
+   gtk_widget_set_tooltip_text(form.tx, "sBitx TX defaults off; enabling it requests TX eligibility but never bypasses calibration, hardware interlocks or PTT watchdog checks.");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tx),
       existing ? existing->backend_tx_enabled : FALSE);
    if(existing)
