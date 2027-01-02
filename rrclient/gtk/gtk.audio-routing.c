@@ -804,6 +804,33 @@ static gboolean routing_trunk_pin_hit(double x, double y, char id[64], char pin[
    }
    return found;
 }
+static void routing_auto_sdr_manual(const char *source);
+static void routing_forget_pcm_intent(const char *source, const char *sink, gint channel);
+
+/* A dashed wire describes presentation/clock state, not ownership of
+ * a core PCM subscription. Use the source-qualified core disconnect
+ * even when the displayed snapshot is pending or omitted the route.
+ * The W operation checks the expected binding on the core thread. */
+static gboolean routing_utility_pcm_detach(const char *source, const char *sink,
+                                            gint channel) {
+   unsigned slot=0;
+   char tail=0;
+   rr_audio_utility_info_t info={0};
+   if (!source || !*source || channel<0 || channel>1 ||
+       sscanf(sink,"proc.utility.%u%c",&slot,&tail)!=1 || !slot ||
+       !rr_audio_utility_get(slot,&info) ||
+       (info.kind!=RR_UTILITY_AF_VIEW && !strchr("FGSLVCYlbhZ",info.kind)) ||
+       (channel && info.kind!=RR_UTILITY_AF_VIEW))
+      return FALSE;
+   rr_audio_utility_request_t req={.slot=slot,.action='W',.value=0.f,
+      .port_id=channel?RR_UTILITY_IN_B:RR_UTILITY_IN_A};
+   g_strlcpy(req.source,source,sizeof(req.source));
+   rr_audio_utility_request(&req);
+   routing_auto_sdr_manual(source);
+   Log(LOG_INFO,"gtk.routing","Disconnect PCM %s -> %s:%c (core binding check)",
+       source,sink,channel?'R':'L');
+   return TRUE;
+}
 static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
    if (!w || !routing_trunk_wires || !routing_trunk_graph || !routing_trunk_wire_exists(w)) {
       return FALSE;
@@ -812,7 +839,8 @@ static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
    const routing_trunk_wire_t *mate = NULL;
    for (guint i = 0; peer && i < routing_trunk_wires->len; i++) {
       const routing_trunk_wire_t *candidate = g_ptr_array_index(routing_trunk_wires, i);
-      if (candidate->output == w->output || strcmp(candidate->trunk, peer) || strcmp(candidate->pin, w->pin)) {
+      if (candidate->output == w->output || strcmp(candidate->trunk, peer) ||
+          strcmp(candidate->pin, w->pin) || !routing_trunk_wire_exists(candidate)) {
          continue;
       }
       mate = candidate;
@@ -840,36 +868,14 @@ static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
             break;
          }
       }
-      /* A completed paired trunk can bind an AF waterfall directly,
-       * without a corresponding snapshot link. The same core input owns
-       * its audio even when the renderer only displays the two trunk
-       * legs. Check the EXACT saved source and L/R input before clearing:
-       * never detach a saved wire while another live source owns it. */
-      if (!disabled && w->signal==RR_SIGNAL_PCM) {
-         unsigned slot=0;
-         char tail=0;
-         rr_audio_utility_info_t info={0};
-         if(sscanf(sink,"proc.utility.%u%c",&slot,&tail)==1 &&
-            slot>0 && rr_audio_utility_get(slot,&info) &&
-            info.kind==RR_UTILITY_AF_VIEW && channel>=0 && channel<=1) {
-            const char *bound=channel?info.source_b:info.source_a;
-            if(!strcmp(bound,source)) {
-               rr_audio_utility_request_t req={
-                  .slot=slot,.action=channel?'J':'I'
-               };
-               rr_audio_utility_request(&req);
-               routing_queue();
-            } else {
-               /* This trunk leg is orphaned. The source currently bound
-                * to the AF pin (if any) belongs to another cable; leave
-                * it untouched and retire the stale visual leg. */
-               Log(LOG_INFO,"gtk.routing",
-                   "Removing orphaned AF trunk leg %s:%s -> %s (input %c; current source=%s)",
-                   w->trunk,w->pin,sink,channel?'R':'L',
-                   *bound?bound:"(unconnected)");
-            }
-            disabled=TRUE;
-         }
+      /* A direct DSP subscriber may not appear in a snapshot, including
+       * a native output switch on the paired page. Disconnect the exact
+       * source-qualified input and remove any saved retry intent. */
+      if (!disabled && w->signal==RR_SIGNAL_PCM &&
+          routing_utility_pcm_detach(source,sink,channel)) {
+         routing_forget_pcm_intent(source,sink,channel);
+         routing_queue();
+         disabled=TRUE;
       }
       /* Do not hide a live executable route merely because a graph
        * snapshot omitted it or the core rejected an unrelated binding. */
@@ -883,6 +889,8 @@ static gboolean routing_trunk_detach_wire(const routing_trunk_wire_t *w) {
    if (!rrui_trunk_detach_terminal(routing_trunk_graph, w->trunk, w->pin, w->terminal, w->terminal_pin, w->output)) {
       return FALSE;
    }
+   if (w->output && w->signal==RR_SIGNAL_PCM)
+      routing_auto_sdr_manual(w->terminal);
    for (guint i = 0; i < routing_trunk_wires->len; i++) {
       const routing_trunk_wire_t *record = g_ptr_array_index(routing_trunk_wires, i);
       if (!strcmp(record->trunk, w->trunk) && !strcmp(record->pin, w->pin) && !strcmp(record->terminal, w->terminal) &&
@@ -1476,6 +1484,7 @@ typedef struct {
    char from[64], to[64];
    rr_ag_link_type_t kind;
    guint8 src_channels, dst_channels, control_pin;
+   gint64 deadline;
 } routing_wire_delete_t;
 static GPtrArray *routing_wire_deletes;
 static gboolean routing_deleted_wire_matches(const routing_wire_delete_t *deleted,
@@ -1500,6 +1509,7 @@ static void routing_delete_wire_record(const char *from, const char *to,
    g_strlcpy(deleted->to, to, sizeof(deleted->to));
    deleted->kind = link->kind;
    deleted->control_pin = link->control_pin;
+   deleted->deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
    if (link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS) {
       deleted->dst_channels = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
       deleted->src_channels = link->src_channels == RR_AG_CHANNEL_STEREO ?
@@ -1529,9 +1539,13 @@ static void routing_delete_wire_acknowledge(const rr_audio_graph_snapshot_t *inc
             break;
          }
       }
-      if (!still_present)
+      if (!still_present || g_get_monotonic_time() >= deleted->deadline) {
+         if (still_present)
+            Log(LOG_WARN,"gtk.routing",
+                "Disconnect not confirmed: %s -> %s still exists in core graph; no longer hiding route",
+                deleted->from,deleted->to);
          g_ptr_array_remove_index(routing_wire_deletes, i);
-      else
+      } else
          i++;
    }
 }
@@ -1637,6 +1651,40 @@ static void routing_intent_remove(const rr_audio_graph_snapshot_t *g,
       else
          i++;
    }
+}
+static void routing_blueprint_save(const rr_audio_graph_snapshot_t *graph);
+static void routing_forget_pcm_intent(const char *source, const char *sink, gint channel) {
+   char from[64], to[64];
+   g_strlcpy(from,source,sizeof(from));
+   g_strlcpy(to,sink,sizeof(to));
+   for (guint i=0;graph_snapshot && i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *n=&graph_snapshot->nodes[i];
+      char stable[64];
+      if (!strcmp(n->id,source))
+         g_strlcpy(from,routing_wire_endpoint(n,stable),sizeof(from));
+      if (!strcmp(n->id,sink))
+         g_strlcpy(to,routing_wire_endpoint(n,stable),sizeof(to));
+   }
+   const unsigned bit=channel?RR_AG_CHANNEL_RIGHT:RR_AG_CHANNEL_LEFT;
+   for (guint i=0;routing_wire_intents && i<routing_wire_intents->len;) {
+      routing_wire_intent_t *intent=g_ptr_array_index(routing_wire_intents,i);
+      if (intent->kind!=RR_AG_NORMAL || strcmp(intent->from,from) ||
+          strcmp(intent->to,to) || !(intent->dst_channels&bit)) {
+         i++;
+         continue;
+      }
+      intent->dst_channels &= ~bit;
+      if (!intent->dst_channels) {
+         g_ptr_array_remove_index(routing_wire_intents,i);
+         continue;
+      }
+      if (intent->src_channels==RR_AG_CHANNEL_STEREO)
+         intent->src_channels &= ~bit;
+      intent->source_port=intent->src_channels==RR_AG_CHANNEL_RIGHT;
+      intent->destination_port=intent->dst_channels==RR_AG_CHANNEL_RIGHT;
+      i++;
+   }
+   routing_blueprint_save(graph_snapshot);
 }
 static void routing_intent_drop_node(const rr_ag_view_node_t *node) {
    if (!node || !routing_wire_intents) return;
@@ -15214,8 +15262,8 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
 
    /* A deleted connection is absent, not a pending/dashed cable, even if
     * an older core snapshot still reports it while disconnect is in flight. */
-   routing_delete_wire_filter(merged);
    routing_delete_wire_acknowledge(incoming);
+   routing_delete_wire_filter(merged);
    /* Explicit graph edits survive reconnection independently of worker state. */
    routing_intents_merge(merged, incoming);
    if (topology_changed) {
@@ -22537,9 +22585,18 @@ static gboolean routing_disconnect_link_impl(guint index, gint channel) {
       routing_queue();
       return TRUE;
    }
+   if (link->kind==RR_AG_NORMAL && routing_utility_pcm_detach(src,dst,channel))
+      goto retire_intent;
+   if (link->kind==RR_AG_NORMAL && audio_local_sdr_source_id(src) &&
+       (!strcmp(dst,"local.mix.rx.lq") || !strcmp(dst,"local.mix.rx.hq"))) {
+      graph_set_channel(link->src,channel,FALSE);
+      goto retire_intent;
+   }
    if (graph_missing_since[link->src] || graph_missing_since[link->dst] ||
        routing_wire_is_pending(graph_snapshot, link)) {
-      /* An unconfirmed wire has no live worker route to disconnect. */
+      /* Some saved edges have no executable endpoint. This is NOT
+       * evidence that a binding is absent; known PCM cases above
+       * must issue a real disconnect even for a pending cable. */
       rr_ag_view_link_t *edge = &graph_snapshot->links[index];
       rr_ag_view_link_t original = *edge;
       routing_intent_remove(graph_snapshot, &original);
@@ -22736,6 +22793,7 @@ static gboolean routing_disconnect_link_impl(guint index, gint channel) {
       routing_connection_refused(src, dst, "No disconnect handler for this cable; existing route preserved");
       return FALSE;
    }
+retire_intent:
    /* Core changes are asynchronous, but the user's deletion is immediate.
     * Retire the matching persisted intent now; otherwise the next refresh
     * can reactivate the old wire while a device is temporarily offline. */
@@ -28985,6 +29043,8 @@ static gboolean routing_trunk_attach_host(const char *trunk, const char *pin, gi
       g_ptr_array_remove_index(routing_trunk_wires, routing_trunk_wires->len - 1);
       return FALSE;
    }
+   if (output && signal==RR_SIGNAL_PCM)
+      routing_auto_sdr_manual(host->id);
    routing_trunks_save();
    graph_canvas_update_size();
    return TRUE;

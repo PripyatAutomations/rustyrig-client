@@ -35,10 +35,19 @@ assert "if (rr_wire_label_inside(f->viewport,ax,ay) &&" in wire_labels
 assert "for (gint i=(gint)graph_snapshot->link_count-1;i>=0;i--)" in routing
 assert "routing_trunk_detach_wire(&wire)" in routing
 assert "g_hash_table_contains(ids,w->terminal)" in routing
-# A paired AF waterfall has a direct core binding that can be absent from
-# the graph snapshot. Only clear the verified, matching physical input.
-assert "info.kind==RR_UTILITY_AF_VIEW && channel>=0 && channel<=1" in routing
-assert "const char *bound=channel?info.source_b:info.source_a;" in routing
-assert "if(!strcmp(bound,source))" in routing
-assert "rr_audio_utility_request(&req);" in routing
+# Inactive/pending native DSP cables may still own a core subscription.
+# A disconnect is source-qualified at the core, not a visual state change.
+assert "routing_utility_pcm_detach(source,sink,channel)" in routing
+assert "routing_forget_pcm_intent(source,sink,channel)" in routing
+helper = routing[routing.index("static gboolean routing_utility_pcm_detach("):
+                 routing.index("static gboolean routing_trunk_detach_wire(")]
+assert ".action='W',.value=0.f" in helper
+assert "g_strlcpy(req.source,source,sizeof(req.source));" in helper
+assert 'strchr("FGSLVCYlbhZ",info.kind)' in helper
+impl = routing[routing.index("static gboolean routing_disconnect_link_impl("):]
+assert impl.index("routing_utility_pcm_detach(src,dst,channel)") < impl.index("routing_wire_is_pending(graph_snapshot, link)")
+assert "Disconnect not confirmed:" in routing
+assert "g_get_monotonic_time() >= deleted->deadline" in routing
+core = (root / "rrclient/audio.blocks.c").read_text()
+assert "if (r->source[0] && strcmp(current, r->source))" in core
 print("PASS: routing wire submenu and auto-toggle order")
