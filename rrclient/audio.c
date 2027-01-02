@@ -1402,8 +1402,9 @@ static volatile gint audio_primary_speaker_muted;
 /* Independent HQ speaker fan-out: primary dsp0 and each secondary sink
  * have separate connection and gain state. */
 #define HQ_PRIMARY_ROUTE_KEY "audio.graph.hq.primary-connected"
-/* No implicit primary speaker connection: only a persisted graph cable may
- * activate dsp0. Device selection alone cannot attach an RX bus. */
+#define HQ_PRIMARY_AUTO_KEY "audio.graph.auto-wire.primary-hq"
+/* An unset route can be initialized by Auto-plumb once. A saved "0"
+ * remains a deliberate disconnect, even when Auto-plumb stays enabled. */
 static gint hq_primary_connected = FALSE;
 /* Explicit graph persistence only. A missing key is not an implicit cable. */
 static bool audio_primary_speaker_saved_wire(const char *value) {
@@ -11733,6 +11734,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             if (!strcmp(sink,"local.dsp0.speaker.hq")) {
                g_atomic_int_set(&hq_primary_connected, TRUE);
                rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"1");
+               rrclient_database_setting_delete(HQ_PRIMARY_AUTO_KEY);
                /* The wire is now explicit. Start the selected endpoint
                 * on the core thread; reconnecting never enables TX/PTT. */
                if (!primary_playback_device.native_endpoint) {
@@ -11796,6 +11798,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
              * The HQ mixer and other speaker outputs remain untouched. */
             g_atomic_int_set(&hq_primary_connected,FALSE);
             rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"0");
+            rrclient_database_setting_delete(HQ_PRIMARY_AUTO_KEY);
             audio_primary_native_playback_stop();
             rx_sink_set_fd(-1);
             fwdsp_processor_stop("local.dsp0.speaker.hq");
@@ -12416,10 +12419,23 @@ bool audio_init(void) {
       Log(profiles_failed ? LOG_WARN : LOG_INFO, "audio.device", "Pulse card profiles on startup: %u changed, %u failed", profiles_changed, profiles_failed);
    }
    g_atomic_int_set(&native_speaker_volume, CLAMP(cfg_get_int("audio.volume.rx", 30), 0, 100));
-   /* Restore graph authority BEFORE opening any physical playback endpoint.
-    * A missing saved cable is DISCONNECTED, never implicit permission to
-    * open "default". Existing explicit saved links remain active. */
+   /* Restore graph authority before opening the physical endpoint. Auto-plumb
+    * only initializes a missing route, and only for a selected playback card.
+    * A persisted "0" is a manual disconnect and must never be overridden. */
    char *primary_route = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
+   if (!primary_route) {
+      char *auto_plumb = rrclient_database_setting_get("audio.graph.auto-plumb");
+      const char *selected = cfg_get("audio.playback-device");
+      const bool enabled = !auto_plumb || g_ascii_strcasecmp(auto_plumb, "false");
+      if (enabled && selected && *selected) {
+         rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY, "1");
+         rrclient_database_setting_set(HQ_PRIMARY_AUTO_KEY, "true");
+         primary_route = g_strdup("1");
+         Log(LOG_INFO, "audio.routing",
+             "Auto-plumb: selected playback device connected to HQ RX mixer");
+      }
+      g_free(auto_plumb);
+   }
    const bool speaker_wired = audio_primary_speaker_saved_wire(primary_route);
    g_atomic_int_set(&hq_primary_connected, speaker_wired);
    g_free(primary_route);
