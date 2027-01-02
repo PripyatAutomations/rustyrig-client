@@ -22589,8 +22589,10 @@ static gboolean routing_disconnect_link_impl(guint index, gint channel) {
       goto retire_intent;
    if (link->kind==RR_AG_NORMAL && audio_local_sdr_source_id(src) &&
        (!strcmp(dst,"local.mix.rx.lq") || !strcmp(dst,"local.mix.rx.hq"))) {
+      /* graph_set_channel rewrites the link array and saves its intents.
+       * The outer wrapper already captured the original edge identity. */
       graph_set_channel(link->src,channel,FALSE);
-      goto retire_intent;
+      return TRUE;
    }
    if (graph_missing_since[link->src] || graph_missing_since[link->dst] ||
        routing_wire_is_pending(graph_snapshot, link)) {
@@ -22793,7 +22795,7 @@ static gboolean routing_disconnect_link_impl(guint index, gint channel) {
       routing_connection_refused(src, dst, "No disconnect handler for this cable; existing route preserved");
       return FALSE;
    }
-retire_intent:
+retire_intent: ;
    /* Core changes are asynchronous, but the user's deletion is immediate.
     * Retire the matching persisted intent now; otherwise the next refresh
     * can reactivate the old wire while a device is temporarily offline. */
