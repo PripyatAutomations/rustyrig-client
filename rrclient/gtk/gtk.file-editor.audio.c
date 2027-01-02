@@ -512,7 +512,7 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", "synthetic", saved_cap, FALSE);
    client_audio_add(ui->playback, "none",
-      "System default speaker (PulseAudio/PipeWire; pavucontrol)", "none", saved_play, FALSE);
+      "System default (dsp0; choose output in pavucontrol)", "none", saved_play, FALSE);
    const bool pulse = rr_audio_host_available("pulse");
    const bool alsa = rr_audio_host_available("alsa");
    const bool wasapi = rr_audio_host_available("wasapi");
@@ -685,10 +685,11 @@ GtkWidget *rrclient_audio_setup_panel(void) {
       "Device checkboxes are staged choices, NOT active hardware until Apply selections. "
       "Apply also saves them to client.db; Save Config alone does not open audio devices. "
       "After Apply, chosen devices become DSP blocks in Local Routing. "
-      "With no explicit devices, PulseAudio/PipeWire selects the default speaker "
-      "and the default microphone (capture opens only when wired). "
-      "With selected devices, each gets its own graph block; Auto-plumb only "
-      "creates eligible RX playback connections. No automatic TX/PTT.");
+      "No checked physical devices means the PulseAudio/PipeWire default: "
+      "one dsp0 speaker/mic, with the actual destination selected in pavucontrol. "
+      "Moving a Pulse stream does not add graph blocks or change its wires. "
+      "Explicitly checked devices each get their own graph block. "
+      "Auto-plumb affects eligible RX connections only; never TX/PTT.");
    gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
    gtk_label_set_xalign(GTK_LABEL(intro), 0);
    gtk_box_pack_start(GTK_BOX(page), intro, FALSE, FALSE, 0);
@@ -758,8 +759,9 @@ GtkWidget *rrclient_audio_setup_panel(void) {
    gchar *pavucontrol_path = g_find_program_in_path("pavucontrol");
    gtk_widget_set_sensitive(pulse_control, pavucontrol_path != NULL);
    gtk_widget_set_tooltip_text(pulse_control, pavucontrol_path ?
-      "Open pavucontrol to choose the physical default sink/source and move "
-      "RustyRig's Pulse streams. Used for system-default graph devices." :
+      "Open pavucontrol. Playback and Recording tabs can move RustyRig's "
+      "dsp0 streams; Output/Input Devices choose server defaults. These "
+      "actions do not modify RustyRig graph wiring." :
       "Install pavucontrol to manage PulseAudio/PipeWire default streams.");
    g_free(pavucontrol_path);
    gtk_box_pack_start(GTK_BOX(buttons), refresh, FALSE, FALSE, 0);
