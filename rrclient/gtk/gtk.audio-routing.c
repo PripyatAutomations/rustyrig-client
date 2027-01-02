@@ -11933,31 +11933,47 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       rr_gtk_graph_draw_shadow_layer(cr, all + g->node_count, shown, NULL, 0);
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
-   char *primary_auto = rrclient_database_setting_get("audio.graph.auto-wire.primary-hq");
-   GHashTable *secondary_auto = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-   for (guint i = 0; i < g->node_count; i++) {
-      const char *mixer = g->nodes[i].id;
-      if (!rr_client_is_speaker_mixer(mixer)) continue;
-      gchar *speaker = rr_client_speaker_from_mixer(mixer);
-      if (!speaker) continue;
-      char *key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", speaker);
-      char *state = rrclient_database_setting_get(key);
-      if (state && !strcmp(state, "auto"))
-         g_hash_table_add(secondary_auto, g_strdup(mixer));
-      g_free(state);
-      g_free(key);
-      g_free(speaker);
+   /* The renderer may run many times per second. Cache DB-backed cable
+    * provenance briefly rather than scanning persistent settings for each
+    * frame. Manual edits become visible at the next refresh (<= 250 ms). */
+   static GHashTable *secondary_auto_cache;
+   static gboolean primary_auto_cache;
+   static gint64 provenance_refresh_us;
+   const gint64 provenance_now = g_get_monotonic_time();
+   if (!secondary_auto_cache || provenance_now >= provenance_refresh_us) {
+      if (!secondary_auto_cache)
+         secondary_auto_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                       g_free, NULL);
+      else
+         g_hash_table_remove_all(secondary_auto_cache);
+      char *primary_auto = rrclient_database_setting_get(
+         "audio.graph.auto-wire.primary-hq");
+      primary_auto_cache = primary_auto &&
+         !g_ascii_strcasecmp(primary_auto, "true");
+      g_free(primary_auto);
+      for (guint i = 0; i < g->node_count; i++) {
+         const char *mixer = g->nodes[i].id;
+         if (!rr_client_is_speaker_mixer(mixer)) continue;
+         gchar *speaker = rr_client_speaker_from_mixer(mixer);
+         if (!speaker) continue;
+         char *key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", speaker);
+         char *state = rrclient_database_setting_get(key);
+         if (state && !strcmp(state, "auto"))
+            g_hash_table_add(secondary_auto_cache, g_strdup(mixer));
+         g_free(state);
+         g_free(key);
+         g_free(speaker);
+      }
+      provenance_refresh_us = provenance_now + 250 * 1000;
    }
    const routing_wire_capture_t capture = {
       .graph = g, .edges = edges, .indices = edge_indices,
       .owners = edge_owners,
-      .primary_hq_auto = primary_auto && !g_ascii_strcasecmp(primary_auto, "true"),
-      .secondary_auto = secondary_auto
+      .primary_hq_auto = primary_auto_cache,
+      .secondary_auto = secondary_auto_cache
    };
    rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
                                        routing_capture_graph_wire, (gpointer)&capture);
-   g_free(primary_auto);
-   g_hash_table_unref(secondary_auto);
    routing_multiway_face_draw(cr);
    cairo_new_path(cr);
    /* Low-cost, view-only affordance. Exact socket/routing validation still
