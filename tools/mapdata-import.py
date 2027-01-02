@@ -15,6 +15,41 @@ LAYERS = {"land": "land", "countries": "admin_0_countries",
           "places": "populated_places", "admin1": "admin_1_states_provinces",
           "timezones": "time_zones"}
 
+def merge_timezones(source, target, scale):
+    """Import validated geometry into the existing per-user geography cache.
+    The caller builds the staging DB first; never replace the live DB file."""
+    src = sqlite3.connect(source)
+    db = sqlite3.connect(target, timeout=15)
+    try:
+        for conn in (src, db):
+            conn.enable_load_extension(True)
+            conn.load_extension("mod_spatialite")
+            conn.enable_load_extension(False)
+        rows = src.execute(f"""SELECT zone, AsBinary(geometry) FROM ne{scale}_timezones
+            WHERE zone BETWEEN -14 AND 14 AND geometry IS NOT NULL""").fetchall()
+        labels = src.execute("SELECT zone,lon FROM rr_timezone_labels").fetchall()
+        if not rows or not labels or any(not geom for _, geom in rows):
+            raise RuntimeError("Empty or invalid time-zone dataset")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rr_timezones'").fetchone()
+            if not exists:
+                db.execute("CREATE TABLE rr_timezones(id INTEGER PRIMARY KEY,zone REAL NOT NULL)")
+                if db.execute("SELECT AddGeometryColumn('rr_timezones','geometry',4326,'GEOMETRY','XY',1)").fetchone()[0] != 1:
+                    raise RuntimeError("Cannot register timezone geometry")
+                if db.execute("SELECT CreateSpatialIndex('rr_timezones','geometry')").fetchone()[0] != 1:
+                    raise RuntimeError("Cannot index timezone geometry")
+            db.execute("CREATE TABLE IF NOT EXISTS rr_timezone_labels(zone REAL PRIMARY KEY,lon REAL NOT NULL)")
+            db.execute("DELETE FROM rr_timezones")
+            db.executemany("INSERT INTO rr_timezones(zone,geometry) VALUES(?,GeomFromWKB(?,4326))", rows)
+            db.execute("DELETE FROM rr_timezone_labels")
+            db.executemany("INSERT INTO rr_timezone_labels(zone,lon) VALUES(?,?)", labels)
+            db.execute("""INSERT OR REPLACE INTO rr_map_layers(name,scale,kind,installed_at)
+                VALUES('rr_timezones',?,'timezones',unixepoch())""", (int(scale),))
+    finally:
+        db.close()
+        src.close()
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--scale", choices=["110", "50"], required=True)
@@ -24,7 +59,11 @@ def main():
     p.add_argument("--places", type=Path)
     p.add_argument("--admin1", type=Path, help="Natural Earth admin-1 state/province polygons")
     p.add_argument("--timezones", type=Path, help="Natural Earth 10m time-zone polygons (standard offsets)")
+    p.add_argument("--cache-db", type=Path, help="Merge staged timezone data into an existing user geography database")
     args = p.parse_args()
+    if args.cache_db and (not args.timezones or not args.cache_db.is_file() or
+                          args.cache_db.resolve() == args.output.resolve()):
+        p.error("--cache-db requires timezones and an existing, separate geography database")
     if not any((args.land, args.countries, args.places, args.admin1, args.timezones)):
         p.error("provide at least one local Natural Earth file")
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -83,6 +122,8 @@ def main():
             db.commit()
         finally:
             db.close()
+    if args.cache_db:
+        merge_timezones(args.output, args.cache_db, args.scale)
     print(args.output)
 
 if __name__ == "__main__":

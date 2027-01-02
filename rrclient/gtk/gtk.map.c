@@ -233,7 +233,10 @@ typedef struct {
    gboolean dataset_installing;
    char dataset_progress[256];
    sqlite3 *data[2];
-   gboolean timezone_data[2];
+   gboolean timezone_data[2], timezone_cached;
+   GSubprocess *timezone_job;
+   gint64 timezone_updated, timezone_attempt;
+   char timezone_error[192];
    gboolean enabled[2], grid, cq_only, hide_unlocated, aprs_positions, aprs_trails;
    gboolean layer_visible[MAP_LAYER_COUNT];
    gboolean layer_hidden[MAP_LAYER_COUNT];
@@ -5167,20 +5170,115 @@ static void map_solar_hour_lines_draw(MapView *v,cairo_t *cr,int w,int h) {
 /* Natural Earth supplies standard offset polygons, not a live civil
  * clock/DST service. Prefer the detailed scale at high zoom, but allow
  * either installed dataset independently of its basemap visibility. */
-static int map_timezone_index(const MapView *v) {
+#define MAP_TIMEZONE_URL "https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_time_zones.zip"
+static gboolean map_cache_status_refresh(gpointer user);
+static void map_timezone_cache_probe(MapView *v) {
+   sqlite3_stmt *q=NULL;
+   v->timezone_cached=FALSE;
+   if(!v->store.map || !v->store.spatialite)return;
+   if(sqlite3_prepare_v2(v->store.map,
+      "SELECT installed_at FROM rr_map_layers WHERE name='rr_timezones' "
+      "AND EXISTS(SELECT 1 FROM rr_timezones WHERE geometry IS NOT NULL) "
+      "AND EXISTS(SELECT 1 FROM rr_timezone_labels)",-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_step(q)==SQLITE_ROW) {
+      v->timezone_updated=sqlite3_column_int64(q,0);
+      v->timezone_cached=TRUE;
+   }
+   sqlite3_finalize(q);
+}
+static sqlite3 *map_timezone_db(const MapView *v,int *scale) {
+   if(v->timezone_cached) {
+      if(scale)*scale=0;
+      return v->store.map;
+   }
    const int preferred=v->zoom>=2.?1:0;
-   if(v->data[preferred] && v->timezone_data[preferred])return preferred;
-   if(v->data[1-preferred] && v->timezone_data[1-preferred])return 1-preferred;
-   return -1;
+   for(int k=0;k<2;k++) {
+      const int i=k?1-preferred:preferred;
+      if(v->data[i] && v->timezone_data[i]) {
+         if(scale)*scale=i?50:110;
+         return v->data[i];
+      }
+   }
+   return NULL;
+}
+static void map_timezone_received(GObject *object,GAsyncResult *result,gpointer unused) {
+   (void)unused;
+   GSubprocess *proc=G_SUBPROCESS(object);
+   gchar *out=NULL,*err=NULL;
+   GError *error=NULL;
+   const gboolean ok=g_subprocess_communicate_utf8_finish(proc,result,&out,&err,&error) &&
+      g_subprocess_get_successful(proc);
+   MapView *v=&map_view;
+   if(v->timezone_job==proc) {
+      g_clear_object(&v->timezone_job);
+      map_timezone_cache_probe(v);
+      if(!ok || !v->timezone_cached) {
+         const char *why=error?error->message:err && *err?err:"Cache import failed validation";
+         g_snprintf(v->timezone_error,sizeof(v->timezone_error),"%.180s",why);
+         Log(LOG_WARN,"map.timezones","Timezone cache: %s",v->timezone_error);
+      } else v->timezone_error[0]=0;
+      map_cache_status_refresh(v);
+      if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   }
+   g_free(out);g_free(err);g_clear_error(&error);
+}
+static void map_timezone_fetch(MapView *v) {
+   if(!v->layer_visible[MAP_TIMEZONES] || v->timezone_job ||
+      map_timezone_db(v,NULL) || v->timezone_attempt)return;
+   v->timezone_attempt=(gint64)time(NULL);
+   const char *path=v->store.map?sqlite3_db_filename(v->store.map,"main"):NULL;
+   if(!path || !v->store.spatialite) {
+      g_strlcpy(v->timezone_error,"SpatiaLite geography cache unavailable",sizeof(v->timezone_error));
+      map_cache_status_refresh(v);
+      return;
+   }
+   const char *argv[]={"/usr/lib/rustyrig/mapdata-fetch","--timezones-only",NULL};
+   GSubprocessLauncher *launcher=g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE|G_SUBPROCESS_FLAGS_STDERR_PIPE);
+   g_subprocess_launcher_setenv(launcher,"RR_MAPDATA_CACHE_DB",path,TRUE);
+   GError *error=NULL;
+   v->timezone_job=g_subprocess_launcher_spawnv(launcher,argv,&error);
+   g_object_unref(launcher);
+   if(v->timezone_job) {
+      v->timezone_error[0]=0;
+      g_subprocess_communicate_utf8_async(v->timezone_job,NULL,NULL,map_timezone_received,NULL);
+   } else {
+      g_strlcpy(v->timezone_error,error?error->message:"Cannot start map importer",sizeof(v->timezone_error));
+      g_clear_error(&error);
+   }
+   map_cache_status_refresh(v);
+}
+static void map_timezone_retry(GtkButton *button,gpointer user) {
+   (void)button;
+   MapView *v=user;
+   v->timezone_attempt=0;
+   map_timezone_fetch(v);
 }
 static void map_timezones_draw(MapView *v,cairo_t *cr,int w,int h) {
-   const int index=map_timezone_index(v);
-   if(index<0)return;
-   char sql[128];
-   g_snprintf(sql,sizeof(sql),"SELECT AsBinary(geometry),zone FROM ne%d_timezones",
-              index?50:110);
+   int scale=0;
+   sqlite3 *db=map_timezone_db(v,&scale);
+   if(!db)return;
+   char sql[320];
+   if(scale)
+      g_snprintf(sql,sizeof(sql),"SELECT AsBinary(geometry),zone FROM ne%d_timezones",scale);
+   else
+      g_strlcpy(sql,"SELECT AsBinary(geometry),zone FROM rr_timezones WHERE rowid IN "
+         "(SELECT rowid FROM SpatialIndex WHERE f_table_name='rr_timezones' "
+         "AND f_geometry_column='geometry' AND search_frame=BuildMbr(?1,?2,?3,?4,4326))",sizeof(sql));
    sqlite3_stmt *q=NULL;
-   if(sqlite3_prepare_v2(v->data[index],sql,-1,&q,NULL)!=SQLITE_OK)return;
+   if(sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK)return;
+   if(!scale) {
+      /* Invert the current tile's projection before decoding geometry. */
+      const double x0=w/2.+v->pan_x+v->render_offset_x;
+      const double y0=h/2.+v->pan_y;
+      const double west=CLAMP((-x0)*360./(w*v->zoom),-180.,180.);
+      const double east=CLAMP((w-x0)*360./(w*v->zoom),-180.,180.);
+      const double south=CLAMP((y0-h)*180./(h*v->zoom),-90.,90.);
+      const double north=CLAMP(y0*180./(h*v->zoom),-90.,90.);
+      sqlite3_bind_double(q,1,west);
+      sqlite3_bind_double(q,2,south);
+      sqlite3_bind_double(q,3,east);
+      sqlite3_bind_double(q,4,north);
+   }
    cairo_save(cr);
    cairo_set_fill_rule(cr,CAIRO_FILL_RULE_EVEN_ODD);
    while(sqlite3_step(q)==SQLITE_ROW) {
@@ -5212,10 +5310,10 @@ static void map_timezones_draw(MapView *v,cairo_t *cr,int w,int h) {
  * scattered over cities and decoder spots. Prefer whole-hour labels at
  * world zoom; fractional offsets appear whenever there is room. */
 static void map_timezones_labels_draw(MapView *v,cairo_t *cr,int w,int h) {
-   const int index=map_timezone_index(v);
-   if(index<0 || w<=0 || h<=0)return;
+   sqlite3 *db=map_timezone_db(v,NULL);
+   if(!db || w<=0 || h<=0)return;
    sqlite3_stmt *q=NULL;
-   if(sqlite3_prepare_v2(v->data[index],
+   if(sqlite3_prepare_v2(db,
       "SELECT zone,lon FROM rr_timezone_labels ORDER BY (zone!=CAST(zone AS INTEGER)),zone",
       -1,&q,NULL)!=SQLITE_OK)return;
    const double period=w*v->zoom;
@@ -11231,6 +11329,7 @@ static void map_layers_apply(MapView *v) {
                                        v->saved_markers?"1":"0");
    map_layers_save(v);
    if(v->canvas)gtk_widget_queue_draw(v->canvas);
+   map_timezone_fetch(v);
 }
 static void map_layers_rebuild(MapView *v);
 static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
@@ -11238,9 +11337,10 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
    if(id>=MAP_LAYER_COUNT)return;
    gboolean previous=map_view.layer_visible[id];
    const gboolean allow=map_layer_ready(id) && map_layer_has_key(id) &&
-      (id!=MAP_TIMEZONES || map_timezone_index(&map_view)>=0) &&
       (id!=MAP_WUNDERGROUND || map_wu_has_station());
    map_view.layer_visible[id]=allow && gtk_toggle_button_get_active(button);
+   if(id==MAP_TIMEZONES && !previous && map_view.layer_visible[id])
+      map_view.timezone_attempt=0;
    if(!allow && gtk_toggle_button_get_active(button))
       gtk_toggle_button_set_active(button,FALSE);
    map_layers_apply(&map_view);
@@ -11878,6 +11978,15 @@ static void map_layer_drag_received(GtkWidget *widget,GdkDragContext *context,
 static gboolean map_cache_metadata(MapView *v,guint id,rr_map_cache_meta_t *m) {
    memset(m,0,sizeof(*m));
    switch(id) {
+   case MAP_TIMEZONES:
+      m->source="Natural Earth · standard UTC offsets";
+      m->url=MAP_TIMEZONE_URL;
+      m->retrieved_at=v->timezone_updated;
+      m->last_attempt_at=v->timezone_attempt;
+      m->has_data=map_timezone_db(v,NULL)!=NULL;
+      m->fetching=v->timezone_job!=NULL;
+      m->error=v->timezone_error;
+      break;
    case MAP_AURORA:
       m->source="NOAA SWPC · OVATION";
       m->url="https://services.swpc.noaa.gov/";
@@ -12245,13 +12354,10 @@ static void map_layers_rebuild(MapView *v) {
       GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
       const char *required=map_layer_api_credential(id);
       const gboolean has_key=map_layer_has_key(id);
-      const gboolean missing_timezone=id==MAP_TIMEZONES && map_timezone_index(v)<0;
-      const gboolean can_enable=map_layer_ready(id) && !missing_timezone &&
+      const gboolean can_enable=map_layer_ready(id) &&
          (!required || has_key) &&
          (id!=MAP_WUNDERGROUND || map_wu_has_station());
-      gchar *checkbox_label=missing_timezone?
-         g_strdup_printf("%s — Update map data",map_layer_names[id]):
-         required && !has_key?
+      gchar *checkbox_label=required && !has_key?
          g_strdup_printf("%s — API Key Reqd",map_layer_names[id]):
          id==MAP_WUNDERGROUND && !map_wu_has_station()?
          g_strdup_printf("%s — Station ID Required",map_layer_names[id]):
@@ -12268,14 +12374,12 @@ static void map_layers_rebuild(MapView *v) {
       }
       gtk_widget_set_hexpand(check,TRUE);
       gtk_widget_set_halign(check,GTK_ALIGN_FILL);
-      if(!can_enable && !missing_timezone)v->layer_visible[id]=FALSE;
+      if(!can_enable)v->layer_visible[id]=FALSE;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),
          can_enable && v->layer_visible[id]);
       gtk_widget_set_sensitive(check,can_enable && !v->layer_hidden[id]);
-      if(missing_timezone)gtk_widget_set_tooltip_text(check,
-         "Install/repair offline maps to add Natural Earth time-zone boundaries.");
-      else if(id==MAP_TIMEZONES)gtk_widget_set_tooltip_text(check,
-         "Standard UTC offsets from offline Natural Earth data; daylight saving is not applied.");
+      if(id==MAP_TIMEZONES)gtk_widget_set_tooltip_text(check,
+         "Downloads and caches boundaries on first enable; standard offsets, no daylight saving.");
       else if(!has_key && required)gtk_widget_set_tooltip_text(check,
          "API Key Reqd — configure this provider in API Keys.");
       else if(id==MAP_WUNDERGROUND && !map_wu_has_station())
@@ -12291,10 +12395,11 @@ static void map_layers_rebuild(MapView *v) {
          G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
 
-      if(missing_timezone) {
-         GtkWidget *repair=gtk_button_new_with_label("Update maps…");
-         g_signal_connect(repair,"clicked",G_CALLBACK(map_dataset_install_clicked),NULL);
-         gtk_box_pack_start(GTK_BOX(header),repair,FALSE,FALSE,2);
+      if(id==MAP_TIMEZONES) {
+         GtkWidget *retry=gtk_button_new_with_label("Retry");
+         gtk_widget_set_tooltip_text(retry,"Retry a missing timezone dataset; existing cache is reused");
+         g_signal_connect(retry,"clicked",G_CALLBACK(map_timezone_retry),v);
+         gtk_box_pack_start(GTK_BOX(header),retry,FALSE,FALSE,2);
       }
       if(required) {
          GtkWidget *keys=gtk_button_new_with_label("API Keys…");
@@ -12765,6 +12870,8 @@ void rr_gtk_map_init(void) {
    }
    open_dataset(v, 0);
    open_dataset(v, 1);
+   map_timezone_cache_probe(v);
+   map_timezone_fetch(v);
    v->token = event_on_message_domain_token(RR_LOCAL_MODEM_DECODE, decoded, NULL, "gtk");
    v->watch_token = event_on_domain_token(RR_WATCH_CALLSIGN_EVENT, map_watch_event, NULL, "gtk");
    v->receiver_token = event_on_message_domain_token("client.ui.receiver.snapshot", map_receiver_snapshot, NULL, "gtk");
@@ -13779,6 +13886,10 @@ void rr_gtk_map_shutdown(void) {
    if(v->quakes_timer){g_source_remove(v->quakes_timer);v->quakes_timer=0;}
    rr_map_quakes_free(v->quakes_snapshot);
    v->quakes_snapshot=NULL;
+   if(v->timezone_job) {
+      g_subprocess_force_exit(v->timezone_job);
+      g_clear_object(&v->timezone_job);
+   }
    v->wms_stopping=TRUE;
    if(v->wms_timer){g_source_remove(v->wms_timer);v->wms_timer=0;}
    for(guint i=0;i<G_N_ELEMENTS(map_wms_sources);i++) {

@@ -5,14 +5,16 @@ set -eu
 # Without arguments, install both. Debconf explicitly passes only the
 # selected scale(s); --force is optional for replacing existing files.
 force=false
+timezones_only=false
 scales=
 for arg in "$@"; do
     case "$arg" in
         --force) force=true ;;
+        --timezones-only) timezones_only=true ;;
         110|50)
             case " $scales " in *" $arg "*) ;; *) scales="$scales $arg" ;; esac
             ;;
-        *) echo "Usage: $0 [--force] [110] [50]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--force] [110] [50] or $0 --timezones-only" >&2; exit 2 ;;
     esac
 done
 [ -n "$scales" ] || scales="110 50"
@@ -32,6 +34,25 @@ db.enable_load_extension(True)
 db.load_extension("mod_spatialite")
 db.close()
 PY
+# On-demand overlays are imported only into the current user's geography
+# DB, never the shared basemaps. The client supplies its open database path.
+if [ "$timezones_only" = true ]; then
+    cache=${RR_MAPDATA_CACHE_DB:-}
+    case "$cache" in /*) ;; *) echo "Missing absolute geography cache path" >&2; exit 2;; esac
+    [ -f "$cache" ] && [ -w "$cache" ] || { echo "Geography cache unavailable" >&2; exit 1; }
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    trap 'exit 1' HUP INT TERM
+    curl --fail --location --silent --show-error --retry 2 \
+        --connect-timeout 15 --max-time 180 --max-filesize 26214400 \
+        --proto '=https' --proto-redir '=https' \
+        --output "$work/ne_10m_time_zones.zip" \
+        https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_time_zones.zip
+    python3 /usr/lib/rustyrig/mapdata-import --scale 50 \
+        --output "$work/timezones.sqlite3" --timezones "$work/ne_10m_time_zones.zip" \
+        --cache-db "$cache"
+    exit 0
+fi
 # A new XDG user data directory will not exist yet; create it first.
 # System installs are still root-owned, and ordinary users cannot create it.
 mkdir -p "$dest" || {
@@ -60,22 +81,13 @@ for scale in $scales; do
             --output "$work/$name" "$url"
         [ -s "$work/$name" ] || exit 1
     done
-    if [ ! -s "$work/ne_10m_time_zones.zip" ]; then
-        echo "Fetching Natural Earth time-zone boundaries"
-        curl --fail --location --silent --show-error --retry 2 \
-            --connect-timeout 15 --max-time 180 --max-filesize 26214400 \
-            --proto '=https' --proto-redir '=https' \
-            --output "$work/ne_10m_time_zones.zip" \
-            https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_time_zones.zip
-    fi
     echo "Building shared ${scale}m SpatiaLite map"
     python3 /usr/lib/rustyrig/mapdata-import --scale "$scale" \
         --output "$work/${scale}m.sqlite3" \
         --land "$work/ne_${scale}m_land.zip" \
         --countries "$work/ne_${scale}m_admin_0_countries.zip" \
         --places "$work/ne_${scale}m_populated_places.zip" \
-        --admin1 "$work/ne_${scale}m_admin_1_states_provinces.zip" \
-        --timezones "$work/ne_10m_time_zones.zip"
+        --admin1 "$work/ne_${scale}m_admin_1_states_provinces.zip"
     tmp=$(mktemp "$dest/.${scale}m.sqlite3.XXXXXX")
     chmod 0644 "$tmp"
     cat "$work/${scale}m.sqlite3" > "$tmp"
