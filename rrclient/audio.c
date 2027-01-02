@@ -5038,6 +5038,38 @@ static void audio_extra_start(void) {
              !audio_extra_mixer_enable(ep)) {
             Log(LOG_WARN, "audio.device", "Unable to prepare disconnected speaker mixer for %s", ep->device);
          }
+         /* First-run fanout for additional selected speakers. Keep existing
+          * wiring authoritative and avoid resampling incompatible clocks. */
+         char *auto_key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", ep->id);
+         char *auto_state = rrclient_database_setting_get(auto_key);
+         char *auto_setting = rrclient_database_setting_get("audio.graph.auto-plumb");
+         bool auto_enabled = !auto_setting || g_ascii_strcasecmp(auto_setting, "false");
+         if (!auto_state && ep->sources && g_hash_table_size(ep->sources)) {
+            rrclient_database_setting_set(auto_key, "manual");
+         } else if (!auto_state && auto_enabled && ep->mixer &&
+                    audio_device_mixer_rate(ep) == audio_hq_output_rate()) {
+            const rr_pcm_stream_format_t format = {audio_hq_output_rate(), 2, RR_PCM_S16LE};
+            rr_pcm_stream_format_t current = {0};
+            bool registered = rr_audio_engine_stream_format(ep->mixer,
+                                                              "local.mix.rx.hq", &current);
+            if ((registered || rr_audio_engine_add_stream_format(ep->mixer,
+                                      "local.mix.rx.hq", &format)) &&
+                rr_audio_engine_route(ep->mixer, "local.mix.rx.hq", 'S')) {
+               if (!ep->sources)
+                  ep->sources = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+               g_hash_table_replace(ep->sources, g_strdup("local.mix.rx.hq"),
+                                    GINT_TO_POINTER((gint)'S'));
+               char *route_key = audio_device_route_key(ep, "local.mix.rx.hq");
+               rrclient_database_setting_set(route_key, "S:local.mix.rx.hq");
+               rrclient_database_setting_set(auto_key, "auto");
+               audio_extra_activate(ep);
+               Log(LOG_INFO, "audio.routing", "Auto-plumb HQ RX mixer -> %s", ep->id);
+               g_free(route_key);
+            }
+         }
+         g_free(auto_setting);
+         g_free(auto_state);
+         g_free(auto_key);
          g_free(saved);
          g_free(key);
       } else {
@@ -11783,6 +11815,9 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                Log(LOG_WARN, "audio.routing", "Cannot connect HQ bus to %s", sink);
                break;
             }
+            char *ownership_key = g_strdup_printf("audio.graph.auto-wire.secondary.%s", ep->id);
+            rrclient_database_setting_set(ownership_key, "manual");
+            g_free(ownership_key);
             const rr_pcm_stream_format_t fmt =
                {audio_hq_output_rate(),2,RR_PCM_S16LE};
             rr_pcm_stream_format_t current = {0};
@@ -11907,6 +11942,12 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                break;
             }
             char *key = audio_device_route_key(ep, source);
+            if (!strcmp(source, "local.mix.rx.hq")) {
+               char *ownership_key = g_strdup_printf(
+                  "audio.graph.auto-wire.secondary.%s", ep->id);
+               rrclient_database_setting_set(ownership_key, "manual");
+               g_free(ownership_key);
+            }
             if (req->output == 'M') {
                /* A missing saved key must never make a live wire stick. */
                rrclient_database_setting_delete(key);
