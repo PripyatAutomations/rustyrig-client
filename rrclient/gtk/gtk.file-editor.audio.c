@@ -277,6 +277,7 @@ static void client_audio_append_choice(GString *selection, const char *name) {
    }
    g_string_append(selection, name);
 }
+static char *client_audio_graph_inventory(gboolean capture);
 static gchar *client_audio_collect(GtkWidget *list) {
    GString *selection = g_string_new("");
    GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
@@ -284,9 +285,8 @@ static gchar *client_audio_collect(GtkWidget *list) {
     * their saved DSP order; new ones follow the original inventory order. */
    rows = g_list_sort(rows, client_audio_row_order);
    client_audio_setup_t *ui = g_object_get_data(G_OBJECT(list), "rr-audio-setup");
-   const char *saved = cfg_get(ui && list == ui->capture ?
-                             "audio.capture-devices" : "audio.playback-devices");
-   gchar **prior = g_strsplit(saved ? saved : "", ";", -1);
+   char *saved = client_audio_graph_inventory(ui && list == ui->capture);
+   gchar **prior = g_strsplit(saved, ";", -1);
    GHashTable *emitted = g_hash_table_new(g_str_hash, g_str_equal);
    for (unsigned i = 0; prior[i]; i++) {
       for (GList *it = rows; it; it = it->next) {
@@ -311,6 +311,7 @@ static gchar *client_audio_collect(GtkWidget *list) {
    }
    g_hash_table_unref(emitted);
    g_strfreev(prior);
+   g_free(saved);
    g_list_free(rows);
    return g_string_free(selection, FALSE);
 }
@@ -445,7 +446,7 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
               !strcmp(device->backend, "wasapi") ? g_strdup_printf("wasapi:%s", device->name) : g_strdup(device->name);
    GtkWidget *list = capture ? scan->capture : scan->playback;
    const char *saved = capture ? scan->saved_capture : scan->saved_playback;
-   const char *selected = capture ? cfg_get("audio.capture-device") : NULL;
+   const char *selected = NULL;
    char *label = rr_audio_device_short_label(device->description, device->name);
    /* Retain full descriptive text and device identity on hover. */
    client_audio_add(list, id, label, device->backend, saved, client_audio_same_device(id, selected));
@@ -496,10 +497,10 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    gchar *prior_playback = client_audio_collect(ui->playback);
    char *stored_cap = client_audio_graph_inventory(TRUE);
    char *stored_play = client_audio_graph_inventory(FALSE);
-   const char *saved_cap = *prior_capture && strcmp(prior_capture, "none") ?
-      prior_capture : stored_cap;
-   const char *saved_play = *prior_playback && strcmp(prior_playback, "none") ?
-      prior_playback : stored_play;
+   const char *saved_cap = *prior_capture && (ui->pending ||
+      strcmp(prior_capture, "none")) ? prior_capture : stored_cap;
+   const char *saved_play = *prior_playback && (ui->pending ||
+      strcmp(prior_playback, "none")) ? prior_playback : stored_play;
    client_audio_clear(ui->capture);
    client_audio_clear(ui->playback);
    client_audio_add(ui->capture, "none",
@@ -515,9 +516,9 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    const bool wasapi = rr_audio_host_available("wasapi");
    if (wasapi) {
       client_audio_add(ui->capture, "wasapi:default", "Windows default microphone", "wasapi", saved_cap,
-                       !g_strcmp0(cfg_get("audio.capture-device"), "wasapi:default"));
+                       FALSE);
       client_audio_add(ui->playback, "wasapi:default", "Windows default speaker", "wasapi", saved_play,
-                       !g_strcmp0(cfg_get("audio.playback-device"), "wasapi:default"));
+                       FALSE);
    }
    client_audio_scan_t scan = {.capture = ui->capture, .playback = ui->playback,
                                .saved_capture = saved_cap, .saved_playback = saved_play};
@@ -561,6 +562,8 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    }
    g_free(prior_capture);
    g_free(prior_playback);
+   g_free(stored_cap);
+   g_free(stored_play);
    ui->rendering = FALSE;
    if (ui->pending)
       gtk_label_set_text(GTK_LABEL(ui->status),
@@ -665,7 +668,10 @@ GtkWidget *rrclient_audio_setup_panel(void) {
       "Device checkboxes are staged choices, NOT active hardware until Apply selections. "
       "Apply also saves them to client.db; Save Config alone does not open audio devices. "
       "After Apply, chosen devices become DSP blocks in Local Routing. "
-      "Speaker connections remain manual; select None to disable a direction.");
+      "With no explicit devices, PulseAudio/PipeWire selects the default speaker "
+      "and the default microphone (capture opens only when wired). "
+      "With selected devices, each gets its own graph block; Auto-plumb only "
+      "creates eligible RX playback connections. No automatic TX/PTT.");
    gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
    gtk_label_set_xalign(GTK_LABEL(intro), 0);
    gtk_box_pack_start(GTK_BOX(page), intro, FALSE, FALSE, 0);
