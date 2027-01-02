@@ -4997,7 +4997,8 @@ static gboolean routing_pcm_suggestion_add(routing_pcm_suggestion_t *items,
    gint from = -1, to = -1;
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      if (!routing_block_on_page(node->id) || graph_missing_since[i]) {
+      if (!routing_pcm_node_visible(node) || graph_missing_since[i] ||
+          node->health != RR_AG_HEALTHY) {
          continue;
       }
       if (!strcmp(node->id, source)) {
@@ -5042,7 +5043,8 @@ static gboolean routing_pcm_suggestion_add(routing_pcm_suggestion_t *items,
    }
    double x0, y0, x1, y1;
    if (!routing_pcm_suggestion_pin(a, TRUE, channel, &x0, &y0) ||
-       !routing_pcm_suggestion_pin(b, FALSE, channel, &x1, &y1)) {
+       !routing_pcm_suggestion_pin(b, FALSE, channel, &x1, &y1) ||
+       !isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) {
       return FALSE;
    }
    items[(*count)++] = (routing_pcm_suggestion_t){
@@ -5129,6 +5131,8 @@ static void routing_pcm_suggestions_draw(cairo_t *cr) {
       rr_patchbay_wire_stem_controls(p->x0, p->y0, p->x1, p->y1,
          rr_gtk_graph_wire_sag(), &begin, &end, &cx, &cy0, &cy1);
       cairo_save(cr);
+      /* Cairo save/restore does not isolate paths from earlier painters. */
+      cairo_new_path(cr);
       cairo_set_dash(cr, dots, 2, 0);
       cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
       cairo_set_line_width(cr, 2.4);
@@ -11905,10 +11909,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       if (host == g->node_count) {
          continue;
       }
-      unsigned pin = (unsigned)g_ascii_strtoull(w->pin + 1, NULL, 10);
-      if (!pin || pin > shapes[endpoint].count) {
-         continue;
+      guint pin_index = 0;
+      while (pin_index < shapes[endpoint].count &&
+             strcmp(shapes[endpoint].pins[pin_index].id, w->pin))
+         pin_index++;
+      if (pin_index == shapes[endpoint].count ||
+          shapes[endpoint].pins[pin_index].spare) {
+         continue; /* An unassigned SPARE can never own a committed cable. */
       }
+      const unsigned pin = pin_index + 1;
       trunk_indices[wires] = j;
       rr_gtk_graph_edge_t *e = &links[wires++];
       *e = (rr_gtk_graph_edge_t){.from = w->output ? host : g->node_count + endpoint,
@@ -27117,6 +27126,14 @@ static gboolean routing_typed_block_motion(GdkEventMotion *event) {
 }
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
+   if (event->type == GDK_BUTTON_PRESS) {
+      routing_trunk_wire_drag[0] = routing_trunk_pin_drag[0] = 0;
+      if (graph_drag_channel >= 0) {
+         graph_drag_source = graph_drag_channel = -1;
+         graph_drag_mixer = graph_drag_moved = FALSE;
+         gtk_widget_queue_draw(widget);
+      }
+   }
    if (rr_gtk_block_placement_button(&routing_place, event)) return TRUE;
    if(routing_typed_block_press(event)) {
       gtk_widget_grab_focus(widget);
@@ -27841,6 +27858,10 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
     * and normal pin/wire handling separate from this guard. */
    if (!(event->state & GDK_BUTTON1_MASK)) {
       routing_end_block_gesture(FALSE);
+      if (routing_trunk_wire_drag[0]) {
+         routing_trunk_wire_drag[0] = routing_trunk_pin_drag[0] = 0;
+         gtk_widget_queue_draw(widget);
+      }
    }
    routing_autopan_pointer(event->x, event->y, event->state);
 
@@ -28967,6 +28988,17 @@ static gboolean routing_trunk_attach_host(const char *trunk, const char *pin, gi
    routing_trunks_save();
    graph_canvas_update_size();
    return TRUE;
+}
+static void routing_cancel_wire_gesture(GtkWidget *widget, gpointer unused) {
+   (void)unused;
+   routing_trunk_wire_drag[0] = routing_trunk_pin_drag[0] = 0;
+   graph_drag_source = graph_drag_channel = -1;
+   graph_drag_mixer = graph_drag_moved = FALSE;
+   if (widget) gtk_widget_queue_draw(widget);
+}
+static gboolean routing_wire_grab_broken(GtkWidget *widget, GdkEventGrabBroken *event, gpointer unused) {
+   if (!event->keyboard) routing_cancel_wire_gesture(widget, unused);
+   return FALSE;
 }
 static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)widget;
@@ -31263,6 +31295,8 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(graph_canvas, "leave-notify-event", G_CALLBACK(routing_autopan_leave), NULL);
       g_signal_connect(graph_canvas, "destroy", G_CALLBACK(routing_autopan_canvas_destroy), NULL);
       g_signal_connect(graph_canvas, "button-release-event", G_CALLBACK(routing_graph_released), NULL);
+      g_signal_connect(graph_canvas, "grab-broken-event", G_CALLBACK(routing_wire_grab_broken), NULL);
+      g_signal_connect(graph_canvas, "unmap", G_CALLBACK(routing_cancel_wire_gesture), NULL);
       g_signal_connect(graph_canvas, "draw", G_CALLBACK(routing_graph_draw), NULL);
       /* First tab switch is dispatched only after all UI state exists. */
       g_signal_connect_after(audio_tabs, "switch-page",
