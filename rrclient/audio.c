@@ -1428,6 +1428,32 @@ static bool audio_primary_playback_enabled(void) {
       g_ptr_array_unref(choices);
    return !any;
 }
+/* Keep the persisted primary cable across device-mode transitions. Seed it
+ * only when a primary endpoint is actually in use, and only if no user
+ * preference was ever stored. Re-entering default mode needs no restart. */
+static bool audio_primary_playback_restore(void) {
+   char *saved = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
+   if (!saved && audio_primary_playback_enabled()) {
+      char *auto_plumb = rrclient_database_setting_get("audio.graph.auto-plumb");
+      const bool enabled = !auto_plumb ||
+         g_ascii_strcasecmp(auto_plumb, "false");
+      if (enabled && rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY, "1")) {
+         rrclient_database_setting_set(HQ_PRIMARY_AUTO_KEY, "true");
+         saved = g_strdup("1");
+         Log(LOG_INFO, "audio.routing", "Auto-plumb: HQ RX bus -> %s playback",
+             cfg_get("audio.playback-device") &&
+             *cfg_get("audio.playback-device") &&
+             strcmp(cfg_get("audio.playback-device"), "none") ?
+             "selected primary" : "Pulse/PipeWire default");
+      }
+      g_free(auto_plumb);
+   }
+   const bool wired = audio_primary_speaker_saved_wire(saved);
+   g_atomic_int_set(&hq_primary_connected, wired);
+   g_free(saved);
+   return wired;
+}
+
 
 static double hq_primary_gain_db[2] = {0., 0.};
 static double hq_primary_gain_linear[2] = {1., 1.};
@@ -11488,7 +11514,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       /* Primary capture only starts when an explicit TX mixer wire needs
        * it. No auto-PTT or automatic microphone-to-rig connection. */
       bool capture_ok = mic_registered && audio_client_capture_start();
-      const bool speaker_wired = g_atomic_int_get(&hq_primary_connected);
+      const bool speaker_wired = audio_primary_playback_restore();
       bool playback_ok = speaker_wired &&
          audio_primary_playback_enabled() && audio_client_playback_start();
       if (playback_ok) {
@@ -12510,31 +12536,8 @@ bool audio_init(void) {
       Log(profiles_failed ? LOG_WARN : LOG_INFO, "audio.device", "Pulse card profiles on startup: %u changed, %u failed", profiles_changed, profiles_failed);
    }
    g_atomic_int_set(&native_speaker_volume, CLAMP(cfg_get_int("audio.volume.rx", 30), 0, 100));
-   /* Restore graph authority before opening the physical endpoint. Auto-plumb
-    * only initializes a missing route, and only for a selected playback card.
-    * A persisted "0" is a manual disconnect and must never be overridden. */
-   char *primary_route = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
-   if (!primary_route) {
-      char *auto_plumb = rrclient_database_setting_get("audio.graph.auto-plumb");
-      const char *selected = cfg_get("audio.playback-device");
-      const bool enabled = !auto_plumb || g_ascii_strcasecmp(auto_plumb, "false");
-      /* An unselected device uses the Pulse/PipeWire server default.
-       * Never save that moving default as a fixed physical device. */
-      (void)selected;
-      if (enabled) {
-         rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY, "1");
-         rrclient_database_setting_set(HQ_PRIMARY_AUTO_KEY, "true");
-         primary_route = g_strdup("1");
-         Log(LOG_INFO, "audio.routing",
-             "Auto-plumb: HQ RX mixer connected to %s playback",
-             selected && *selected && strcmp(selected, "none") ?
-                "selected" : "system-default");
-      }
-      g_free(auto_plumb);
-   }
-   const bool speaker_wired = audio_primary_speaker_saved_wire(primary_route);
-   g_atomic_int_set(&hq_primary_connected, speaker_wired);
-   g_free(primary_route);
+   /* An explicit saved disconnect always wins, even in default mode. */
+   const bool speaker_wired = audio_primary_playback_restore();
    g_mutex_init(&rx_sink_lock);
    bool mic_ok = audio_client_capture_start();
    bool speaker_ok = speaker_wired &&
@@ -12547,9 +12550,12 @@ bool audio_init(void) {
       Log(LOG_WARN, "audio.tx", "Microphone capture unavailable; RX playback remains enabled");
    }
 
-   if (!speaker_wired) {
+   if (!audio_primary_playback_enabled()) {
       Log(LOG_INFO, "audio.playback",
-          "Primary speaker dsp0 is disconnected in Local Routing; selected device is not opened. "
+          "Selected playback-device blocks own the sinks; Pulse default dsp0 is disabled");
+   } else if (!speaker_wired) {
+      Log(LOG_INFO, "audio.playback",
+          "Primary speaker dsp0 is disconnected in Local Routing. "
           "Wire local.mix.rx.hq -> local.dsp0.speaker.hq to enable playback.");
    } else if (!speaker_ok) {
       Log(LOG_WARN, "audio.playback",
