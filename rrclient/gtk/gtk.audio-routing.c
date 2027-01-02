@@ -22028,7 +22028,11 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
       if (dst==graph_snapshot->node_count) return;
       const unsigned old_mask=routing_source_bus_mask(node->id,bus);
       const unsigned mask=connect ? old_mask|bit : old_mask&~bit;
-      if (mask==old_mask) return;
+      if (mask==old_mask) {
+         /* Ownership may have changed even when the PCM mask did not. */
+         routing_blueprint_save(graph_snapshot);
+         return;
+      }
       /* Remove old graph edges and their saved intents, never other
        * consumers (LV2, resamplers, waterfalls, modems, etc.). */
       for (guint i=0;i<graph_snapshot->link_count;) {
@@ -22044,9 +22048,13 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
       if (mask && graph_snapshot->link_count<RR_AUDIO_GRAPH_MAX_LINKS) {
          rr_ag_view_link_t *edge=
              &graph_snapshot->links[graph_snapshot->link_count++];
+         /* A mono source retains its real L output pin even if the
+          * listener selects only the right ear or both ears. */
+         const guint8 src_mask = node->channels == 2 ?
+            mask : RR_AG_CHANNEL_LEFT;
          *edge=(rr_ag_view_link_t){.src=source,.dst=dst,
-             .kind=RR_AG_NORMAL,.channels=mask,
-             .src_channels=mask,.dst_channels=mask};
+             .kind=RR_AG_NORMAL,.channels=src_mask,
+             .src_channels=src_mask,.dst_channels=mask};
          routing_intent_add(graph_snapshot,edge);
       }
       routing_blueprint_save(graph_snapshot);
