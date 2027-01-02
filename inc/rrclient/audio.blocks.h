@@ -190,7 +190,7 @@ typedef struct {
    bool auto_follow;         /* E: follow core active_rx, never PTT */
    bool mixer_running;       /* Core PCM clock currently active; useful for tests. */
    unsigned rate_hz;
-   bool rate_auto; /* Resampler follows active HQ clock across restarts. */
+   bool rate_auto; /* Follow input PCM; explicit resampler Auto selects HQ output. */
    bool muted_pcm; /* Mutes PCM only; Boolean/COS controls remain active. */
    float value, threshold, offset, score;
    /* J/Z: one-of-eight source/destination switching.

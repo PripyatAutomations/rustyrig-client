@@ -11570,6 +11570,13 @@ static void audio_graph_mark_incompatible_sdr_edges(rr_audio_graph_snapshot_t *g
             wire->kind!=RR_AG_NORMAL) continue;
          const rr_ag_view_node_t *dst=&graph->nodes[wire->dst];
          const guint32 target=dst->rate_hz ? dst->rate_hz : dst->downstream_rate_hz;
+         unsigned slot=0;
+         char extra;
+         rr_audio_utility_info_t view={0};
+         if (sscanf(dst->id,"proc.utility.%u%c",&slot,&extra)==1 &&
+             rr_audio_utility_get(slot,&view) && view.kind==RR_UTILITY_AF_VIEW &&
+             view.rate_auto)
+            continue; /* Observed AF clock is not a fixed-rate constraint. */
          if(target==16000)
             wire->inactive=TRUE;
       }

@@ -1,33 +1,24 @@
 #!/usr/bin/env python3
-"""Opt-in AF Auto PCM packet-clock source contract (no build required)."""
+"""AF and native Auto clock contracts; no build required."""
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 code = (root / "rrclient/audio.blocks.c").read_text()
-
-# Auto must use the stream packet clock, not a separate stream registry
-# lookup that may describe a compatibility copy (e.g. local.sdr.A).
-start = code.index("static unsigned util_feed_af(")
-end = code.index("unsigned rr_audio_utility_feed_format_collect(", start)
-feed = code[start:end]
+audio = (root / "rrclient/audio.c").read_text()
+feed = code[code.index("static unsigned util_feed_af("):
+            code.index("unsigned rr_audio_utility_feed_format_collect(")]
 assert "const gint packet_rate=(gint)format->sample_rate_hz;" in feed
+assert "g_atomic_int_exchange(&u->af_auto_packet_rate[lane], packet_rate)" in feed
+assert "af_auto_last_high_sec" not in code
 assert "audio_modem_capture_source_rate(source)" not in feed
-assert "g_atomic_int_get(&u->af_auto_packet_rate[lane])" in feed
-assert "now_sec-last<=3" in feed
-assert "g_atomic_int_compare_and_exchange(" in feed
-assert "g_atomic_int_get(&u->af_auto_packet_rate[lane])==packet_rate" in feed
-assert "if(eligible)" in feed
-# A saved AUTO string must be handled explicitly, rather than relying on
-# strtod("auto") incidentally evaluating to zero.
-assert "kind[0]==RR_UTILITY_AF_VIEW" in code
-# Switching fixed/AUTO and replacing the source reset the selected clock.
-assert "if(automatic)util_save(slot,\"rate\",\"auto\")" in code
-assert "if (feed_left)" in feed
-assert "if (feed_right)" in feed
-assert 'Log(LOG_INFO,"audio.graph.rate"' in feed
-
-# Rebinding a wire or switching between fixed/auto invalidates the chosen
-# clock so a newly connected input never inherits the preceding one.
-assert code.count("g_atomic_int_set(&u->af_auto_packet_rate[lane],0);") >= 2
+assert "if (feed_left)" in feed and "if (feed_right)" in feed
 assert "rr_af_spectrum_push_rate(id, pcm, frames, rate, 1);" in code
-print("AF Auto PCM packet clock source contract: PASS")
+assert "kind[0]==RR_UTILITY_AF_VIEW" in code
+assert 'if(automatic)util_save(slot,"rate","auto")' in code
+assert "out->rate_hz = left > 0" in code
+assert "static void util_auto_reconcile(void)" in code
+assert "util_auto_reconcile();" in code
+assert "g_atomic_int_set(&u->auto_input_packet_rate, (gint)format->sample_rate_hz)" in code
+assert "selected!=i+1" in code
+assert "view.kind==RR_UTILITY_AF_VIEW" in audio
+print("AF and native Auto clock contracts: PASS")

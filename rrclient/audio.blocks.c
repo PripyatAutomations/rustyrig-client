@@ -72,7 +72,9 @@ typedef struct {
     * stream registry can describe a compatibility copy rather than the
     * native producer, so it must not be an exclusion filter. Atomics keep
     * these hints safe across independent producer dispatch threads. */
-   gint af_auto_packet_rate[2], af_auto_last_high_sec[2];
+   gint af_auto_packet_rate[2];
+   gint auto_input_packet_rate;
+   gint64 auto_retry_at;
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
 static rr_event_token_t utility_token;
@@ -391,7 +393,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       PROP("recorder_dropped", "Dropped frames", "", st.dropped, 0, G_MAXDOUBLE, 1, false, false);
       return out ? MIN(count, capacity) : count;
    }
-   PROP("rate_hz", "PCM sample rate (0=Auto)", "Hz", info.kind==RR_UTILITY_AF_VIEW && info.rate_auto?0:info.rate_hz, info.kind==RR_UTILITY_AF_VIEW?0:16000, 48000, 1,
+   PROP("rate_hz", "PCM sample rate (0=Auto)", "Hz", info.rate_auto?0:info.rate_hz, (info.kind==RR_UTILITY_AF_VIEW || strchr("MTEPJFGSLVCYlbhZ",info.kind))?0:16000, 48000, 1,
         info.kind==RR_UTILITY_AF_VIEW ||
         rr_audio_utility_testgen(info.kind) || info.kind=='N' ||
         info.kind=='Z' || strchr("MTEPJ",info.kind) ||
@@ -1679,14 +1681,10 @@ void rr_audio_utility_source_format_changed(const char *source,
                          format->sample_rate_hz : 0;
          if (u->info.rate_auto &&
              (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='Z') &&
-             input==0 && rate && rate!=u->info.rate_hz) {
-            /* Queue onto core, outside the stream-registration epoch.
-             * Never retune the module from an arbitrary SDR PCM thread. */
-            rr_audio_utility_request_t change={
-               .action='P',.slot=i+1,.value=0.f
-            };
-            g_strlcpy(change.property,"rate_hz",sizeof(change.property));
-            rr_audio_utility_request(&change);
+             input==0) {
+            g_atomic_int_set(&u->auto_input_packet_rate, (gint)rate);
+            /* Core reconciliation retries safely outside this source epoch.
+             * No synchronous retune from a producer or module barrier. */
          } else if (!util_input_src_stage(u, input, rate))
             Log(LOG_WARN, "audio.graph.rate",
                 "Cannot prepare native PCM rate boundary for utility %u input %u: %u -> %u Hz; retaining prior state",
@@ -2029,6 +2027,12 @@ static void utility_confirmed_emit(const rr_audio_utility_request_t *r) {
       .payload = r, .length = sizeof(*r)});
 }
 static guint64 utility_graph_edit_revision;
+static float util_control(utility_t *u);
+static unsigned util_auto_input_rate(utility_t *u) {
+   if (!u->info.source_a[0]) return 0;
+   const gint observed = g_atomic_int_get(&u->auto_input_packet_rate);
+   return observed > 0 ? (unsigned)observed : recorder_source_rate(u->info.source_a);
+}
 /* Changing a live native Beep Buster clock is a transactional graph edit:
  * keep its ID, saved wires, controls and stream route. Quiesce producer PCM
  * before replacing its output format and module generation/instance. */
@@ -2039,7 +2043,7 @@ static bool util_native_rate_set(unsigned slot,float requested) {
    if(!u->info.active || !strchr("FGSLVCYlbh",u->info.kind))return false;
    const bool automatic=requested==0.f;
    unsigned rate=automatic ?
-      recorder_source_rate(u->info.source_a) : (unsigned)requested;
+      util_auto_input_rate(u) : (unsigned)requested;
    if(automatic && !rate)
       rate=u->info.rate_hz; /* Offline Auto retains last configured clock. */
    if(rate!=16000 && rate!=44100 && rate!=48000)return false;
@@ -2206,7 +2210,7 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
    if (!u->info.active || u->info.kind!='Z')
       return false;
    const bool automatic=requested==0.f;
-   unsigned rate=automatic ? recorder_source_rate(u->info.source_a) :
+   unsigned rate=automatic ? util_auto_input_rate(u) :
                              (unsigned)requested;
    if (automatic && !rate) rate=u->info.rate_hz;
    if ((rate!=16000 && rate!=44100 && rate!=48000) ||
@@ -2299,10 +2303,16 @@ static bool util_output_switch_rate_set(unsigned slot,float requested) {
 static unsigned util_mixer_auto_rate(const utility_t *u) {
    unsigned rate=0;
    if (!u) return 0;
+   const unsigned selected = u->info.kind=='J' ?
+      (unsigned)constrain(roundf(util_control((utility_t *)u)),0.f,RR_AUDIO_SWITCH_INPUT_MAX) : 0;
    for (unsigned i=0;i<RR_AUDIO_MIX_INPUT_MAX;i++) {
-      if (!u->mix_masks[i] || !u->mix_sources[i][0])
+      if (!u->mix_masks[i] || !u->mix_sources[i][0] ||
+          (u->info.kind=='J' && selected!=i+1) ||
+          ((u->info.kind=='E' || u->info.kind=='P') &&
+           (u->info.auto_follow ? strcmp(u->info.selected_source,u->mix_sources[i])!=0 :
+                                  !u->mix_checked[i])))
          continue;
-      const unsigned offered=audio_modem_capture_source_rate(u->mix_sources[i]);
+      const unsigned offered=recorder_source_rate(u->mix_sources[i]);
       if (offered==16000 || offered==44100 || offered==48000)
          rate=MAX(rate,offered);
    }
@@ -2876,7 +2886,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                                      offered == 16000 ? RR_AG_RATE_16K : 0;
          if (rr_audio_utility_native_rate_mask(r->kind) & offered_mask)
             rate = offered;
-      } else if (strchr("FGSLVCWDMTREPYlbh123456ZJN", r->kind) &&
+      } else if ((r->kind == RR_UTILITY_AF_VIEW || strchr("FGSLVCWDMTREPYlbh123456ZJN", r->kind)) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -3316,7 +3326,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if(u->info.kind==RR_UTILITY_AF_VIEW && strcmp(dest,r->source)) {
          const guint lane=r->action=='J'?1u:0u;
          g_atomic_int_set(&u->af_auto_packet_rate[lane],0);
-         g_atomic_int_set(&u->af_auto_last_high_sec[lane],0);
+      }
+      if (r->action == 'I' && strcmp(dest, r->source)) {
+         g_atomic_int_set(&u->auto_input_packet_rate, 0);
+         u->auto_retry_at = 0;
       }
       g_strlcpy(dest, r->source, 64);
       if (r->action == 'J') {
@@ -3455,7 +3468,6 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             u->info.rate_hz=fixed;
             for(unsigned lane=0;lane<2;lane++) {
                g_atomic_int_set(&u->af_auto_packet_rate[lane],0);
-               g_atomic_int_set(&u->af_auto_last_high_sec[lane],0);
             }
             if(automatic)util_save(slot,"rate","auto");
             else util_save_num(slot,"rate",(float)fixed);
@@ -3822,6 +3834,11 @@ bool rr_audio_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    utility_t *u = &utilities[slot - 1];
    *out = u->info;
    out->mixer_running = u->mixer_running;
+   if (out->kind == RR_UTILITY_AF_VIEW && out->rate_auto) {
+      const gint left = g_atomic_int_get(&u->af_auto_packet_rate[0]);
+      const gint right = g_atomic_int_get(&u->af_auto_packet_rate[1]);
+      out->rate_hz = left > 0 ? (unsigned)left : right > 0 ? (unsigned)right : 0;
+   }
    if ((out->kind == 'J' || out->kind == 'Z') && out->control[0]) {
       /* Show the effective CV-selected route in GTK/TUI, not the saved
        * manual fallback. An unavailable wired CV always selects Off. */
@@ -4333,14 +4350,9 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
        (format->channels != 1 && format->channels != 2))
       return 0;
    unsigned count = 0;
-   /* Sources can publish a high-rate native stream plus a 16-kHz
-    * compatibility copy. Stream registry metadata is not always the
-    * actual packet clock (notably local SDR switch outlets). Select the
-    * highest observed clock while it is live, and fall back to a lower
-    * clock after a brief high-rate silence. Do not alternate FFT history
-    * between simultaneous rates. */
+   /* The bound input's packet clock is authoritative. Do not prefer an
+    * earlier high-rate session or wait for a timeout to accept a new rate. */
    const gint packet_rate=(gint)format->sample_rate_hz;
-   const gint now_sec=(gint)(g_get_monotonic_time()/G_USEC_PER_SEC);
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       utility_t *u = &utilities[slot - 1];
       if (!u->info.active || u->info.kind != RR_UTILITY_AF_VIEW)
@@ -4350,43 +4362,14 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       if (!left && !right) continue;
       gboolean feed_left=left,feed_right=right;
       if (u->info.rate_auto) {
-         /* Each stereo pin can follow its own source clock. A larger
-          * observed clock wins while fresh; after its packets stop the
-          * viewer can recover from a lower-rate-only connection. */
-         for(unsigned lane=0;lane<2;lane++) {
-            if(!(lane ? right : left))continue;
-            /* PCM producers enter this function under the shared source
-             * epoch; separate producer threads cannot interleave here.
-             * Retain atomic selection alongside owner-side reset events;
-             * only selected-rate packets reach FFT. */
-            gboolean eligible=FALSE;
-            for(unsigned attempt=0;attempt<4;attempt++) {
-               const gint selected=g_atomic_int_get(&u->af_auto_packet_rate[lane]);
-               const gint last=g_atomic_int_get(&u->af_auto_last_high_sec[lane]);
-               if(selected==packet_rate) {
-                  eligible=TRUE;
-                  break;
-               }
-               if(selected && packet_rate<selected && now_sec-last<=3)
-                  break;
-               if(g_atomic_int_compare_and_exchange(
-                     &u->af_auto_packet_rate[lane],selected,packet_rate)) {
-                  eligible=TRUE;
-                  Log(LOG_INFO,"audio.graph.rate",
-                      "AF Waterfall %u %s Auto selected %u Hz PCM from %s (previous %u Hz)",
-                      slot,lane?"R":"L",(unsigned)packet_rate,source,
-                      (unsigned)MAX(selected,0));
-                  break;
-               }
-            }
-            eligible=eligible &&
-               g_atomic_int_get(&u->af_auto_packet_rate[lane])==packet_rate;
-            if(lane)feed_right=eligible;
-            else feed_left=eligible;
-            if(eligible)
-               g_atomic_int_set(&u->af_auto_last_high_sec[lane],now_sec);
+         for (unsigned lane=0; lane<2; lane++) {
+            if (!(lane ? right : left)) continue;
+            const gint previous = g_atomic_int_exchange(&u->af_auto_packet_rate[lane], packet_rate);
+            if (previous != packet_rate)
+               Log(LOG_INFO,"audio.graph.rate",
+                   "AF Waterfall %u %s Auto: %d -> %d Hz (%s)",
+                   slot,lane?"R":"L",previous,packet_rate,source);
          }
-         if(!feed_left && !feed_right)continue;
       } else if (format->sample_rate_hz!=u->info.rate_hz)
          continue; /* Fixed-rate AF view must not imply upstream SRC. */
       char id[64];
@@ -4495,6 +4478,9 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          char id[64];
          util_id(slot, id, sizeof(id));
          const unsigned input = primary ? 0 : 1;
+         if (primary && u->info.rate_auto &&
+             (strchr("FGSLVCYlbh",u->info.kind) || u->info.kind=='Z'))
+            g_atomic_int_set(&u->auto_input_packet_rate, (gint)format->sample_rate_hz);
          /* At zero reduction Beep Buster is a transparent graph path at
           * the currently negotiated native LQ/HQ clock. Keep the original
           * samples and frame count; never add an invisible SRC or funnel
@@ -4597,6 +4583,33 @@ unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t fr
    const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
    return rr_audio_utility_feed_format(source, pcm, frames, &format);
 }
+/* One bounded core-side retune per scan. Retry after a busy TX/module
+ * barrier or late registration; a producer never allocates DSP state.
+ * Round-robin traversal prevents one failing block starving its peers. */
+static void util_auto_reconcile(void) {
+   static gint64 next_scan;
+   static unsigned cursor;
+   const gint64 now = g_get_monotonic_time();
+   if (now < next_scan || pb_tx_ongoing()) return;
+   next_scan = now + 250000;
+   for (unsigned n=0; n<RR_AUDIO_UTILITY_MAX; n++) {
+      const unsigned i = cursor++ % RR_AUDIO_UTILITY_MAX;
+      utility_t *u=&utilities[i];
+      if (!u->info.active || !u->info.rate_auto || now < u->auto_retry_at)
+         continue;
+      const bool mixer=u->mixer && strchr("MTEPJ",u->info.kind);
+      const bool native=strchr("FGSLVCYlbhZ",u->info.kind)!=NULL;
+      if (!mixer && !native) continue;
+      const unsigned wanted=mixer ? util_mixer_auto_rate(u) : util_auto_input_rate(u);
+      if ((wanted!=16000 && wanted!=44100 && wanted!=48000) || wanted==u->info.rate_hz)
+         continue;
+      u->auto_retry_at=now+G_USEC_PER_SEC;
+      if (mixer) (void)util_mixer_rate_set(i+1,0.f);
+      else if (u->info.kind=='Z') (void)util_output_switch_rate_set(i+1,0.f);
+      else (void)util_native_rate_set(i+1,0.f);
+      break;
+   }
+}
 static gboolean noise_tick(gpointer unused) {
    (void)unused;
    if (!audio_enabled) {
@@ -4611,6 +4624,7 @@ static gboolean noise_tick(gpointer unused) {
       return G_SOURCE_CONTINUE;
    }
    util_listener_autofollow();
+   util_auto_reconcile();
    for (unsigned s = 1; s <= RR_AUDIO_UTILITY_MAX; s++) {
       utility_t *u = &utilities[s - 1];
       if (!u->info.active) {
