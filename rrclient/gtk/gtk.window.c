@@ -2822,6 +2822,10 @@ bool gui_init(void) {
    g_signal_connect(panels_button, "clicked", G_CALLBACK(main_panels_popup), NULL);
    /* Fixed window controls, from left to right: minimize the main window, browse/manage panels, and quit. Keep all three outside the
     * clipped/scrollable toolbar so the X stays reachable. */
+   /* Keep Debug with the fixed right-hand status/indicator controls, ahead
+    * of the GL/status cluster rather than at the scrollable toolbar edge. */
+   gtk_box_pack_start(GTK_BOX(toolbar_right),rr_debug_menu_with_gl(),
+                      FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(toolbar_right), minimize, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar_right), panels_button, FALSE, FALSE, 0);
    /* Keep fullscreen and Quit outside the scrolling toolbar viewport.
@@ -2838,7 +2842,7 @@ bool gui_init(void) {
    gtk_box_pack_end(GTK_BOX(toolbar_right), quit_button, FALSE, FALSE, 0);
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
-   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), rr_debug_menu_with_gl(), FALSE, FALSE, 0);
+
 
    // Shared serial console page, with top-aligned endpoint subtabs.
    extern GtkWidget *init_terminal_tab(void);
