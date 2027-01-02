@@ -314,6 +314,14 @@ typedef struct {
    char status[192];
 } rr_audio_devices_result_t;
 void audio_request_devices_apply(void);
+/* Explicit operator re-enable of a failed microphone graph source.
+ * This creates a new capture worker; never changes PTT or graph wiring. */
+#define RRCLIENT_AUDIO_CAPTURE_ENABLE "client.audio.capture.enable"
+typedef struct {
+   char source[64];
+} rr_audio_capture_enable_request_t;
+void audio_request_capture_enable(const char *source);
+
 #define RRCLIENT_AUDIO_CONTROL_REQUEST "client.audio.control.request"
 typedef enum {
    RR_AUDIO_CONTROL_MASTER = 1,
