@@ -60,13 +60,22 @@ for scale in $scales; do
             --output "$work/$name" "$url"
         [ -s "$work/$name" ] || exit 1
     done
+    if [ ! -s "$work/ne_10m_time_zones.zip" ]; then
+        echo "Fetching Natural Earth time-zone boundaries"
+        curl --fail --location --silent --show-error --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 26214400 \
+            --proto '=https' --proto-redir '=https' \
+            --output "$work/ne_10m_time_zones.zip" \
+            https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_time_zones.zip
+    fi
     echo "Building shared ${scale}m SpatiaLite map"
     python3 /usr/lib/rustyrig/mapdata-import --scale "$scale" \
         --output "$work/${scale}m.sqlite3" \
         --land "$work/ne_${scale}m_land.zip" \
         --countries "$work/ne_${scale}m_admin_0_countries.zip" \
         --places "$work/ne_${scale}m_populated_places.zip" \
-        --admin1 "$work/ne_${scale}m_admin_1_states_provinces.zip"
+        --admin1 "$work/ne_${scale}m_admin_1_states_provinces.zip" \
+        --timezones "$work/ne_10m_time_zones.zip"
     tmp=$(mktemp "$dest/.${scale}m.sqlite3.XXXXXX")
     chmod 0644 "$tmp"
     cat "$work/${scale}m.sqlite3" > "$tmp"

@@ -66,7 +66,7 @@ enum { MAP_LAND110, MAP_LAND50, MAP_GRID, MAP_AURORA, MAP_APRS_TRAILS,
        MAP_IONO_MUF_MARKERS, MAP_IONO_FOF2_MARKERS,
        MAP_IONO_MUF_COVERAGE, MAP_IONO_FOF2_COVERAGE,
        MAP_IONO_MUF_MODEL, MAP_IONO_FOF2_MODEL,
-       MAP_LAYER_COUNT };
+       MAP_TIMEZONES, MAP_LAYER_COUNT };
 #define MAP_SAT_GROUP_COUNT 4
 static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "110m basemap", "50m detail", "Maidenhead grid", "Aurora (NOAA)",
@@ -85,7 +85,8 @@ static const char *const map_layer_names[MAP_LAYER_COUNT] = {
    "NASA severe storms", "NASA floods", "NASA landslides",
    "Ionosonde MUF3000 observations", "Ionosonde foF2 observations",
    "Ionosonde MUF3000 interpolated coverage", "Ionosonde foF2 interpolated coverage",
-   "KC2G MUF3000 model contours", "KC2G foF2 model contours"
+   "KC2G MUF3000 model contours", "KC2G foF2 model contours",
+   "Time zones (standard UTC offsets)"
 };
 /* All EONET categories use one feed and cache, with separate visibility. */
 static gboolean map_eonet_layer(guint id) {
@@ -135,7 +136,7 @@ static gboolean map_layer_ready(guint id) {
    return id<=MAP_SAVED || id==MAP_GRAYLINE || id==MAP_DRAP || id==MAP_PLACE_LABELS || id==MAP_LOCAL_PATHS ||
           id==MAP_DISTANCE_RINGS || id==MAP_ANTIPODE || id==MAP_WSPR || id==MAP_NWS_ALERTS || id==MAP_METAR_OBS || id==MAP_NEXRAD || id==MAP_GOES_IR || id==MAP_SOLAR_SUBPOINT ||
           id==MAP_ANTISOLAR_POINT || id==MAP_LATITUDE_LINES ||
-          id==MAP_SOLAR_HOUR_LINES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
+          id==MAP_SOLAR_HOUR_LINES || id==MAP_TIMEZONES || id==MAP_GLOBAL_IR || id==MAP_LOCAL_FT_PATHS ||
           id==MAP_USGS_QUAKES || id==MAP_SEA_TEMP_GRADIENT || id==MAP_SEA_TEMP_POINTS || id==MAP_LAND_TEMP || id==MAP_WEATHER_ICONS ||
           id==MAP_METAR_WIND || id==MAP_METAR_TEMP_LABELS ||
           id==MAP_SATELLITES || id==MAP_POTA || id==MAP_PSKREPORTER ||
@@ -232,6 +233,7 @@ typedef struct {
    gboolean dataset_installing;
    char dataset_progress[256];
    sqlite3 *data[2];
+   gboolean timezone_data[2];
    gboolean enabled[2], grid, cq_only, hide_unlocated, aprs_positions, aprs_trails;
    gboolean layer_visible[MAP_LAYER_COUNT];
    gboolean layer_hidden[MAP_LAYER_COUNT];
@@ -5162,6 +5164,115 @@ static void map_solar_hour_lines_draw(MapView *v,cairo_t *cr,int w,int h) {
    }
    cairo_restore(cr);
 }
+/* Natural Earth supplies standard offset polygons, not a live civil
+ * clock/DST service. Prefer the detailed scale at high zoom, but allow
+ * either installed dataset independently of its basemap visibility. */
+static int map_timezone_index(const MapView *v) {
+   const int preferred=v->zoom>=2.?1:0;
+   if(v->data[preferred] && v->timezone_data[preferred])return preferred;
+   if(v->data[1-preferred] && v->timezone_data[1-preferred])return 1-preferred;
+   return -1;
+}
+static void map_timezones_draw(MapView *v,cairo_t *cr,int w,int h) {
+   const int index=map_timezone_index(v);
+   if(index<0)return;
+   char sql[128];
+   g_snprintf(sql,sizeof(sql),"SELECT AsBinary(geometry),zone FROM ne%d_timezones",
+              index?50:110);
+   sqlite3_stmt *q=NULL;
+   if(sqlite3_prepare_v2(v->data[index],sql,-1,&q,NULL)!=SQLITE_OK)return;
+   cairo_save(cr);
+   cairo_set_fill_rule(cr,CAIRO_FILL_RULE_EVEN_ODD);
+   while(sqlite3_step(q)==SQLITE_ROW) {
+      const void *blob=sqlite3_column_blob(q,0);
+      const int size=sqlite3_column_bytes(q,0);
+      const double offset=sqlite3_column_double(q,1);
+      if(!blob || size<=0 || sqlite3_column_type(q,1)==SQLITE_NULL ||
+         !isfinite(offset) || offset< -14. || offset>14.)continue;
+      Reader reader={(const uint8_t *)blob,(size_t)size,0};
+      cairo_new_path(cr);
+      if(!geometry(&reader,cr,v,w,h,0))continue;
+      /* Alternate a subtle cool/warm fill; outlines convey the actual
+       * political and maritime boundary rather than ideal solar bands. */
+      const gboolean warm=((int)floor(offset+14.))%2;
+      cairo_set_source_rgba(cr,warm?.86:.30,warm?.59:.69,warm?.25:.90,.13);
+      cairo_fill_preserve(cr);
+      cairo_set_source_rgba(cr,.08,.11,.16,.70);
+      cairo_set_line_width(cr,2.);
+      cairo_stroke_preserve(cr);
+      cairo_set_source_rgba(cr,.72,.84,.95,.86);
+      cairo_set_line_width(cr,.8);
+      cairo_stroke(cr);
+   }
+   cairo_new_path(cr);
+   cairo_restore(cr);
+   sqlite3_finalize(q);
+}
+/* A screen-space rail keeps labels above the geography rather than
+ * scattered over cities and decoder spots. Prefer whole-hour labels at
+ * world zoom; fractional offsets appear whenever there is room. */
+static void map_timezones_labels_draw(MapView *v,cairo_t *cr,int w,int h) {
+   const int index=map_timezone_index(v);
+   if(index<0 || w<=0 || h<=0)return;
+   sqlite3_stmt *q=NULL;
+   if(sqlite3_prepare_v2(v->data[index],
+      "SELECT zone,lon FROM rr_timezone_labels ORDER BY (zone!=CAST(zone AS INTEGER)),zone",
+      -1,&q,NULL)!=SQLITE_OK)return;
+   const double period=w*v->zoom;
+   const double font=map_label_font(v,10.);
+   double px,north_y;
+   project(v,0.,90.,w,h,&px,&north_y);
+   const double top=MAX(0.,north_y)+2.;
+   const double row_h=font+7.;
+   if(period<=0. || top+2.*row_h>=h) {
+      sqlite3_finalize(q);
+      return;
+   }
+   struct {double left,right;unsigned row;} used[128];
+   unsigned count=0;
+   cairo_save(cr);
+   cairo_set_font_size(cr,font);
+   while(count<G_N_ELEMENTS(used) && sqlite3_step(q)==SQLITE_ROW) {
+      const double offset=sqlite3_column_double(q,0);
+      const double lon=sqlite3_column_double(q,1);
+      if(!isfinite(offset)||offset< -14.||offset>14.||
+         !isfinite(lon)||fabs(lon)>180.)continue;
+      const int minutes=(int)lround(offset*60.);
+      char label[24];
+      if(abs(minutes)%60)
+         g_snprintf(label,sizeof(label),"UTC%c%d:%02d",minutes<0?'-':'+',
+                    abs(minutes)/60,abs(minutes)%60);
+      else
+         g_snprintf(label,sizeof(label),"UTC%+d",minutes/60);
+      double x,y;
+      project(v,lon,0.,w,h,&x,&y);
+      x=w/2.+remainder(x-w/2.,period);
+      cairo_text_extents_t ext;
+      cairo_text_extents(cr,label,&ext);
+      const double left=x-ext.width/2.-4.,right=x+ext.width/2.+4.;
+      if(left<0. || right>w)continue;
+      unsigned row=0;
+      for(;row<2;row++) {
+         gboolean collision=FALSE;
+         for(unsigned j=0;j<count;j++)
+            if(used[j].row==row && left<used[j].right+3. && right+3.>used[j].left) {
+               collision=TRUE;break;
+            }
+         if(!collision)break;
+      }
+      if(row==2)continue;
+      used[count].left=left;used[count].right=right;used[count++].row=row;
+      const double baseline=top+row*row_h+font+2.;
+      cairo_set_source_rgba(cr,.04,.07,.11,.90);
+      cairo_rectangle(cr,left,top+row*row_h,right-left,row_h-1.);
+      cairo_fill(cr);
+      cairo_set_source_rgba(cr,.84,.92,1.,1.);
+      cairo_move_to(cr,x-ext.width/2.-ext.x_bearing,baseline);
+      cairo_show_text(cr,label);
+   }
+   cairo_restore(cr);
+   sqlite3_finalize(q);
+}
 static void map_reference_latitudes_draw(MapView *v,cairo_t *cr,int w,int h) {
    static const struct {double lat;const char *label;} lines[]={
       {0.,"Equator"},{23.436,"Tropic of Cancer"},
@@ -6710,6 +6821,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
    if (v->active_layer == MAP_ANTISOLAR_POINT) map_solar_marker_draw(v,cr,w,h,TRUE);
    if (v->active_layer == MAP_LATITUDE_LINES) map_reference_latitudes_draw(v,cr,w,h);
    if (v->active_layer == MAP_SOLAR_HOUR_LINES) map_solar_hour_lines_draw(v,cr,w,h);
+   if (v->active_layer == MAP_TIMEZONES) map_timezones_draw(v,cr,w,h);
    if (v->active_layer == MAP_GRAYLINE) map_grayline_draw(v, cr, w, h);
    /* Active-source paths and rings use the common SDR/rig overlay. */
    if (v->active_layer == MAP_ANTIPODE) map_antipode_draw(v, cr, w, h);
@@ -8758,6 +8870,7 @@ static gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
             cairo_restore(cr);
          }
       }
+      if(id==MAP_TIMEZONES)map_timezones_labels_draw(v,cr,w,h);
       cairo_pop_group_to_source(cr);
       cairo_paint_with_alpha(cr, v->layer_opacity[id] / 100.);
    }
@@ -10634,11 +10747,26 @@ static gboolean open_dataset_file(MapView *v, unsigned i, const char *path) {
       }
       sqlite3_finalize(q);
    }
+   /* Optional extension: older basemaps remain valid. */
+   char tz_sql[192];
+   g_snprintf(tz_sql,sizeof(tz_sql),
+      "SELECT AsBinary(geometry),zone FROM ne%u_timezones WHERE zone IS NOT NULL LIMIT 1",
+      i?50u:110u);
+   sqlite3_stmt *tz=NULL;
+   gboolean tz_ok=sqlite3_prepare_v2(db,tz_sql,-1,&tz,NULL)==SQLITE_OK &&
+      sqlite3_step(tz)==SQLITE_ROW && sqlite3_column_bytes(tz,0)>0;
+   sqlite3_finalize(tz);
+   tz=NULL;
+   v->timezone_data[i]=tz_ok &&
+      sqlite3_prepare_v2(db,"SELECT zone,lon FROM rr_timezone_labels LIMIT 1",-1,&tz,NULL)==SQLITE_OK &&
+      sqlite3_step(tz)==SQLITE_ROW;
+   sqlite3_finalize(tz);
    v->data[i] = db;
    v->dataset_issue[i][0] = 0;
    return TRUE;
 }
 static void open_dataset(MapView *v, unsigned i) {
+   v->timezone_data[i]=FALSE;
    v->dataset_issue[i][0] = 0;
    if (v->data[i]) {
       sqlite3_close(v->data[i]);
@@ -10692,6 +10820,7 @@ static void map_dataset_status_refresh(MapView *v) {
    gtk_widget_show_all(v->dataset_notice);
    g_free(message);
 }
+static void map_layers_rebuild(MapView *v);
 static void map_dataset_recheck(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
@@ -10705,6 +10834,7 @@ static void map_dataset_recheck(GtkButton *button, gpointer unused) {
       open_dataset(v, i);
    }
    map_dataset_status_refresh(v);
+   map_layers_rebuild(v);
    if (v->canvas) {
       gtk_widget_queue_draw(v->canvas);
    }
@@ -10734,6 +10864,7 @@ static void map_dataset_install_complete(GObject *object, GAsyncResult *result, 
          g_strlcpy(v->dataset_progress, "Download finished, but some map layers failed validation. Check the client log.", sizeof(v->dataset_progress));
       }
       map_dataset_status_refresh(v);
+      map_layers_rebuild(v);
       if (v->canvas) {
          gtk_widget_queue_draw(v->canvas);
       }
@@ -10899,7 +11030,7 @@ static void map_layers_load(MapView *v) {
       v->layer_order[i]=i;
       v->layer_visible[i]=i!=MAP_AURORA && i!=MAP_SOLAR_SUBPOINT &&
           i!=MAP_ANTISOLAR_POINT && i!=MAP_LATITUDE_LINES &&
-          i!=MAP_SOLAR_HOUR_LINES &&
+          i!=MAP_SOLAR_HOUR_LINES && i!=MAP_TIMEZONES &&
           i!=MAP_NEXRAD && i!=MAP_GOES_IR && i!=MAP_GLOBAL_IR && i!=MAP_USGS_QUAKES &&
          !map_eonet_layer(i) &&
          i!=MAP_SEA_TEMP_GRADIENT && i!=MAP_SEA_TEMP_POINTS &&
@@ -10924,6 +11055,7 @@ static void map_layers_load(MapView *v) {
    v->layer_opacity[MAP_ANTISOLAR_POINT]=90;
    v->layer_opacity[MAP_LATITUDE_LINES]=65;
    v->layer_opacity[MAP_SOLAR_HOUR_LINES]=55;
+   v->layer_opacity[MAP_TIMEZONES]=80;
    v->layer_opacity[MAP_LOCAL_PATHS]=75;
    v->layer_opacity[MAP_WSPR]=85;
    v->layer_opacity[MAP_LOCAL_FT_PATHS]=85;
@@ -11106,6 +11238,7 @@ static void map_layer_visible_changed(GtkToggleButton *button,gpointer user) {
    if(id>=MAP_LAYER_COUNT)return;
    gboolean previous=map_view.layer_visible[id];
    const gboolean allow=map_layer_ready(id) && map_layer_has_key(id) &&
+      (id!=MAP_TIMEZONES || map_timezone_index(&map_view)>=0) &&
       (id!=MAP_WUNDERGROUND || map_wu_has_station());
    map_view.layer_visible[id]=allow && gtk_toggle_button_get_active(button);
    if(!allow && gtk_toggle_button_get_active(button))
@@ -12112,10 +12245,13 @@ static void map_layers_rebuild(MapView *v) {
       GtkWidget *header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,3);
       const char *required=map_layer_api_credential(id);
       const gboolean has_key=map_layer_has_key(id);
-      const gboolean can_enable=map_layer_ready(id) &&
+      const gboolean missing_timezone=id==MAP_TIMEZONES && map_timezone_index(v)<0;
+      const gboolean can_enable=map_layer_ready(id) && !missing_timezone &&
          (!required || has_key) &&
          (id!=MAP_WUNDERGROUND || map_wu_has_station());
-      gchar *checkbox_label=required && !has_key?
+      gchar *checkbox_label=missing_timezone?
+         g_strdup_printf("%s — Update map data",map_layer_names[id]):
+         required && !has_key?
          g_strdup_printf("%s — API Key Reqd",map_layer_names[id]):
          id==MAP_WUNDERGROUND && !map_wu_has_station()?
          g_strdup_printf("%s — Station ID Required",map_layer_names[id]):
@@ -12132,11 +12268,15 @@ static void map_layers_rebuild(MapView *v) {
       }
       gtk_widget_set_hexpand(check,TRUE);
       gtk_widget_set_halign(check,GTK_ALIGN_FILL);
-      if(!can_enable)v->layer_visible[id]=FALSE;
+      if(!can_enable && !missing_timezone)v->layer_visible[id]=FALSE;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),
          can_enable && v->layer_visible[id]);
       gtk_widget_set_sensitive(check,can_enable && !v->layer_hidden[id]);
-      if(!has_key && required)gtk_widget_set_tooltip_text(check,
+      if(missing_timezone)gtk_widget_set_tooltip_text(check,
+         "Install/repair offline maps to add Natural Earth time-zone boundaries.");
+      else if(id==MAP_TIMEZONES)gtk_widget_set_tooltip_text(check,
+         "Standard UTC offsets from offline Natural Earth data; daylight saving is not applied.");
+      else if(!has_key && required)gtk_widget_set_tooltip_text(check,
          "API Key Reqd — configure this provider in API Keys.");
       else if(id==MAP_WUNDERGROUND && !map_wu_has_station())
          gtk_widget_set_tooltip_text(check,
@@ -12151,6 +12291,11 @@ static void map_layers_rebuild(MapView *v) {
          G_CALLBACK(map_layer_visible_changed),GUINT_TO_POINTER(id));
       gtk_box_pack_start(GTK_BOX(header),check,TRUE,TRUE,0);
 
+      if(missing_timezone) {
+         GtkWidget *repair=gtk_button_new_with_label("Update maps…");
+         g_signal_connect(repair,"clicked",G_CALLBACK(map_dataset_install_clicked),NULL);
+         gtk_box_pack_start(GTK_BOX(header),repair,FALSE,FALSE,2);
+      }
       if(required) {
          GtkWidget *keys=gtk_button_new_with_label("API Keys…");
          gtk_widget_set_tooltip_text(keys,
