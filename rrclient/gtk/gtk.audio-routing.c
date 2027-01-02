@@ -2816,9 +2816,10 @@ static void routing_page_background_draw(cairo_t *cr) {
    g_free(key);
 }
 static void routing_logic_history_capture(void);
+static void routing_send_selection_to_page(GPtrArray *ids, uint32_t destination);
 static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
                                        uint32_t target, gboolean delete_confirmed,
-                                       gboolean delete_blocks);
+                                       gboolean delete_blocks, GPtrArray *move_ids);
 static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
    (void)item;
    (void)user;
@@ -2844,7 +2845,7 @@ static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
    }
    if (delete_page) {
       routing_logic_page_edit_for(NULL, GINT_TO_POINTER(2),
-                                  delete_page, TRUE, delete_blocks);
+                                  delete_page, TRUE, delete_blocks, NULL);
       return;
    }
    gboolean changed = FALSE;
@@ -2863,7 +2864,7 @@ static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
 }
 static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
                                        uint32_t target, gboolean delete_confirmed,
-                                       gboolean delete_blocks) {
+                                       gboolean delete_blocks, GPtrArray *move_ids) {
    const gboolean create = GPOINTER_TO_INT(user) == 1;
    const gboolean delete_direct = GPOINTER_TO_INT(user) == 2;
    const gint index = routing_logic_pages_combo ?
@@ -2889,7 +2890,7 @@ static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
    rr_audio_page_type_t new_type=RR_AUDIO_PAGE_ROUTING;
    const gboolean accepted = create ?
       rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
-         new_description,sizeof(new_description),&new_type) :
+         new_description,sizeof(new_description),&new_type,move_ids != NULL) :
       delete_direct ? (delete_confirmed ?
          (result.delete_requested = TRUE, result.delete_blocks = delete_blocks, TRUE) :
          rrui_gtk_patch_page_delete_dialog(owner,&result)) :
@@ -2975,6 +2976,8 @@ static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
          }
       }
       if (ok) {
+         if (create && move_ids)
+            routing_send_selection_to_page(move_ids, id);
          routing_logic_history_capture();
          routing_page_view_save(rr_logic_canvas_get_page());
          /* Keep deleted-page background and annotation data in persistent
@@ -3002,7 +3005,7 @@ static void routing_logic_page_edit_for(GtkButton *button, gpointer user,
    rrui_gtk_patch_page_edit_result_clear(&result);
 }
 static void routing_logic_page_edit(GtkButton *button, gpointer user) {
-   routing_logic_page_edit_for(button, user, 0, FALSE, FALSE);
+   routing_logic_page_edit_for(button, user, 0, FALSE, FALSE, NULL);
 }
 static void routing_snap_checkbox_toggled(GtkToggleButton *button, gpointer unused);
 static void routing_visibility_checkbox_toggled(GtkToggleButton *toggle, gpointer kind);
@@ -16969,10 +16972,7 @@ static void routing_context_delete(GtkMenuItem *item, gpointer unused) {
  * a move that would leave a cross-page cable; the user can disconnect and
  * reconnect through an explicit trunk instead. */
 static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link);
-static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
-   (void)unused;
-   uint32_t destination = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "rrui-page"));
-   GPtrArray *ids = g_object_get_data(G_OBJECT(item), "rrui-page-selection");
+static void routing_send_selection_to_page(GPtrArray *ids, uint32_t destination) {
    if (!destination || !ids || !ids->len) {
       return;
    }
@@ -17158,6 +17158,21 @@ static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
    }
    g_hash_table_destroy(moving);
 }
+static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   routing_send_selection_to_page(
+      g_object_get_data(G_OBJECT(item), "rrui-page-selection"),
+      GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "rrui-page")));
+}
+static void routing_send_to_new_page(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   GPtrArray *ids = g_object_get_data(G_OBJECT(item), "rrui-page-selection");
+   if (!ids || !ids->len) return;
+   /* The menu may be destroyed by the modal dialog's nested main loop. */
+   g_ptr_array_ref(ids);
+   routing_logic_page_edit_for(NULL, GINT_TO_POINTER(1), 0, FALSE, FALSE, ids);
+   g_ptr_array_unref(ids);
+}
 static void routing_send_to_page_menu(GtkWidget *menu, const char *target) {
    GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
    gboolean selection = graph_selection && g_hash_table_size(graph_selection) > 0;
@@ -17185,9 +17200,19 @@ static void routing_send_to_page_menu(GtkWidget *menu, const char *target) {
          .description=details[i].description
       };
    }
-   rrui_gtk_patch_send_to_page_menu(menu,pages,used,
+   GtkWidget *head = rrui_gtk_patch_send_to_page_menu(menu,pages,used,
       rr_logic_canvas_get_page(),NULL,ids,
       G_CALLBACK(routing_send_to_page),NULL);
+   if (head && ids->len) {
+      GtkWidget *sub = gtk_menu_item_get_submenu(GTK_MENU_ITEM(head));
+      gtk_menu_shell_append(GTK_MENU_SHELL(sub), gtk_separator_menu_item_new());
+      GtkWidget *entry = gtk_menu_item_new_with_label("New Page...");
+      g_object_set_data_full(G_OBJECT(entry), "rrui-page-selection",
+         g_ptr_array_ref(ids), (GDestroyNotify)g_ptr_array_unref);
+      g_signal_connect(entry, "activate", G_CALLBACK(routing_send_to_new_page), NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(sub), entry);
+      gtk_widget_set_sensitive(head, TRUE);
+   }
    g_free(pages);
    g_free(details);
    g_ptr_array_unref(ids);

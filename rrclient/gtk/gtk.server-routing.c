@@ -3201,9 +3201,10 @@ static void audio_page_background_draw(GtkWidget *canvas, cairo_t *cr) {
    g_free(saved);
    g_free(key);
 }
+static gboolean audio_page_move_group_ids(const char *id, unsigned page, GPtrArray *ids);
 static void audio_page_edit_for(GtkButton *button, gpointer user,
                                 unsigned target, gboolean delete_confirmed,
-                                gboolean delete_blocks);
+                                gboolean delete_blocks, GPtrArray *move_ids);
 static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    (void)item;
    (void)user;
@@ -3242,7 +3243,7 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
       return;
    }
    if (delete_page) {
-      audio_page_edit_for(NULL, GINT_TO_POINTER(2), delete_page, TRUE, delete_blocks);
+      audio_page_edit_for(NULL, GINT_TO_POINTER(2), delete_page, TRUE, delete_blocks, NULL);
       return;
    }
    gboolean changed = FALSE;
@@ -3263,7 +3264,7 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
 }
 static void audio_page_edit_for(GtkButton *button, gpointer user,
                                 unsigned target, gboolean delete_confirmed,
-                                gboolean delete_blocks) {
+                                gboolean delete_blocks, GPtrArray *move_ids) {
    const gboolean create = GPOINTER_TO_INT(user) == 1;
    const gboolean delete_direct = GPOINTER_TO_INT(user) == 2;
    if (delete_direct && (delete_confirmed ? target : audio_active_page) == 1) return;
@@ -3271,7 +3272,10 @@ static void audio_page_edit_for(GtkButton *button, gpointer user,
       return;
    }
    if (!audio_editable || *audio_pending_kind) {
-      audio_page_action_queue(create ? AUDIO_PAGE_CREATE : delete_direct ? AUDIO_PAGE_DELETE : AUDIO_PAGE_EDIT);
+      if (move_ids)
+         audio_status_set("Wait for the server graph edit lease and pending Apply, then retry Send to Page.");
+      else
+         audio_page_action_queue(create ? AUDIO_PAGE_CREATE : delete_direct ? AUDIO_PAGE_DELETE : AUDIO_PAGE_EDIT);
       return;
    }
    graph_editor_state_t *editor_owner = graph_editor_active;
@@ -3289,7 +3293,7 @@ static void audio_page_edit_for(GtkButton *button, gpointer user,
    rr_audio_page_type_t new_type=RR_AUDIO_PAGE_ROUTING;
    const gboolean accepted = create ?
       rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
-         new_description,sizeof(new_description),&new_type) :
+         new_description,sizeof(new_description),&new_type,move_ids != NULL) :
       delete_direct ? (delete_confirmed ?
          (result.delete_requested = TRUE, result.delete_blocks = delete_blocks, TRUE) :
          rrui_gtk_patch_page_delete_dialog(owner,&result)) :
@@ -3341,16 +3345,21 @@ static void audio_page_edit_for(GtkButton *button, gpointer user,
             rrclient_database_setting_set(key,result.background);
             g_free(key);
          }
+         /* Apply the existing selected-group move before navigation clears
+          * the source selection. A failed move leaves the new page empty. */
+         const gboolean moved = !move_ids ||
+            audio_page_move_group_ids(g_ptr_array_index(move_ids, 0), id, move_ids);
          server_marks_save();
          audio_page_fill(deleting ? 1 : id);
          server_marks_reload();
          memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
          audio_dirty = TRUE;
          audio_size_canvas();
-         if (audio_status)
+         if (audio_status && moved)
             audio_status_set(
                deleting ? "Page deleted; automatic Apply pending. Undo available."
-                        : "Server page staged; APPLY to persist.");
+                        : move_ids ? "Selection moved to new page; APPLY to persist."
+                                   : "Server page staged; APPLY to persist.");
       } else if (audio_status) {
          audio_status_set(
             deleting ? "Page not empty or contains protected rig/worker or cross-page trunk blocks. Move or remove them first."
@@ -3360,7 +3369,7 @@ static void audio_page_edit_for(GtkButton *button, gpointer user,
    rrui_gtk_patch_page_edit_result_clear(&result);
 }
 static void audio_page_edit(GtkButton *button, gpointer user) {
-   audio_page_edit_for(button, user, 0, FALSE, FALSE);
+   audio_page_edit_for(button, user, 0, FALSE, FALSE, NULL);
 }
 
 static const rr_audio_route_rig_t *audio_override(const char *uuid) {
@@ -7726,7 +7735,7 @@ static gboolean audio_trunk_bridges(const rr_audio_route_document_t *doc, const 
 /* Atomic selected-block move. Ordinary connections are page-local; a trunk
  * crosses pages via its paired endpoints, never via a dangling direct cable.
  * Selection is evaluated as one transaction, not block-by-block. */
-static gboolean audio_page_move_group(const char *id, unsigned page) {
+static gboolean audio_page_move_group_ids(const char *id, unsigned page, GPtrArray *ids) {
    if (!audio_document || !audio_editable || !id || !rr_audio_route_page_valid(audio_document, page)) {
       return FALSE;
    }
@@ -7745,8 +7754,17 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
    }
    gboolean *moving = g_new0(gboolean, MAX(1u, view.count));
    gboolean group = clicked < G_N_ELEMENTS(audio_selected_nodes) && audio_selected_nodes[clicked];
+   guint found = 0;
    for (guint i = 0; i < view.count; i++) {
-      moving[i] = i == clicked || (group && i < G_N_ELEMENTS(audio_selected_nodes) && audio_selected_nodes[i]);
+      moving[i] = ids ? (view.ids[i] && g_ptr_array_find_with_equal_func(ids, view.ids[i], g_str_equal, NULL)) :
+         (i == clicked || (group && i < G_N_ELEMENTS(audio_selected_nodes) && audio_selected_nodes[i]));
+      found += moving[i] ? 1u : 0u;
+   }
+   if (ids && found != ids->len) {
+      audio_status_set("Selection changed while creating the page; no blocks moved.");
+      g_free(moving);
+      server_audio_view_clear(&view);
+      return FALSE;
    }
    const char *missing = NULL;
    /* Validate the FINAL page of every affected physical connection. A
@@ -7896,6 +7914,42 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
    server_audio_view_clear(&view);
    return ok;
 }
+static gboolean audio_page_move_group(const char *id, unsigned page) {
+   return audio_page_move_group_ids(id, page, NULL);
+}
+static void audio_page_move_new_action(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *id = g_object_get_data(G_OBJECT(item), "rrui-page-target");
+   if (!id || !audio_document || !audio_editable || *audio_pending_kind)
+      return;
+   server_audio_view_t view;
+   server_audio_view_build(&view);
+   GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+   for (guint i = 0; i < view.count; i++) {
+      if (!view.ids[i] || strcmp(view.ids[i], id)) continue;
+      g_ptr_array_add(ids, g_strdup(id));
+      if (i < G_N_ELEMENTS(audio_selected_nodes) && audio_selected_nodes[i])
+         for (guint j = 0; j < view.count && j < G_N_ELEMENTS(audio_selected_nodes); j++)
+            if (j != i && audio_selected_nodes[j] && view.ids[j])
+               g_ptr_array_add(ids, g_strdup(view.ids[j]));
+      break;
+   }
+   server_audio_view_clear(&view);
+   if (ids->len)
+      audio_page_edit_for(NULL, GINT_TO_POINTER(1), 0, FALSE, FALSE, ids);
+   g_ptr_array_unref(ids);
+}
+static void audio_page_new_menu_item(GtkWidget *head, const char *id) {
+   if (!head || !id || !*id) return;
+   GtkWidget *sub = gtk_menu_item_get_submenu(GTK_MENU_ITEM(head));
+   gtk_menu_shell_append(GTK_MENU_SHELL(sub), gtk_separator_menu_item_new());
+   GtkWidget *entry = gtk_menu_item_new_with_label("New Page...");
+   g_object_set_data_full(G_OBJECT(entry), "rrui-page-target", g_strdup(id), g_free);
+   gtk_widget_set_sensitive(entry, audio_editable && !*audio_pending_kind);
+   g_signal_connect(entry, "activate", G_CALLBACK(audio_page_move_new_action), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(sub), entry);
+   gtk_widget_set_sensitive(head, TRUE);
+}
 static void audio_page_move_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rrui-page-target");
@@ -7942,7 +7996,7 @@ static void audio_page_menu_append(GtkWidget *menu, const char *id) {
    GtkWidget *inspect = gtk_menu_item_new_with_label("Inspect");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(inspect), inspect_menu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), inspect);
-   if (!audio_document || audio_document->page_count < 2) return;
+   if (!audio_document) return;
    const size_t count = audio_document->page_count;
    rrui_gtk_patch_page_item_t *pages =
       g_new0(rrui_gtk_patch_page_item_t,count);
@@ -7952,9 +8006,10 @@ static void audio_page_menu_append(GtkWidget *menu, const char *id) {
          .id=p->id,.name=p->title,.description=NULL
       };
    }
-   rrui_gtk_patch_send_to_page_menu(menu,pages,count,
+   GtkWidget *head = rrui_gtk_patch_send_to_page_menu(menu,pages,count,
       rr_audio_route_page_of(audio_document,id),id,NULL,
       G_CALLBACK(audio_page_move_action),NULL);
+   audio_page_new_menu_item(head, id);
    g_free(pages);
 }
 /* Retry an already-wired, available device using the ordinary revisioned
@@ -12453,6 +12508,11 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu), option);
    }
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(pages), submenu);
+   if (!compound) {
+      char *id = g_strdup_printf("%s.%c", audio_document->trunks[i].id, side ? 'B' : 'A');
+      audio_page_new_menu_item(pages, id);
+      g_free(id);
+   }
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), pages);
    if (!compound && audio_document->trunks[i].circuits) {
       GtkWidget *circuits=gtk_menu_item_new_with_label("Disconnect circuit");

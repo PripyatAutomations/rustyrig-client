@@ -29,4 +29,18 @@ assert "!audio_editable || !audio_lock_mine" in remote
 assert "rr_audio_route_document_compounds_put(" in remote
 assert "audio_dirty=TRUE;" in remote
 assert "audio_status_set(\"IC block moved in typed-page draft; Apply pending.\")" in remote
+# Both ordinary graph contexts offer a new destination even with only
+# one page. Creation uses the existing dialog, and move targets are retained
+# across its nested loop. The typed-page selector cannot hide moved blocks.
+editor = (root / "gtk.compound-editor.h").read_text()
+assert "if (!routing_only)" in editor
+for source in (local, remote):
+    assert 'gtk_menu_item_new_with_label("New Page...")' in source
+    assert 'gtk_separator_menu_item_new()' in source
+    assert '&new_type,move_ids != NULL)' in source
+assert 'routing_send_selection_to_page(move_ids, id);' in local
+assert 'g_ptr_array_ref(ids);' in local
+assert 'audio_page_move_group_ids(g_ptr_array_index(move_ids, 0), id, move_ids)' in remote
+assert 'if (ids && found != ids->len)' in remote
+assert 'audio_page_new_menu_item(pages, id);' in remote
 print("PASS: stable native-page coordinates/INSIDE, selection and staged Apply guards")

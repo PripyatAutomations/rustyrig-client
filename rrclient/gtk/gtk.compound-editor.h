@@ -190,7 +190,7 @@ static inline const char *rr_gtk_page_domain_name(rr_audio_page_type_t type) {
 }
 static inline gboolean rr_gtk_typed_page_create(GtkWidget *owner,
    char *name, size_t name_size, char *description, size_t description_size,
-   rr_audio_page_type_t *type) {
+   rr_audio_page_type_t *type, gboolean routing_only) {
    GtkWidget *top=owner?gtk_widget_get_toplevel(owner):NULL;
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Add Page",
       GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
@@ -206,9 +206,11 @@ static inline gboolean rr_gtk_typed_page_create(GtkWidget *owner,
    gtk_entry_set_max_length(GTK_ENTRY(n),(gint)name_size-1);
    gtk_entry_set_max_length(GTK_ENTRY(d),(gint)description_size-1);
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"Routing");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"GStreamer");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"GNU Radio");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"LV2");
+   if (!routing_only) {
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"GStreamer");
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"GNU Radio");
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"LV2");
+   }
    gtk_combo_box_set_active(GTK_COMBO_BOX(domain),0);
    gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Name"),0,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),n,1,0,1,1);
