@@ -30591,8 +30591,10 @@ void gtk_audio_graph_present(void) {
       GtkWidget *autoplumb = gtk_check_button_new_with_label("Auto-plumb");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplumb), routing_auto_plumb());
       gtk_widget_set_tooltip_text(autoplumb,
-         "Automatically connect supported sources and selected playback devices. "
-         "Managed connections have a subtle pink glow. Explicitly removed cables stay disconnected.");
+         "On by default: connect untouched SDR sources to the matching RX mixer "
+         "and compatible playback devices to HQ RX. With no device selected, "
+         "PulseAudio/PipeWire chooses the output (pavucontrol can change it). "
+         "Auto-created cables glow pink; manual edits always take precedence.");
       g_signal_connect(autoplumb, "toggled", G_CALLBACK(routing_auto_plumb_changed), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), autoplumb, FALSE, FALSE, 0);
       GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
