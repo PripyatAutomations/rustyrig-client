@@ -6,8 +6,8 @@
 #include <librrprotocol/bridge.iq.h>
 //
 // rrclient/audio.c: client-side audio transport through fwdsp.
-//      This is part of rustyrig-fw.
-//    https://github.com/pripyatautomations/rustyrig-fw
+//      This belongs to rustyrig-client.
+//    https://github.com/PripyatAutomations/rustyrig-client
 //
 // SPDX-License-Identifier: GPL-2.0-only
 //
@@ -4732,7 +4732,9 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
    if (!ep->custom_pipeline && audio_native_device(ep->device, &backend, &name)) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.device", "Missing %s device backend for %s", backend, ep->device);
-         if (ep->capture) ep->capture_failed = true;
+         if (ep->capture) {
+            ep->capture_failed = true;
+         }
          rr_pcm_resampler_free(ep->src16);
          ep->src16 = NULL;
          ep->native_capture = false;
@@ -4742,7 +4744,9 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
          ep->capture ? audio_hq_capture_rate() : audio_device_mixer_rate(ep),
          ep->capture ? 1u : 2u);
       ep->started = ep->native_endpoint != NULL;
-      if (!ep->started && ep->capture) ep->capture_failed = true;
+      if (!ep->started && ep->capture) {
+         ep->capture_failed = true;
+      }
       if (!ep->started) {
          rr_pcm_resampler_free(ep->src16);
          ep->src16 = NULL;
