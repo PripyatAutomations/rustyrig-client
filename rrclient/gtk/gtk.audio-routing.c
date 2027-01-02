@@ -2459,6 +2459,25 @@ static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
    if (spare) *spare = !used[output];
    return TRUE;
 }
+static gboolean routing_explicit_audio_devices(gboolean capture) {
+   /* Cache the graph-device document across paints, never query SQLite for
+    * each node in the routing projection. */
+   static gint64 refresh_us;
+   static gboolean cap_selected, play_selected;
+   const gint64 now = g_get_monotonic_time();
+   if (!refresh_us || now >= refresh_us) {
+      char *document = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+      char *cap = rr_audio_graph_devices_list(document, TRUE);
+      char *play = rr_audio_graph_devices_list(document, FALSE);
+      cap_selected = cap && *cap;
+      play_selected = play && *play;
+      g_free(cap);
+      g_free(play);
+      g_free(document);
+      refresh_us = now + 250 * 1000;
+   }
+   return capture ? cap_selected : play_selected;
+}
 static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    if (!node || routing_retired_modem_converter(node->id, NULL)) {
       return FALSE;
@@ -2476,12 +2495,10 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    /* The whole disabled dsp0 family is absent from the drawing, including
     * its HQ output and converter. Preserve saved wires for future re-enable. */
    if (g_str_has_prefix(node->id, "local.dsp0.mic.") &&
-       (!g_strcmp0(cfg_get("audio.capture-device"), "none") ||
-        (!g_strcmp0(cfg_get("audio.capture-device"), "default") &&
-         (!cfg_get("audio.capture-devices") || !*cfg_get("audio.capture-devices")))))
+       routing_explicit_audio_devices(TRUE))
       return FALSE;
    if (g_str_has_prefix(node->id, "local.dsp0.speaker.") &&
-       !g_strcmp0(cfg_get("audio.playback-device"), "none"))
+       routing_explicit_audio_devices(FALSE))
       return FALSE;
    return TRUE;
 }
@@ -25223,7 +25240,9 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
          }
       }
    }
-   const char *selected = cfg_get("audio.playback-device");
+   char *inventory = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+   char *selected = rr_audio_graph_devices_list(inventory, FALSE);
+   g_free(inventory);
    GString *report = g_string_new(
       "Read-only inspection of Local Routing. Nothing is changed or "
       "automatically connected. Nonstandard graphs are supported.\n\n");
@@ -25236,12 +25255,12 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
    g_string_append_printf(report,
       "PLAYBACK\n  Selected device: %s\n"
       "  Speaker endpoints: %u visible, %u active\n",
-      selected && *selected ? selected : "(not explicitly selected)",
+      selected && *selected ? selected : "Pulse/PipeWire system default",
       speakers, live_speakers);
-   if (!speakers || (selected && !strcmp(selected, "none"))) {
+   if (!speakers) {
       g_string_append(report,
-         "  Check Config > Audio Devices: discovery alone does not select "
-         "a playback sink.\n");
+         "  No speaker graph endpoint is visible; check Config > Audio "
+         "Devices and the PulseAudio/PipeWire service.\n");
    } else if (!live_speakers) {
       g_string_append(report,
          "  Speaker endpoints exist but are inactive; inspect device selection, "
@@ -25300,6 +25319,7 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
    gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
    g_string_free(report, TRUE);
+   g_free(selected);
    if (response == GTK_RESPONSE_APPLY) {
       gtk_client_audio_setup_open();
    }
