@@ -128,13 +128,23 @@ int main(int argc, char **argv) {
    assert(count(map.spots, "SELECT count(*) FROM spots WHERE is_cq=1") == 1);
    assert(count(map.spots, "SELECT count(*) FROM spots WHERE is_cq=0") == 2);
    /* Read-only cross-file queries, with both writers kept open. */
+   if(map.spatialite) {
+      assert(sqlite3_exec(map.map,"CREATE TABLE rr_test_regions(name TEXT,geometry BLOB);"
+         "INSERT INTO rr_test_regions VALUES('test region',BuildMbr(-74,41,-72,42,4326))",
+         NULL,NULL,NULL)==SQLITE_OK);
+   }
    sqlite3 *gis=NULL;
    assert(rr_map_gis_open_readonly(&map,&gis));
    assert(sqlite3_db_readonly(gis,"main")==1);
    assert(sqlite3_db_readonly(gis,"history")==1);
    assert(count(gis,"SELECT count(*) FROM history.spots LEFT JOIN main.rr_map_layers ON 1=0")==3);
    assert(sqlite3_exec(gis,"DELETE FROM history.spots",NULL,NULL,NULL)==SQLITE_READONLY);
+   if(map.spatialite)
+      assert(count(gis,"SELECT count(*) FROM history.spots s JOIN main.rr_test_regions r "
+         "ON ST_Intersects(r.geometry,MakePoint(s.lon,s.lat,4326))=1")==2);
    sqlite3_close(gis);
+   if(map.spatialite)
+      assert(sqlite3_exec(map.map,"DROP TABLE rr_test_regions",NULL,NULL,NULL)==SQLITE_OK);
    rr_map_spot_result_t matches[3]={0};
    size_t nmatch=0;
    rr_map_spot_query_t query={.lat=41.5,.lon=-73.,.radius_km=50.,
