@@ -1416,6 +1416,29 @@ static void audio_graph_devices_reload(void) {
    g_free(audio_graph_capture_inventory);
    g_free(audio_graph_playback_inventory);
    char *document = rrclient_database_setting_get(RR_AUDIO_GRAPH_DEVICES_KEY);
+   if (!document) {
+      /* One-time upgrade. Legacy config keys are never consulted after
+       * the graph document exists, including an intentionally empty one. */
+      const char *captures = cfg_get("audio.capture-devices");
+      const char *playbacks = cfg_get("audio.playback-devices");
+      const char *capture = cfg_get("audio.capture-device");
+      const char *playback = cfg_get("audio.playback-device");
+      if ((!captures || !*captures) && capture && *capture &&
+          strcmp(capture, "none") && strcmp(capture, "default"))
+         captures = capture;
+      if ((!playbacks || !*playbacks) && playback && *playback &&
+          strcmp(playback, "none") && strcmp(playback, "default"))
+         playbacks = playback;
+      document = rr_audio_graph_devices_document(captures, playbacks);
+      if (document && rrclient_database_setting_set(
+             RR_AUDIO_GRAPH_DEVICES_KEY, document)) {
+         Log(LOG_INFO, "audio.device",
+             "Imported legacy capture/playback choices into graph device records");
+      } else {
+         Log(LOG_WARN, "audio.device",
+             "Could not persist graph device inventory; legacy choices not applied");
+      }
+   }
    audio_graph_capture_inventory = rr_audio_graph_devices_list(document, TRUE);
    audio_graph_playback_inventory = rr_audio_graph_devices_list(document, FALSE);
    g_free(document);
