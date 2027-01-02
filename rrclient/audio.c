@@ -1415,15 +1415,11 @@ static bool audio_primary_speaker_saved_wire(const char *value) {
  * Pulse/PipeWire default stream). A list-only configuration uses only its
  * selected secondary device blocks; never create a surprise default sink. */
 static bool audio_primary_playback_enabled(void) {
-   const char *primary = cfg_get("audio.playback-device");
-   if (primary && *primary && strcmp(primary, "none"))
-      return true;
-   const char *list = cfg_get("audio.playback-devices");
-   if (!list || !*list)
-      return true;
+   /* Only the multiselect list is authoritative. A legacy singular
+    * playback-device value cannot create a hidden second speaker. */
    GPtrArray *choices = rr_audio_route_devices_collect(
-      NULL, list, NULL, NULL);
-   bool any = choices && choices->len > 0;
+      NULL, cfg_get("audio.playback-devices"), NULL, NULL);
+   const bool any = choices && choices->len > 0;
    if (choices)
       g_ptr_array_unref(choices);
    return !any;
@@ -4533,7 +4529,9 @@ static bool audio_client_playback_start(void) {
    if (!g_atomic_int_get(&hq_primary_connected) ||
        !audio_primary_playback_enabled()) return false;
    const char *device = cfg_get("audio.playback-device");
-   const bool system_default = !device || !*device || !strcmp(device, "none");
+   /* The primary speaker path is now exclusively the system default;
+    * selected hardware always belongs to its own device block. */
+   const bool system_default = true;
    if (system_default) {
       /* No explicit card: leave the Pulse/PipeWire sink unspecified so
        * pavucontrol can move the stream without touching graph topology. */
@@ -4964,7 +4962,7 @@ static void audio_extra_start(void) {
     * stable device ordering and primary/secondary rules. Only the runtime
     * endpoint factory differs. Never move the active callback userdata. */
    GPtrArray *selected = rr_audio_route_devices_collect(cfg_get("audio.capture-devices"), cfg_get("audio.playback-devices"), cfg_get("audio.capture-device"),
-                                                        cfg_get("audio.playback-device"));
+                                                        NULL);
    if (!selected) {
       return;
    }
