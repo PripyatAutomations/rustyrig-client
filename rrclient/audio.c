@@ -9248,6 +9248,131 @@ static char pulse_default_sink[128];
 static char pulse_default_source[128];
 static gboolean pulse_defaults_pending;
 static gint64 pulse_defaults_next_us;
+/* The PA server default and an individual stream's moved sink are distinct.
+ * Never present the former as the latter when pavucontrol moves a stream. */
+static gint pulse_stream_sink_index = -1;
+static char pulse_stream_sink_name[128];
+static gboolean pulse_streams_pending;
+static gint64 pulse_streams_next_us;
+
+static void audio_pulse_stream_sink_name_done(GObject *object,
+                                              GAsyncResult *result,
+                                              gpointer unused) {
+   (void)unused;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      gchar **lines = g_strsplit(out, "\n", -1);
+      char name[128] = "";
+      for (guint i = 0; lines[i]; i++) {
+         char *line = g_strstrip(lines[i]);
+         if (!g_ascii_isdigit(*line)) continue;
+         char *end = NULL;
+         guint64 index = g_ascii_strtoull(line, &end, 10);
+         if (end == line || !g_ascii_isspace(*end) ||
+             index != (guint)pulse_stream_sink_index) continue;
+         while (g_ascii_isspace(*end)) end++;
+         char *finish = end;
+         while (*finish && !g_ascii_isspace(*finish)) finish++;
+         if (finish > end) {
+            g_snprintf(name, sizeof(name), "%.*s", (int)(finish - end), end);
+            break;
+         }
+      }
+      g_strlcpy(pulse_stream_sink_name, name, sizeof(pulse_stream_sink_name));
+      g_strfreev(lines);
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   pulse_streams_pending = FALSE;
+}
+static void audio_pulse_stream_sink_name_refresh(void) {
+   if (pulse_stream_sink_index < 0) {
+      pulse_streams_pending = FALSE;
+      return;
+   }
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "sinks", "short", NULL);
+   if (child) {
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_stream_sink_name_done, NULL);
+      g_object_unref(child);
+   } else {
+      pulse_streams_pending = FALSE;
+   }
+   g_clear_error(&error);
+}
+static void audio_pulse_streams_done(GObject *object, GAsyncResult *result,
+                                     gpointer unused) {
+   (void)unused;
+   char *out = NULL, *err = NULL;
+   GError *error = NULL;
+   gint matched_index = -1;
+   if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result,
+            &out, &err, &error) &&
+       g_subprocess_get_successful(G_SUBPROCESS(object)) && out) {
+      gchar **lines = g_strsplit(out, "\n", -1);
+      gint current_sink = -1;
+      gboolean is_rrclient = FALSE;
+      for (guint i = 0; lines[i]; i++) {
+         char *line = g_strstrip(lines[i]);
+         if (g_str_has_prefix(line, "Sink Input #")) {
+            if (is_rrclient) {
+               matched_index = current_sink;
+               break;
+            }
+            current_sink = -1;
+            is_rrclient = FALSE;
+         } else if (g_str_has_prefix(line, "Sink:")) {
+            const char *value = line + strlen("Sink:");
+            while (g_ascii_isspace(*value)) value++;
+            if (g_ascii_isdigit(*value))
+               current_sink = (gint)g_ascii_strtoll(value, NULL, 10);
+         } else if (g_str_has_prefix(line, "application.name =") &&
+                    strstr(line, "rrclient-dsp0")) {
+            is_rrclient = TRUE;
+         }
+      }
+      if (is_rrclient)
+         matched_index = current_sink;
+      g_strfreev(lines);
+      if (matched_index != pulse_stream_sink_index) {
+         pulse_stream_sink_index = matched_index;
+         pulse_stream_sink_name[0] = 0;
+      }
+   }
+   g_clear_error(&error);
+   g_free(out);
+   g_free(err);
+   if (pulse_stream_sink_index >= 0)
+      audio_pulse_stream_sink_name_refresh();
+   else
+      pulse_streams_pending = FALSE;
+}
+static void audio_pulse_streams_refresh(void) {
+   if (pulse_streams_pending || audio_graph_devices_selected(false))
+      return;
+   const gint64 now = g_get_monotonic_time();
+   if (now < pulse_streams_next_us)
+      return;
+   pulse_streams_next_us = now + 5 * G_USEC_PER_SEC;
+   GError *error = NULL;
+   GSubprocess *child = g_subprocess_new(
+      G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+      &error, "pactl", "list", "sink-inputs", NULL);
+   if (child) {
+      pulse_streams_pending = TRUE;
+      g_subprocess_communicate_utf8_async(child, NULL, NULL,
+         audio_pulse_streams_done, NULL);
+      g_object_unref(child);
+   }
+   g_clear_error(&error);
+}
 static void audio_pulse_defaults_done(GObject *object, GAsyncResult *result,
                                       gpointer userdata) {
    (void)userdata;
@@ -9309,6 +9434,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       return;
    }
    audio_pulse_defaults_refresh();
+   audio_pulse_streams_refresh();
    rr_audio_graph_add_node(graph, "local.mix.tx.lq", RR_AG_MIXER);
    /* The common TX mixers remain useful, but encode/transport state now
     * lives under each room-owned room.audio.<UUID>.transport.{lq,hq}.
@@ -10819,10 +10945,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->read_only = FALSE; /* HQ output is a patch source for speaker destinations. */
          } else if (node->type == RR_AG_SINK) {
             if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
-               g_snprintf(node->rig, sizeof(node->rig),
-                  "Pulse/PipeWire default speaker%s%.80s",
-                  pulse_default_sink[0] ? ": " : "",
-                  pulse_default_sink);
+               if (pulse_stream_sink_index >= 0) {
+                  g_snprintf(node->rig, sizeof(node->rig),
+                     "Pulse/PipeWire stream output: %s",
+                     pulse_stream_sink_name[0] ? pulse_stream_sink_name :
+                     "sink index pending");
+               } else {
+                  g_snprintf(node->rig, sizeof(node->rig),
+                     "Pulse default speaker%s%.75s (stream destination unverified)",
+                     pulse_default_sink[0] ? ": " : "", pulse_default_sink);
+               }
             }
             for (unsigned device_slot = 0; device_slot < extra_audio_count; device_slot++) {
                const rr_client_audio_device_t *ep = &extra_audio[device_slot];
