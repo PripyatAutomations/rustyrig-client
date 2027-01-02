@@ -14971,7 +14971,20 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
             topology_changed = TRUE;
             continue;
          }
-         if (force_prune || retired_room_ptt ||
+         /* The implicit Pulse default is not a missing physical device.
+          * When explicit playback cards are selected, hide its old saved
+          * block instead of displaying a misleading MISSING speaker. The
+          * saved primary cable preference survives for a future return
+          * to system-default mode. */
+         gboolean hidden_default_speaker = FALSE;
+         if (!strcmp(old_id, "local.dsp0.speaker.hq")) {
+            GPtrArray *playbacks = rr_audio_route_devices_collect(
+               NULL, cfg_get("audio.playback-devices"), NULL, NULL);
+            hidden_default_speaker = playbacks && playbacks->len > 0;
+            if (playbacks)
+               g_ptr_array_unref(playbacks);
+         }
+         if (force_prune || retired_room_ptt || hidden_default_speaker ||
              !strcmp(old_id, RRCLIENT_ROUTING_PTT_LOCAL) ||
              merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
             topology_changed = TRUE;
